@@ -1,0 +1,13 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "tmkx/moonbit-thrift/bridge"
+
+// Values
+pub fn analyze(String) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

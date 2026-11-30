@@ -1,0 +1,99 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "tmkx/moonbit-thrift/core"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn analyze(String) -> Analysis
+
+pub fn analyze_json(String) -> String
+
+pub fn parse(String) -> ParseResult
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Analysis {
+  diagnostics : Array[Diagnostic]
+  symbols : Array[Symbol]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Diagnostic {
+  code : String
+  message : String
+  span : Span
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum NodeKind {
+  Include
+  Namespace
+  Typedef
+  Const
+  Enum
+  EnumMember
+  Struct
+  Union
+  Exception
+  Service
+  Method
+  Field
+  Parameter
+  Throw
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ParseResult {
+  nodes : Array[SyntaxNode]
+  diagnostics : Array[Diagnostic]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Span {
+  start : Int32
+  end : Int32
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Symbol {
+  name : String
+  kind : String
+  detail : String
+  span : Span
+  selection : Span
+  children : Array[Symbol]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SyntaxNode {
+  kind : NodeKind
+  name : String
+  type_ : TypeExpr?
+  span : Span
+  selection : Span
+  children : Array[SyntaxNode]
+}
+
+#derive(Eq, @debug.Debug)
+type Token
+
+#derive(Eq, @debug.Debug)
+type TokenKind
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TypeExpr {
+  Named(String)
+  List(TypeExpr)
+  Set(TypeExpr)
+  Map(TypeExpr, TypeExpr)
+  Invalid
+}
+
+// Type aliases
+
+// Traits

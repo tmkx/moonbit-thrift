@@ -1,0 +1,65 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Thrift",
+  "scopeName": "source.thrift",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#numbers" },
+    { "match": "\\b(?:true|false)\\b", "name": "constant.language.boolean.thrift" },
+    { "match": "[{}\\[\\]()<>,;:=]", "name": "punctuation.separator.thrift" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.thrift", "begin": "//", "end": "$" },
+        { "name": "comment.line.number-sign.thrift", "begin": "#", "end": "$" },
+        { "name": "comment.block.thrift", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.thrift", "begin": "\"", "end": "\"|$",
+          "patterns": [{ "match": "\\\\.", "name": "constant.character.escape.thrift" }]
+        },
+        {
+          "name": "string.quoted.single.thrift", "begin": "'", "end": "'|$",
+          "patterns": [{ "match": "\\\\.", "name": "constant.character.escape.thrift" }]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(struct|union|exception|enum|service)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.thrift" },
+            "2": { "name": "entity.name.type.thrift" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [{
+        "match": "\\b(?:include|cpp_include|namespace|typedef|const|enum|struct|union|exception|service|extends|oneway|throws|required|optional|cpp_type|xsd_all|xsd_optional|xsd_nillable|xsd_attrs)\\b",
+        "name": "keyword.control.thrift"
+      }]
+    },
+    "types": {
+      "patterns": [{
+        "match": "\\b(?:void|bool|byte|i8|i16|i32|i64|double|string|binary|list|set|map)\\b",
+        "name": "storage.type.thrift"
+      }]
+    },
+    "numbers": {
+      "patterns": [{
+        "match": "(?<![A-Za-z0-9_])[+-]?(?:0[xX][0-9A-Fa-f]+|(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(?![A-Za-z0-9_])",
+        "name": "constant.numeric.thrift"
+      }]
+    }
+  }
+}

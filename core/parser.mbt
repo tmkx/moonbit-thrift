@@ -1,0 +1,551 @@
+///|
+priv struct Parser {
+  tokens : Array[Token]
+  diagnostics : Array[Diagnostic]
+  mut cursor : Int32
+  mut last_end : Int32
+}
+
+///|
+fn Parser::current(self : Parser) -> Token {
+  self.tokens[self.cursor]
+}
+
+///|
+fn Parser::at(self : Parser, text : String) -> Bool {
+  self.current().text == text
+}
+
+///|
+fn Parser::eof(self : Parser) -> Bool {
+  self.current().kind == Eof
+}
+
+///|
+fn Parser::bump(self : Parser) -> Token {
+  let token = self.current()
+  if token.kind != Eof {
+    self.cursor += 1
+    self.last_end = token.span.end
+  }
+  token
+}
+
+///|
+fn Parser::take(self : Parser, text : String) -> Bool {
+  if self.at(text) {
+    ignore(self.bump())
+    true
+  } else {
+    false
+  }
+}
+
+///|
+fn Parser::error(self : Parser, code : String, message : String) -> Unit {
+  self.diagnostics.push({ code, message, span: self.current().span, })
+}
+
+///|
+fn Parser::expect(self : Parser, text : String) -> Bool {
+  if self.take(text) {
+    true
+  } else {
+    self.error("expected-token", "Expected '\{text}'.")
+    false
+  }
+}
+
+///|
+fn is_definition(text : String) -> Bool {
+  match text {
+    "include"
+    | "cpp_include"
+    | "namespace"
+    | "typedef"
+    | "const"
+    | "enum"
+    | "struct"
+    | "union"
+    | "exception"
+    | "service" => true
+    _ => false
+  }
+}
+
+///|
+fn is_reserved(text : String) -> Bool {
+  is_definition(text) ||
+  (match text {
+    "bool"
+    | "byte"
+    | "i8"
+    | "i16"
+    | "i32"
+    | "i64"
+    | "double"
+    | "string"
+    | "binary"
+    | "list"
+    | "set"
+    | "map"
+    | "void"
+    | "oneway"
+    | "extends"
+    | "throws"
+    | "required"
+    | "optional"
+    | "true"
+    | "false"
+    | "cpp_type"
+    | "xsd_all"
+    | "xsd_optional"
+    | "xsd_nillable"
+    | "xsd_attrs" => true
+    _ => false
+  })
+}
+
+///|
+fn Parser::identifier(self : Parser) -> Token {
+  let token = self.current()
+  if token.kind == Ident && !is_reserved(token.text) {
+    self.bump()
+  } else {
+    self.error("expected-identifier", "Expected an identifier.")
+    {
+      kind: Ident,
+      text: "<missing>",
+      span: { start: token.span.start, end: token.span.start, },
+    }
+  }
+}
+
+///|
+fn Parser::qualified(self : Parser) -> Token {
+  let first = self.identifier()
+  if first.text == "<missing>" {
+    return first
+  }
+  let mut name = first.text
+  let mut end = first.span.end
+  while self.take(".") {
+    let dot_end = self.last_end
+    let part = self.identifier()
+    if part.text == "<missing>" {
+      name = name + "."
+      end = dot_end
+      break
+    }
+    name = name + "." + part.text
+    end = part.span.end
+  }
+  { kind: Ident, text: name, span: { start: first.span.start, end, }, }
+}
+
+///|
+fn Parser::separator(self : Parser) -> Unit {
+  if !self.take(",") {
+    ignore(self.take(";"))
+  }
+}
+
+///|
+fn Parser::integer(self : Parser) -> Unit {
+  if !self.take("-") {
+    ignore(self.take("+"))
+  }
+  let token = self.current()
+  if token.kind == Number {
+    ignore(self.bump())
+    let hex = token.text.has_prefix("0x") || token.text.has_prefix("0X")
+    if !hex &&
+      (
+        token.text.contains(".") ||
+        token.text.contains("e") ||
+        token.text.contains("E")
+      ) {
+      self.diagnostics.push({
+        code: "expected-integer",
+        message: "Expected an integer literal.",
+        span: token.span,
+      })
+    }
+  } else {
+    self.error("expected-integer", "Expected an integer literal.")
+  }
+}
+
+///|
+fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
+  if depth > 128 {
+    self.error("nesting-limit", "Type nesting exceeds 128 levels.")
+    return Invalid
+  }
+  let token = self.current()
+  match token.text {
+    "list" | "set" => {
+      ignore(self.bump())
+      if self.take("cpp_type") {
+        self.string_literal()
+      }
+      ignore(self.expect("<"))
+      let item = self.type_expr(depth + 1)
+      ignore(self.expect(">"))
+      if self.take("cpp_type") {
+        self.string_literal()
+      }
+      self.annotations()
+      if token.text == "list" {
+        List(item)
+      } else {
+        Set(item)
+      }
+    }
+    "map" => {
+      ignore(self.bump())
+      if self.take("cpp_type") {
+        self.string_literal()
+      }
+      ignore(self.expect("<"))
+      let key = self.type_expr(depth + 1)
+      ignore(self.expect(","))
+      let value = self.type_expr(depth + 1)
+      ignore(self.expect(">"))
+      self.annotations()
+      Map(key, value)
+    }
+    "bool"
+    | "byte"
+    | "i8"
+    | "i16"
+    | "i32"
+    | "i64"
+    | "double"
+    | "string"
+    | "binary" => {
+      ignore(self.bump())
+      self.annotations()
+      Named(token.text)
+    }
+    _ =>
+      if token.kind == Ident && !is_reserved(token.text) {
+        let name = self.qualified()
+        self.annotations()
+        Named(name.text)
+      } else {
+        self.error("expected-type", "Expected a Thrift type.")
+        Invalid
+      }
+  }
+}
+
+///|
+fn Parser::string_literal(self : Parser) -> Unit {
+  if self.current().kind == Quoted {
+    ignore(self.bump())
+  } else {
+    self.error("expected-string", "Expected a string literal.")
+  }
+}
+
+///|
+fn Parser::annotations(self : Parser) -> Unit {
+  if !self.take("(") {
+    return
+  }
+  while !self.eof() &&
+        !self.at(")") &&
+        !is_definition(self.current().text) &&
+        !self.at("}") {
+    let before = self.cursor
+    ignore(self.qualified())
+    if self.take("=") {
+      self.string_literal()
+    }
+    self.separator()
+    if self.cursor == before {
+      ignore(self.bump())
+    }
+  }
+  ignore(self.expect(")"))
+}
+
+///|
+fn Parser::const_value(self : Parser, depth : Int32) -> Unit {
+  if depth > 128 {
+    self.error("nesting-limit", "Constant nesting exceeds 128 levels.")
+    return
+  }
+  let token = self.current()
+  if self.take("[") {
+    while !self.eof() &&
+          !self.at("]") &&
+          !self.at("}") &&
+          !is_definition(self.current().text) {
+      let before = self.cursor
+      self.const_value(depth + 1)
+      self.separator()
+      if self.cursor == before {
+        ignore(self.bump())
+      }
+    }
+    ignore(self.expect("]"))
+  } else if self.take("{") {
+    while !self.eof() && !self.at("}") && !is_definition(self.current().text) {
+      let before = self.cursor
+      self.const_value(depth + 1)
+      ignore(self.expect(":"))
+      self.const_value(depth + 1)
+      self.separator()
+      if self.cursor == before {
+        ignore(self.bump())
+      }
+    }
+    ignore(self.expect("}"))
+  } else if token.kind == Quoted ||
+    token.kind == Number ||
+    token.text == "true" ||
+    token.text == "false" {
+    ignore(self.bump())
+  } else if self.take("-") || self.take("+") {
+    if self.current().kind == Number {
+      ignore(self.bump())
+    } else {
+      self.error("expected-number", "Expected a number after the sign.")
+    }
+  } else if token.kind == Ident && !is_reserved(token.text) {
+    ignore(self.qualified())
+  } else {
+    self.error("expected-value", "Expected a constant value.")
+  }
+}
+
+///|
+fn Parser::node(
+  self : Parser,
+  kind : NodeKind,
+  start : Int32,
+  name : Token,
+  type_ : TypeExpr?,
+  children : Array[SyntaxNode],
+) -> SyntaxNode {
+  {
+    kind,
+    name: name.text,
+    type_,
+    span: { start, end: self.last_end.max(name.span.end).max(start), },
+    selection: name.span,
+    children,
+  }
+}
+
+///|
+fn Parser::field(self : Parser, kind : NodeKind, depth : Int32) -> SyntaxNode {
+  let start = self.current().span.start
+  if self.current().kind == Number || self.at("-") || self.at("+") {
+    self.integer()
+    ignore(self.expect(":"))
+  }
+  if !self.take("required") {
+    ignore(self.take("optional"))
+  }
+  let type_ = self.type_expr(0)
+  let name = self.identifier()
+  if self.take("=") {
+    self.const_value(0)
+  }
+  ignore(self.take("xsd_optional"))
+  ignore(self.take("xsd_nillable"))
+  if self.take("xsd_attrs") {
+    ignore(self.expect("{"))
+    ignore(self.fields("}", Field, depth=depth + 1))
+  }
+  self.annotations()
+  self.separator()
+  self.node(kind, start, name, Some(type_), [])
+}
+
+///|
+fn Parser::fields(
+  self : Parser,
+  close : String,
+  kind : NodeKind,
+  depth~ : Int32 = 0,
+) -> Array[SyntaxNode] {
+  let fields : Array[SyntaxNode] = []
+  if depth > 128 {
+    self.error("nesting-limit", "Field nesting exceeds 128 levels.")
+    return fields
+  }
+  while !self.eof() &&
+        !self.at(close) &&
+        !self.at("}") &&
+        !is_definition(self.current().text) {
+    let before = self.cursor
+    let field = self.field(kind, depth)
+    if field.name != "<missing>" {
+      fields.push(field)
+    }
+    if self.cursor == before {
+      ignore(self.bump())
+    }
+  }
+  ignore(self.expect(close))
+  fields
+}
+
+///|
+fn Parser::parse_method(self : Parser) -> SyntaxNode {
+  let start = self.current().span.start
+  ignore(self.take("oneway"))
+  let type_ = if self.take("void") { Named("void") } else { self.type_expr(0) }
+  let name = self.identifier()
+  let children = if self.expect("(") { self.fields(")", Parameter) } else { [] }
+  if self.take("throws") {
+    if self.expect("(") {
+      for node in self.fields(")", Throw) {
+        children.push(node)
+      }
+    }
+  }
+  self.annotations()
+  self.separator()
+  self.node(Method, start, name, Some(type_), children)
+}
+
+///|
+fn Parser::definition(self : Parser) -> SyntaxNode? {
+  let keyword = self.bump()
+  let start = keyword.span.start
+  match keyword.text {
+    "include" | "cpp_include" => {
+      let path = self.current()
+      self.string_literal()
+      self.separator()
+      if path.kind == Quoted {
+        Some(self.node(Include, start, path, None, []))
+      } else {
+        None
+      }
+    }
+    "namespace" => {
+      if !self.take("*") {
+        ignore(self.qualified())
+      }
+      let name = self.qualified()
+      self.annotations()
+      self.separator()
+      Some(self.node(Namespace, start, name, None, []))
+    }
+    "typedef" => {
+      let type_ = self.type_expr(0)
+      let name = self.identifier()
+      self.annotations()
+      self.separator()
+      Some(self.node(Typedef, start, name, Some(type_), []))
+    }
+    "const" => {
+      let type_ = self.type_expr(0)
+      let name = self.identifier()
+      ignore(self.expect("="))
+      self.const_value(0)
+      self.annotations()
+      self.separator()
+      Some(self.node(Const, start, name, Some(type_), []))
+    }
+    "enum" => {
+      let name = self.identifier()
+      let children : Array[SyntaxNode] = []
+      if self.expect("{") {
+        while !self.eof() &&
+              !self.at("}") &&
+              !is_definition(self.current().text) {
+          let before = self.cursor
+          let entry = self.identifier()
+          if self.take("=") {
+            self.integer()
+          }
+          self.annotations()
+          self.separator()
+          if entry.text != "<missing>" {
+            children.push(
+              self.node(EnumMember, entry.span.start, entry, None, []),
+            )
+          }
+          if self.cursor == before {
+            ignore(self.bump())
+          }
+        }
+        ignore(self.expect("}"))
+      }
+      self.annotations()
+      self.separator()
+      Some(self.node(Enum, start, name, None, children))
+    }
+    "struct" | "union" | "exception" => {
+      let name = self.identifier()
+      ignore(self.take("xsd_all"))
+      let children = if self.expect("{") { self.fields("}", Field) } else { [] }
+      self.annotations()
+      self.separator()
+      let kind = match keyword.text {
+        "union" => NodeKind::Union
+        "exception" => NodeKind::Exception
+        _ => NodeKind::Struct
+      }
+      Some(self.node(kind, start, name, None, children))
+    }
+    "service" => {
+      let name = self.identifier()
+      let parent = if self.take("extends") {
+        Some(Named(self.qualified().text))
+      } else {
+        None
+      }
+      let children : Array[SyntaxNode] = []
+      if self.expect("{") {
+        while !self.eof() &&
+              !self.at("}") &&
+              !is_definition(self.current().text) {
+          let before = self.cursor
+          let operation = self.parse_method()
+          if operation.name != "<missing>" {
+            children.push(operation)
+          }
+          if self.cursor == before {
+            ignore(self.bump())
+          }
+        }
+        ignore(self.expect("}"))
+      }
+      self.annotations()
+      self.separator()
+      Some(self.node(Service, start, name, parent, children))
+    }
+    _ => {
+      self.diagnostics.push({
+        code: "unexpected-token",
+        message: "Expected a Thrift declaration; found '\{keyword.text}'.",
+        span: keyword.span,
+      })
+      None
+    }
+  }
+}
+
+///|
+pub fn parse(source : String) -> ParseResult {
+  let (tokens, diagnostics) = lex(source)
+  let parser : Parser = { tokens, diagnostics, cursor: 0, last_end: 0, }
+  let nodes : Array[SyntaxNode] = []
+  while !parser.eof() {
+    if parser.take(";") || parser.take(",") {
+      continue
+    }
+    if parser.definition() is Some(node) {
+      nodes.push(node)
+    }
+  }
+  { nodes, diagnostics, }
+}

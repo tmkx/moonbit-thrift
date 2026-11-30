@@ -1,0 +1,92 @@
+///|
+#derive(Debug, Eq)
+pub(all) enum TypeExpr {
+  Named(String)
+  List(TypeExpr)
+  Set(TypeExpr)
+  Map(TypeExpr, TypeExpr)
+  Invalid
+}
+
+///|
+fn TypeExpr::display(self : TypeExpr) -> String {
+  match self {
+    Named(name) => name
+    List(item) => "list<\{item.display()}>"
+    Set(item) => "set<\{item.display()}>"
+    Map(key, value) => "map<\{key.display()}, \{value.display()}>"
+    Invalid => "?"
+  }
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) enum NodeKind {
+  Include
+  Namespace
+  Typedef
+  Const
+  Enum
+  EnumMember
+  Struct
+  Union
+  Exception
+  Service
+  Method
+  Field
+  Parameter
+  Throw
+}
+
+///|
+fn NodeKind::label(self : NodeKind) -> String {
+  match self {
+    Include => "include"
+    Namespace => "namespace"
+    Typedef => "typedef"
+    Const => "const"
+    Enum => "enum"
+    EnumMember => "enum-member"
+    Struct => "struct"
+    Union => "union"
+    Exception => "exception"
+    Service => "service"
+    Method => "method"
+    Field => "field"
+    Parameter => "parameter"
+    Throw => "throw"
+  }
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct SyntaxNode {
+  kind : NodeKind
+  name : String
+  type_ : TypeExpr?
+  span : Span
+  selection : Span
+  children : Array[SyntaxNode]
+}
+
+///|
+fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
+  {
+    name: self.name,
+    kind: self.kind.label(),
+    detail: match self.type_ {
+      Some(type_) => type_.display()
+      None => self.kind.label()
+    },
+    span: self.span,
+    selection: self.selection,
+    children: self.children.map(fn(child) { child.to_symbol() }),
+  }
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct ParseResult {
+  nodes : Array[SyntaxNode]
+  diagnostics : Array[Diagnostic]
+}

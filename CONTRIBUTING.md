@@ -1,0 +1,94 @@
+# Contributing to MoonBit Thrift
+
+This guide covers local development, testing, packaging, and the implementation architecture.
+
+## Prerequisites
+
+Development requires Node.js 22 or later, VS Code 1.91 or later, and the [MoonBit toolchain](https://docs.moonbitlang.com/en/latest/toolchain/index.html).
+
+This project has been verified with `moonc v1.0.0-rc1+3c0520448` and `moon 0.1.20261126`. Run the tests again when upgrading the toolchain.
+
+## Local Setup
+
+Run the following commands from the repository root:
+
+```sh
+npm ci
+npm run build
+```
+
+The build compiles the MoonBit core to JavaScript and bundles the VS Code extension and language server into `dist/`.
+
+## Testing
+
+| Command | Checks |
+| --- | --- |
+| `npm run check` | MoonBit formatting and types, and TypeScript types |
+| `npm run test:core` | MoonBit lexer and parser tests |
+| `npm test` | Formatting and types, MoonBit core tests, compiled JavaScript tests, and LSP integration tests |
+| `npm run test:extension` | Extension activation, outline, diagnostics after edits, and diagnostic clearing after fixes in VS Code |
+
+The LSP tests start the actual language server over stdio. They cover document synchronization, diagnostics, document symbols, and cleanup when documents close.
+
+The extension host tests use an isolated VS Code profile and open a temporary VS Code window. On macOS, they use an installed copy of VS Code when available; otherwise, the test runner downloads VS Code. Set `VSCODE_EXECUTABLE_PATH` to use a specific executable.
+
+## Debugging in VS Code
+
+Open the repository in VS Code, press **F5**, and select **Run MoonBit Thrift**. This builds the extension and opens `examples/` in a new Extension Development Host window.
+
+Open `types.thrift` or `service.thrift` to inspect the Outline. Remove a closing brace to see diagnostics in the Problems panel and observe how the parser recovers.
+
+## Building and Installing a Local VSIX
+
+Build the package and install it into your local VS Code instance:
+
+```sh
+npm run package
+code --install-extension dist/moonbit-thrift.vsix
+```
+
+`npm run package` rebuilds the extension and generates `dist/moonbit-thrift.vsix`. You can also install that file using **Extensions: Install from VSIX...** in the VS Code Command Palette.
+
+## Architecture
+
+```text
+VS Code extension (TypeScript)
+  └─ LanguageClient ── LSP / IPC ── Language server (TypeScript / Node.js)
+                                      └─ MoonBit core compiled to JavaScript
+                                           ├─ Lexer: tokens with UTF-16 spans
+                                           ├─ Parser: typed syntax nodes and recovery
+                                           └─ Analysis: diagnostics and document symbols
+```
+
+| Path | Responsibility |
+| --- | --- |
+| `core/` | MoonBit lexer, parser, type expressions, source ranges, diagnostics, and outline |
+| `bridge/` | Exports `analyze(source)` to JavaScript |
+| `extension/src/` | VS Code lifecycle, LSP, document synchronization, and position conversion |
+| `syntaxes/`, `snippets/` | TextMate syntax highlighting and code snippets |
+| `scripts/` | MoonBit builds, JavaScript artifact copying, and esbuild bundling |
+| `tests/`, `core/*_wbtest.mbt` | Core and LSP regression tests |
+
+### Core Interface
+
+`analyze(source: string): string` returns JSON containing `diagnostics` and `symbols`. All ranges use UTF-16 offsets, with an inclusive `start` and an exclusive `end`. TypeScript converts these offsets to LSP positions using `TextDocument.positionAt`.
+
+Internal syntax trees and enums stay within the MoonBit core. Integer literals, including 64-bit values, are retained as source tokens without conversion to JavaScript numbers.
+
+### Document Analysis
+
+The language server caches analysis results by document version. After an edit, it waits 120 ms before parsing the latest document. Closing a document releases its cache and clears its diagnostics.
+
+This version reparses entire files and limits recursive nesting of types, constants, and XSD fields to 128 levels to handle malformed input.
+
+### Build and Packaging
+
+The build reads the bridge artifact path from `moon build --output-json`, copies it to `.build/thrift-core.mjs`, and bundles it with the language server as `dist/server.cjs`.
+
+The VSIX includes the extension resources, two JavaScript bundles, and license notices for the bundled dependencies. The README serves as the extension description; local development instructions belong in this guide.
+
+### Future Work
+
+The next implementation priorities are an include dependency graph, a workspace symbol index, go to definition, hover information, and type completion.
+
+Formatting will require retaining comments and additional source information; the current syntax tree is not a lossless CST.

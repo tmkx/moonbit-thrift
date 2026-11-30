@@ -1,0 +1,189 @@
+///|
+#derive(Debug, Eq)
+enum TokenKind {
+  Ident
+  Number
+  Quoted
+  Punctuation
+  Eof
+}
+
+///|
+#derive(Debug, Eq)
+struct Token {
+  kind : TokenKind
+  text : String
+  span : Span
+}
+
+///|
+fn is_ident_start(c : Int32) -> Bool {
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+///|
+fn is_digit(c : Int32) -> Bool {
+  c >= 48 && c <= 57
+}
+
+///|
+fn is_hex(c : Int32) -> Bool {
+  is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+///|
+// All source spans use UTF-16 code units, including on non-JS backends.
+fn lex(source : String) -> (Array[Token], Array[Diagnostic]) {
+  let tokens : Array[Token] = []
+  let diagnostics : Array[Diagnostic] = []
+  let length = source.length()
+  let mut i = 0
+  while i < length {
+    let start = i
+    let c = source.code_unit_at(i).to_int()
+    let next = if i + 1 < length {
+      source.code_unit_at(i + 1).to_int()
+    } else {
+      -1
+    }
+    if c == 32 || c == 9 || c == 10 || c == 13 || c == 0xFEFF {
+      i += 1
+      continue
+    }
+    if c == 35 || (c == 47 && next == 47) {
+      while i < length &&
+            source.code_unit_at(i) != '\n' &&
+            source.code_unit_at(i) != '\r' {
+        i += 1
+      }
+      continue
+    }
+    if c == 47 && next == 42 {
+      i += 2
+      let mut closed = false
+      while i < length {
+        if i + 1 < length &&
+          source.code_unit_at(i) == '*' &&
+          source.code_unit_at(i + 1) == '/' {
+          i += 2
+          closed = true
+          break
+        }
+        i += 1
+      }
+      if !closed {
+        diagnostics.push({
+          code: "unterminated-comment",
+          message: "Unterminated block comment; expected '*/'.",
+          span: { start, end: i, },
+        })
+      }
+      continue
+    }
+    let kind = if is_ident_start(c) {
+      i += 1
+      while i < length {
+        let unit = source.code_unit_at(i).to_int()
+        let qualified_dot = unit == 46 &&
+          i + 1 < length &&
+          is_ident_start(source.code_unit_at(i + 1).to_int())
+        if !is_ident_start(unit) && !is_digit(unit) && !qualified_dot {
+          break
+        }
+        i += 1
+      }
+      TokenKind::Ident
+    } else if is_digit(c) || (c == 46 && is_digit(next)) {
+      i += 1
+      if c == 48 && (next == 120 || next == 88) {
+        i += 1
+        let digits_start = i
+        while i < length && is_hex(source.code_unit_at(i).to_int()) {
+          i += 1
+        }
+        if i == digits_start {
+          diagnostics.push({
+            code: "invalid-number",
+            message: "Expected hexadecimal digits after '0x'.",
+            span: { start, end: i, },
+          })
+        }
+      } else {
+        while i < length && is_digit(source.code_unit_at(i).to_int()) {
+          i += 1
+        }
+        if c != 46 && i < length && source.code_unit_at(i) == '.' {
+          i += 1
+          while i < length && is_digit(source.code_unit_at(i).to_int()) {
+            i += 1
+          }
+        }
+        if i < length &&
+          (source.code_unit_at(i) == 'e' || source.code_unit_at(i) == 'E') {
+          i += 1
+          if i < length &&
+            (source.code_unit_at(i) == '+' || source.code_unit_at(i) == '-') {
+            i += 1
+          }
+          let digits_start = i
+          while i < length && is_digit(source.code_unit_at(i).to_int()) {
+            i += 1
+          }
+          if i == digits_start {
+            diagnostics.push({
+              code: "invalid-number",
+              message: "Expected digits in the exponent.",
+              span: { start, end: i, },
+            })
+          }
+        }
+      }
+      TokenKind::Number
+    } else if c == 34 || c == 39 {
+      i += 1
+      let mut closed = false
+      while i < length {
+        let unit = source.code_unit_at(i).to_int()
+        if unit == c {
+          i += 1
+          closed = true
+          break
+        }
+        if unit == 10 || unit == 13 {
+          break
+        }
+        if unit == 92 && i + 1 < length {
+          let escaped = source.code_unit_at(i + 1).to_int()
+          if escaped == 10 || escaped == 13 {
+            break
+          }
+          i += 2
+        } else {
+          i += 1
+        }
+      }
+      if !closed {
+        diagnostics.push({
+          code: "unterminated-string",
+          message: "Unterminated string literal.",
+          span: { start, end: i, },
+        })
+      }
+      TokenKind::Quoted
+    } else {
+      i += 1
+      // Keep an unexpected surrogate pair in one token for accurate diagnostics.
+      if c >= 0xD800 && c <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF {
+        i += 1
+      }
+      TokenKind::Punctuation
+    }
+    tokens.push({
+      kind,
+      text: source[start:i].to_owned(),
+      span: { start, end: i, },
+    })
+  }
+  tokens.push({ kind: Eof, text: "", span: { start: length, end: length, }, })
+  (tokens, diagnostics)
+}

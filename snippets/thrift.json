@@ -1,0 +1,27 @@
+{
+  "Struct": {
+    "prefix": "struct",
+    "body": ["struct ${1:Name} {", "  1: optional ${2:string} ${3:field}", "}"],
+    "description": "Thrift struct"
+  },
+  "Service": {
+    "prefix": "service",
+    "body": ["service ${1:Name} {", "  ${2:void} ${3:method}(${4:1: string argument})", "}"],
+    "description": "Thrift service"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": ["enum ${1:Name} {", "  ${2:VALUE} = ${3:0}", "}"],
+    "description": "Thrift enum"
+  },
+  "Include": {
+    "prefix": "include",
+    "body": "include \"${1:types.thrift}\"",
+    "description": "Include another Thrift file"
+  },
+  "Field": {
+    "prefix": "field",
+    "body": "${1:1}: ${2|optional,required|} ${3:string} ${4:name}",
+    "description": "Thrift field"
+  }
+}

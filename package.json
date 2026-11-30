@@ -1,0 +1,92 @@
+{
+  "name": "moonbit-thrift",
+  "displayName": "MoonBit Thrift",
+  "description": "Thrift language support powered by a MoonBit parser.",
+  "version": "0.0.0",
+  "publisher": "tmkx",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tmkx/moonbit-thrift.git"
+  },
+  "engines": {
+    "vscode": "^1.91.0",
+    "node": ">=22"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "thrift",
+    "moonbit",
+    "language-server"
+  ],
+  "main": "./dist/extension.cjs",
+  "contributes": {
+    "languages": [
+      {
+        "id": "thrift",
+        "aliases": [
+          "Thrift",
+          "thrift"
+        ],
+        "extensions": [
+          ".thrift"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "thrift",
+        "scopeName": "source.thrift",
+        "path": "./syntaxes/thrift.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "thrift",
+        "path": "./snippets/thrift.json"
+      }
+    ],
+    "configuration": {
+      "title": "MoonBit Thrift",
+      "properties": {
+        "moonbitThrift.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Trace communication with the Thrift language server."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build:core": "node scripts/build-core.mjs",
+    "build": "npm run build:core && node scripts/build.mjs",
+    "check": "moon fmt --check && moon check --target js --deny-warn && tsc --noEmit",
+    "test:core": "moon test --target js --deny-warn",
+    "test": "npm run check && npm run test:core && npm run build && node --test tests/*.test.mjs",
+    "test:extension": "npm run build && node scripts/test-extension.mjs",
+    "package": "vsce package --no-dependencies --out dist/moonbit-thrift.vsix",
+    "vscode:prepublish": "npm run build"
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0",
+    "vscode-languageserver": "11.0.2",
+    "vscode-languageserver-textdocument": "1.0.16"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.91.0",
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "typescript": "^5.9.0",
+    "vscode-jsonrpc": "9.0.0"
+  }
+}

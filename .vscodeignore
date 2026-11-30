@@ -1,0 +1,10 @@
+**/*
+!package.json
+!README.md
+!LICENSE
+!language-configuration.json
+!syntaxes/**
+!snippets/**
+!dist/extension.cjs
+!dist/server.cjs
+!dist/THIRD_PARTY_NOTICES.txt

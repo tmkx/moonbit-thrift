@@ -1,0 +1,7 @@
+node_modules/
+_build/
+.build/
+.vscode-test/
+dist/
+*.vsix
+.DS_Store
