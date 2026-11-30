@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import test, { after } from 'node:test';
+import textmate from 'vscode-textmate';
+import oniguruma from 'vscode-oniguruma';
+
+const require = createRequire(import.meta.url);
+const wasm = await readFile(require.resolve('vscode-oniguruma/release/onig.wasm'));
+await oniguruma.loadWASM(wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength));
+const raw = await readFile(new URL('../syntaxes/thrift.tmLanguage.json', import.meta.url), 'utf8');
+const registry = new textmate.Registry({
+  onigLib: Promise.resolve({
+    createOnigScanner: (patterns) => new oniguruma.OnigScanner(patterns),
+    createOnigString: (text) => new oniguruma.OnigString(text),
+  }),
+  loadGrammar: async (scope) => scope === 'source.thrift' ? textmate.parseRawGrammar(raw, 'thrift.tmLanguage.json') : null,
+});
+const grammar = await registry.loadGrammar('source.thrift');
+after(() => registry.dispose());
+
+function scopesAt(source, needle) {
+  const offset = source.indexOf(needle);
+  assert.ok(offset >= 0, `Missing test token: ${needle}`);
+  const prefix = source.slice(0, offset).split(/\r\n|\r|\n/);
+  const lineNumber = prefix.length - 1;
+  const character = prefix.at(-1).length;
+  let stack = textmate.INITIAL;
+  const lines = source.split(/\r\n|\r|\n/);
+  for (let i = 0; i <= lineNumber; i++) {
+    const result = grammar.tokenizeLine(lines[i], stack);
+    stack = result.ruleStack;
+    if (i === lineNumber) {
+      return result.tokens.find((token) => token.startIndex <= character && character < token.endIndex)?.scopes ?? [];
+    }
+  }
+  return [];
+}
+
+function assertMethod(source, needle) {
+  assert.ok(scopesAt(source, needle).includes('entity.name.function.thrift'), `Missing method scope for ${needle}: ${scopesAt(source, needle).join(', ')}`);
+}
+
+function assertNotMethod(source, needle) {
+  assert.ok(!scopesAt(source, needle).includes('entity.name.function.thrift'), `Unexpected method scope for ${needle}`);
+}
+
+test('TextMate highlights the supplied namespaced RPC method with annotations', () => {
+  const source = 'service AgentService {\n    thread.ListThreadsV1Resp ListThreadsV1(1: thread.ListThreadsV1Req request) (api.get = "/v1/threads", api.handler_path = "v1/thread", api.category = "Thread");\n}';
+  assertMethod(source, 'ListThreadsV1(');
+  assert.ok(scopesAt(source, 'AgentService').includes('entity.name.type.thrift'));
+  assert.ok(scopesAt(source, 'thread.ListThreadsV1Resp').includes('entity.name.type.thrift'));
+  assert.ok(scopesAt(source, 'thread.ListThreadsV1Req').includes('entity.name.type.thrift'));
+  assert.ok(!scopesAt(source, 'request)').includes('entity.name.type.thrift'));
+  for (const needle of ['api.get', 'api.handler_path', 'api.category']) assert.ok(!scopesAt(source, needle).includes('entity.name.type.thrift'));
+  for (const needle of ['thread.ListThreadsV1Req', 'request)', 'api.get', 'api.handler_path', '/v1/threads']) assertNotMethod(source, needle);
+});
+
+test('TextMate highlights multiline method names, containers, and oneway methods', () => {
+  const source = 'service Api extends base.Api\n{\n  oneway\n  void\n  /* A ping method. */\n  ping\n  ()\n  map<string, list<thread.Reply>>\n  listReplies\n  (1: string request)\n  string.Reply namedPrefix()\n}';
+  for (const needle of ['ping\n', 'listReplies\n', 'namedPrefix(']) assertMethod(source, needle);
+  assert.ok(scopesAt(source, 'oneway').includes('keyword.control.thrift'));
+  assertNotMethod(source, 'thread.Reply');
+});
+
+test('TextMate skips return-type annotations, cpp types, comments, and quoted method-like text', () => {
+  const source = 'service Api {\n  list<thread.Reply> cpp_type "std::vector<Fake()>"\n  decorated /* Ignore() */ (1: string name (api.name = "Fake()")) (api.get = "FalseMethod()");\n  thread.Resp (cpp.name = "FakeType()") typedAnnotation()\n}';
+  assertMethod(source, 'decorated');
+  assertMethod(source, 'typedAnnotation(');
+  for (const needle of ['cpp_type', 'Fake()', 'Ignore()', 'name (', 'api.name', 'FalseMethod()', 'FakeType()']) assertNotMethod(source, needle);
+});
+
+test('TextMate keeps struct fields and their annotations out of method scopes', () => {
+  const source = 'struct LocalType {}\nstruct Fields {\n  1: string namespace (api.name = "NotMethod()"),\n  string service LocalType\n  value\n  2: map<string, string> defaults = {"key": "value"},\n}\nservice Api { void ping() }\nstruct After { string name }\nconst string AFTER = "ping()";';
+  for (const needle of ['namespace (', 'service LocalType', 'value\n', 'NotMethod()', 'name }']) assertNotMethod(source, needle);
+  assertMethod(source, 'ping() }');
+  assert.ok(!scopesAt(source, 'AFTER').includes('meta.service.thrift'));
+  assert.ok(!scopesAt(source, 'AFTER').includes('meta.function.signature.thrift'));
+});
+
+test('TextMate handles nested defaults, throws, Unicode comments, and several service blocks', () => {
+  const source = '// 中文 😀\r\nservice A {\r\n  list<map<string, Reply>> first(1: map<string, string> input = {"key": "value"}) throws (1: Failure error) (api.get = "first()");\r\n  void second()\r\n}\r\nservice B { void third() }';
+  for (const needle of ['first(1:', 'second()', 'third()']) assertMethod(source, needle);
+  for (const needle of ['input =', 'error)', 'api.get', 'first()"']) assertNotMethod(source, needle);
+});
+
+test('TextMate preserves service context when header keywords and names span lines', () => {
+  const source = 'service\n/* service header */\nAgentService\nextends base.Api\n{\n  thread.Resp\n  // Before the method name.\n  fetch\n  (1: thread.Req request)\n}';
+  assert.ok(scopesAt(source, 'AgentService').includes('entity.name.type.thrift'));
+  assertMethod(source, 'fetch\n');
+  assertNotMethod(source, 'request)');
+});
+
+test('TextMate gives local, qualified, and container field types the same type scope as returns', () => {
+  const source = 'struct Req {}\nstruct Resp {}\nstruct Envelope {\n  1: Req local_request,\n  2: thread.Req qualified_request,\n  3: list<string.Reply> replies,\n  4: map<string, set<Resp>> nested,\n  5: thread.Req (api.type = "Request") annotated_request,\n  6: string namespace (api.name = "Namespace"),\n}\nservice Api {\n  Resp execute(1: Req request, 2: map<string, list<thread.Resp>> result_map) throws (1: thread.Failure failure)\n}';
+  for (const needle of ['Req local_request', 'thread.Req qualified_request', 'string.Reply', 'Resp>>', 'thread.Req (api.type', 'Resp execute', 'Req request', 'thread.Resp', 'thread.Failure']) {
+    assert.ok(scopesAt(source, needle).includes('entity.name.type.thrift'), `Missing type scope: ${needle}`);
+  }
+  for (const needle of ['local_request,', 'qualified_request,', 'replies,', 'nested,', 'annotated_request,', 'namespace (', 'request,', 'result_map)', 'failure)', 'api.type', 'api.name']) {
+    assert.ok(!scopesAt(source, needle).includes('entity.name.type.thrift'), `Non-type marked as type: ${needle}`);
+  }
+});
+
+test('TextMate keeps primitive types, enum members, and map defaults out of custom type scopes', () => {
+  const source = 'enum State { FIRST SECOND }\nstruct Req {}\nstruct Data {\n  1: string text,\n  2: map<string, i32> values = {Key.ONE: Value.ONE},\n}\nservice Api { string execute(1: string request, 2: string.Req qualified_request) (api.category = "State") }';
+  for (const needle of ['string text', 'string execute', 'string request']) assert.ok(scopesAt(source, needle).includes('storage.type.thrift'));
+  assert.ok(scopesAt(source, 'string.Req').includes('entity.name.type.thrift'));
+  for (const needle of ['FIRST', 'SECOND', 'Key.ONE', 'Value.ONE', 'api.category', 'request,', 'qualified_request)']) assert.ok(!scopesAt(source, needle).includes('entity.name.type.thrift'), `Non-type marked as type: ${needle}`);
+});

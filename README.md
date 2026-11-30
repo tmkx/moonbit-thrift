@@ -6,6 +6,8 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 
 - Parses `include`, `cpp_include`, `namespace`, `typedef`, `const`, `enum`, `struct`, `union`, `exception`, and `service` declarations.
 - Supports primitive types, nested containers, field defaults, method parameters, `throws`, `extends`, `oneway`, and traditional annotations.
+- Highlights service method names, including signatures with qualified return types, nested containers, multiline declarations, and RPC annotations.
+- Uses consistent custom type highlighting for return types, parameters, record fields, and nested container types.
 - Handles all three comment styles, single- and double-quoted strings, floating-point numbers, hexadecimal integers, and legacy `cpp_type` / XSD syntax.
 - Recovers from incomplete code to preserve subsequent fields and declarations in the outline where possible.
 - Uses UTF-16 source ranges, with support for Chinese text, emoji, BOM, and CRLF.

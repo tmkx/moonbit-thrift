@@ -25,12 +25,15 @@ The build compiles the MoonBit core to JavaScript and bundles the VS Code extens
 | --- | --- |
 | `npm run check` | MoonBit formatting and types, and TypeScript types |
 | `npm run test:core` | MoonBit lexer and parser tests |
-| `npm test` | Formatting and types, MoonBit core tests, compiled JavaScript tests, and LSP integration tests |
+| `npm run test:grammar` | Thrift syntax highlighting using the actual TextMate and Oniguruma tokenizer |
+| `npm test` | Formatting and types, MoonBit core tests, compiled JavaScript tests, TextMate grammar tests, and LSP integration tests |
 | `npm run test:extension` | Automatic activation, outline, diagnostics, navigation, and documentation hover in VS Code |
 
 The LSP tests start the actual language server over stdio. They cover document synchronization, diagnostics, document symbols, definition and hover requests, include search paths, unsaved target buffers, changed or deleted disk files, cyclic includes, and cleanup when documents close. Hover tests also cover documentation ownership, Unicode positions, and Markdown/plaintext negotiation.
 
 The extension host tests use an isolated VS Code profile and open a temporary VS Code window. On macOS, they use an installed copy of VS Code when available; otherwise, the test runner downloads VS Code. Set `VSCODE_EXECUTABLE_PATH` to use a specific executable.
+
+The grammar tests verify method-name scopes for qualified and container return types, multiline signatures, type annotations, and RPC annotations. They also check that parameters, struct fields, comments, and strings are not marked as methods. The tokenizer packages are development dependencies; VS Code supplies the tokenizer at runtime.
 
 ## Debugging in VS Code
 
@@ -94,6 +97,12 @@ The lexer retains comments separately from syntax tokens. Each comment stores it
 The parser attaches adjacent leading comments to declarations and members, and same-line trailing comments to the preceding declaration or member. Blank lines break leading comment attachment. Comments inside type expressions, constant values, or strings do not become declaration documentation. A monotonic comment cursor prevents comments from leaking into subsequent declarations.
 
 Normalization removes delimiters, conventional `*` margins, and common indentation. It preserves paragraphs, Markdown emphasis, and relative code indentation, and converts line endings to LF. Raw comments retain their original text and positions for future tooling.
+
+### Syntax Highlighting
+
+Syntax coloring uses `syntaxes/thrift.tmLanguage.json` independently of the MoonBit language server. The grammar enters a service body, consumes the return type and its type parameters or annotations, then assigns `entity.name.function.thrift` to the method name. Balanced parenthesis and brace contexts handle parameters, defaults, and annotations. Record fields use separate contexts from enums and map values.
+
+Custom type references use `entity.name.type.thrift` in returns, parameters, record fields, and nested containers. Field signature rules consume the type and field name separately, so parameter names and annotation keys do not inherit the type scope. Primitive keywords are matched as whole identifiers to keep qualified names such as `string.Reply` in the custom type scope.
 
 ### Definition Navigation
 

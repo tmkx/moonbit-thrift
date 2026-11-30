@@ -54,7 +54,9 @@
       "properties": {
         "moonbitThrift.includePaths": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": [],
           "scope": "resource",
           "description": "Additional directories to search for Thrift includes, relative to the workspace folder or absolute. The including file's directory is searched first."
@@ -77,6 +79,7 @@
     "build": "npm run build:core && node scripts/build.mjs",
     "check": "moon fmt --check && moon check --target js --deny-warn && tsc --noEmit",
     "test:core": "moon test --target js --deny-warn",
+    "test:grammar": "node --test tests/grammar.test.mjs",
     "test": "npm run check && npm run test:core && npm run build && node --test tests/*.test.mjs",
     "test:extension": "npm run build && node scripts/test-extension.mjs",
     "package": "vsce package --no-dependencies --out dist/moonbit-thrift.vsix",
@@ -94,6 +97,8 @@
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
     "typescript": "^5.9.0",
-    "vscode-jsonrpc": "9.0.0"
+    "vscode-jsonrpc": "9.0.0",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.3.2"
   }
 }

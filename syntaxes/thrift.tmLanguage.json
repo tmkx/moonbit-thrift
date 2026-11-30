@@ -5,12 +5,16 @@
   "patterns": [
     { "include": "#comments" },
     { "include": "#strings" },
+    { "include": "#parentheses" },
+    { "include": "#services" },
     { "include": "#declarations" },
+    { "include": "#enums" },
+    { "include": "#braces" },
     { "include": "#keywords" },
     { "include": "#types" },
     { "include": "#numbers" },
-    { "match": "\\b(?:true|false)\\b", "name": "constant.language.boolean.thrift" },
-    { "match": "[{}\\[\\]()<>,;:=]", "name": "punctuation.separator.thrift" }
+    { "include": "#constants" },
+    { "include": "#punctuation" }
   ],
   "repository": {
     "comments": {
@@ -35,23 +39,192 @@
     "declarations": {
       "patterns": [
         {
-          "match": "\\b(struct|union|exception|enum|service)\\s+([A-Za-z_][A-Za-z0-9_]*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.thrift" },
-            "2": { "name": "entity.name.type.thrift" }
-          }
+          "name": "meta.type.declaration.thrift",
+          "begin": "(?<![A-Za-z0-9_.])(struct|union|exception)(?![A-Za-z0-9_.])",
+          "end": "(?<=\\})",
+          "beginCaptures": {
+            "1": { "name": "keyword.declaration.thrift" }
+          },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#strings" },
+            { "include": "#record-fields" },
+            { "include": "#keywords" },
+            { "include": "#parentheses" },
+            { "match": "\\b[A-Za-z_][A-Za-z0-9_.]*", "name": "entity.name.type.thrift" },
+            { "include": "#punctuation" }
+          ]
         }
       ]
     },
+    "enums": {
+      "name": "meta.type.declaration.thrift",
+      "begin": "(?<![A-Za-z0-9_.])(enum)(?![A-Za-z0-9_.])",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.declaration.thrift" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#braces" },
+        { "match": "\\b[A-Za-z_][A-Za-z0-9_.]*", "name": "entity.name.type.thrift" }
+      ]
+    },
+    "record-fields": {
+      "name": "meta.block.thrift",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.thrift" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.thrift" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#braces" },
+        { "include": "#parentheses" },
+        { "include": "#field-type-signatures" },
+        { "include": "#type-parameters" },
+        { "include": "#keywords" },
+        { "include": "#types" },
+        { "include": "#numbers" },
+        { "include": "#constants" },
+        { "include": "#punctuation" }
+      ]
+    },
+    "field-type-signatures": {
+      "name": "meta.field.signature.thrift",
+      "begin": "(?<![A-Za-z0-9_.])(?:(bool|byte|i8|i16|i32|i64|double|string|binary|list|set|map)(?![A-Za-z0-9_.])|([A-Za-z_][A-Za-z0-9_.]*))(?![A-Za-z0-9_.])(?=\\s*(?:<|\\(|[A-Za-z_]))",
+      "end": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b|(?=[=,;)}])",
+      "applyEndPatternLast": true,
+      "beginCaptures": {
+        "1": { "name": "storage.type.thrift" },
+        "2": { "name": "entity.name.type.thrift" }
+      },
+      "endCaptures": { "1": { "name": "variable.other.property.thrift" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#type-parameters" },
+        { "include": "#parentheses" },
+        { "match": "\\bcpp_type\\b", "name": "keyword.control.thrift" }
+      ]
+    },
+    "services": {
+      "name": "meta.service.thrift",
+      "begin": "(?<![A-Za-z0-9_.])(service)(?![A-Za-z0-9_.])",
+      "end": "(?<=\\})",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.thrift" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        {
+          "match": "\\b(extends)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "keyword.control.thrift" },
+            "2": { "name": "entity.name.type.thrift" }
+          }
+        },
+        {
+          "name": "meta.service.body.thrift",
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.thrift" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.thrift" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#strings" },
+            { "include": "#keywords" },
+            { "include": "#parentheses" },
+            { "include": "#method-signatures" },
+            { "include": "#numbers" },
+            { "include": "#punctuation" }
+          ]
+        },
+        { "include": "#keywords" },
+        { "match": "\\b[A-Za-z_][A-Za-z0-9_.]*", "name": "entity.name.type.thrift" }
+      ]
+    },
+    "method-signatures": {
+      "name": "meta.function.signature.thrift",
+      "begin": "\\b(?:(void|bool|byte|i8|i16|i32|i64|double|string|binary|list|set|map)(?![A-Za-z0-9_.])|([A-Za-z_][A-Za-z0-9_.]*))",
+      "end": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b|(?=\\})",
+      "applyEndPatternLast": true,
+      "beginCaptures": {
+        "1": { "name": "storage.type.thrift" },
+        "2": { "name": "entity.name.type.thrift" }
+      },
+      "endCaptures": { "1": { "name": "entity.name.function.thrift" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#type-parameters" },
+        { "include": "#parentheses" },
+        { "match": "\\bcpp_type\\b", "name": "keyword.control.thrift" }
+      ]
+    },
+    "type-parameters": {
+      "name": "meta.type.parameters.thrift",
+      "begin": "<",
+      "end": ">",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#type-parameters" },
+        { "include": "#parentheses" },
+        { "include": "#types" },
+        { "match": "\\b[A-Za-z_][A-Za-z0-9_.]*", "name": "entity.name.type.thrift" },
+        { "include": "#punctuation" }
+      ]
+    },
+    "parentheses": {
+      "name": "meta.group.thrift",
+      "begin": "\\(",
+      "end": "\\)",
+      "beginCaptures": { "0": { "name": "punctuation.section.group.begin.thrift" } },
+      "endCaptures": { "0": { "name": "punctuation.section.group.end.thrift" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#parentheses" },
+        { "include": "#braces" },
+        { "include": "#field-type-signatures" },
+        { "include": "#type-parameters" },
+        { "include": "#keywords" },
+        { "include": "#types" },
+        { "include": "#numbers" },
+        { "include": "#constants" },
+        { "include": "#punctuation" }
+      ]
+    },
+    "braces": {
+      "name": "meta.block.thrift",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.thrift" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.thrift" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#braces" },
+        { "include": "#parentheses" },
+        { "include": "#keywords" },
+        { "include": "#types" },
+        { "include": "#numbers" },
+        { "include": "#constants" },
+        { "include": "#punctuation" }
+      ]
+    },
+    "constants": { "match": "\\b(?:true|false)\\b", "name": "constant.language.boolean.thrift" },
+    "punctuation": { "match": "[{}\\[\\]()<>,;:=]", "name": "punctuation.separator.thrift" },
     "keywords": {
       "patterns": [{
-        "match": "\\b(?:include|cpp_include|namespace|typedef|const|enum|struct|union|exception|service|extends|oneway|throws|required|optional|cpp_type|xsd_all|xsd_optional|xsd_nillable|xsd_attrs)\\b",
+        "match": "(?<![A-Za-z0-9_.])(?:include|cpp_include|namespace|typedef|const|enum|struct|union|exception|service|extends|oneway|throws|required|optional|cpp_type|xsd_all|xsd_optional|xsd_nillable|xsd_attrs)(?![A-Za-z0-9_.])",
         "name": "keyword.control.thrift"
       }]
     },
     "types": {
       "patterns": [{
-        "match": "\\b(?:void|bool|byte|i8|i16|i32|i64|double|string|binary|list|set|map)\\b",
+        "match": "(?<![A-Za-z0-9_.])(?:void|bool|byte|i8|i16|i32|i64|double|string|binary|list|set|map)(?![A-Za-z0-9_.])",
         "name": "storage.type.thrift"
       }]
     },
