@@ -12,6 +12,8 @@ pub fn definition_target(String, String, String) -> String
 
 pub fn folding_spans(String) -> String
 
+pub fn format_plan(String) -> String
+
 pub fn hover_query(String, Int32) -> String
 
 pub fn hover_target(String, String, String) -> String

@@ -3,6 +3,7 @@ declare module '*.mjs' {
   export function analyze(source: string): string;
   export function completionQuery(source: string, offset: number): string;
   export function foldingSpans(source: string): string;
+  export function formatPlan(source: string): string;
   export function definitionQuery(analysisJson: string, offset: number): string;
   export function definitionTarget(symbolsJson: string, name: string, kind: string): string;
   export function hoverQuery(analysisJson: string, offset: number): string;

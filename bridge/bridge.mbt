@@ -47,3 +47,9 @@ pub fn completion_query(source : String, offset : Int32) -> String {
 pub fn folding_spans(source : String) -> String {
   @core.folding_spans_json(source)
 }
+
+///|
+#export_name("formatPlan")
+pub fn format_plan(source : String) -> String {
+  @core.format_plan_json(source)
+}

@@ -20,6 +20,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { complete } from './completion';
 import { analyzeDocument, foldingFor, queryCompletion, type Analysis, type CoreSymbol } from './core';
 import { IncludeDependencies, validateReferences } from './diagnostics';
+import { formatDocument } from './formatting';
 import { DefinitionProvider, documentKey, includeDirectories } from './navigation';
 import { ReferenceSearch } from './references';
 import { WorkspaceSymbols } from './workspace-symbols';
@@ -68,6 +69,7 @@ connection.onInitialize((params) => {
       referencesProvider: true,
       renameProvider: { prepareProvider: true },
       foldingRangeProvider: true,
+      documentFormattingProvider: true,
       hoverProvider: true,
       completionProvider: { triggerCharacters: ['.', '/', '"', "'"] },
       workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
@@ -242,6 +244,17 @@ connection.onFoldingRanges(({ textDocument }, cancellation) => {
     });
   }
   return foldingLimit === undefined ? ranges : ranges.slice(0, foldingLimit);
+});
+
+connection.onDocumentFormatting(({ textDocument, options }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested) return [];
+  const source = document.getText();
+  const formatted = formatDocument(source, options);
+  return formatted === null || cancellation.isCancellationRequested ? [] : [{
+    range: range(document, { start: 0, end: source.length }),
+    newText: formatted,
+  }];
 });
 
 connection.onDocumentSymbol(({ textDocument }) => {

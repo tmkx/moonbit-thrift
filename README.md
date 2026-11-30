@@ -18,7 +18,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Parses declaration and field comments and displays their documentation on hover, including through references to types in included files.
 - Completes keywords, primitive and container types, local and included types, service base names, and include paths.
 
-Full type checking and formatting are planned for future versions. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
+Full type checking is planned for a future version. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
 
 ## Installation
 
@@ -92,9 +92,13 @@ Use **Find All References** or **Rename Symbol** on a type or service declaratio
 
 Fold multiline declarations, RPC parameters, `throws` lists, annotations, constant containers, and block comments using the editor gutter. Delimiters inside strings or comments do not create fold regions.
 
+## Formatting
+
+Use **Format Document** to normalize indentation, spacing, and declaration and member line breaks. The formatter respects VS Code’s tabs or spaces setting, preserves comments, string literals, and existing commas and semicolons, and leaves documents with syntax errors unchanged.
+
 ## Roadmap
 
-Formatting is planned.
+Full type checking is planned.
 
 ## Contributing
 

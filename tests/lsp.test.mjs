@@ -336,6 +336,40 @@ test('LSP folds syntax blocks and comments without interpreting quoted delimiter
   assert.equal(folds[3].endCharacter, '  )'.length);
 });
 
+test('LSP formats whole documents with stable indentation and preserves literals, comments and separators', { timeout: 15000 }, async (t) => {
+  const source = [
+    '\uFEFF# 中文 😀',
+    'struct R{ 1 : map < string , list < i32 > > counts = {"a":[1,- 2]}, // keep comment',
+    ' 2:string text="two  spaces";}',
+    'service Api{void run ( 1:R value ) throws(1:Error err)}',
+    'exception Error{}',
+  ].join('\r\n');
+  const expected = [
+    '\uFEFF# 中文 😀',
+    'struct R {',
+    '\t1: map<string, list<i32>> counts = {"a": [1, -2]}, // keep comment',
+    '\t2: string text = "two  spaces";',
+    '}',
+    'service Api {',
+    '\tvoid run(1: R value) throws (1: Error err)',
+    '}',
+    'exception Error {}',
+    '',
+  ].join('\r\n');
+  const { connection } = await startServer(t);
+  const uri = 'untitled:formatting';
+  await open(connection, uri, source);
+  const format = () => connection.sendRequest('textDocument/formatting', { textDocument: { uri }, options: { insertSpaces: false, tabSize: 4 } });
+  const edits = await format();
+  assert.equal(edits[0].newText, expected);
+  assert.deepEqual(edits[0].range.start, { line: 0, character: 0 });
+  assert.deepEqual(edits[0].range.end, { line: 4, character: 'exception Error{}'.length });
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: expected }] });
+  assert.deepEqual(await format(), []);
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 3 }, contentChanges: [{ text: 'struct Broken { 1: list<' }] });
+  assert.deepEqual(await format(), []);
+});
+
 test('LSP diagnoses unresolved includes, type and service references, and non-exception throws', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "missing.thrift"',

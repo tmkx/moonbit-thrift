@@ -23,6 +23,8 @@ pub fn definition_target_json(String, String, String) -> String
 
 pub fn folding_spans_json(String) -> String
 
+pub fn format_plan_json(String) -> String
+
 pub fn hover_query(Analysis, Int32) -> HoverQuery?
 
 pub fn hover_query_json(String, Int32) -> String
