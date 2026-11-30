@@ -12,12 +12,14 @@ import {
   type DocumentSymbol,
   type Range,
   type CancellationToken,
+  type TextEdit,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { complete } from './completion';
 import { analyzeDocument, queryCompletion, type Analysis, type CoreSymbol } from './core';
 import { IncludeDependencies, validateReferences } from './diagnostics';
 import { DefinitionProvider, documentKey, includeDirectories } from './navigation';
+import { ReferenceSearch } from './references';
 import { WorkspaceSymbols } from './workspace-symbols';
 
 const connection = createConnection(ProposedFeatures.all);
@@ -33,6 +35,7 @@ let initialIncludePaths: string[] = [];
 let supportsConfiguration = false;
 let supportsConfigurationChanges = false;
 let supportsDefinitionLinks = false;
+let supportsVersionedEdits = false;
 let supportsWorkspaceFolders = false;
 let hoverMarkup: MarkupKind = MarkupKind.PlainText;
 
@@ -46,6 +49,7 @@ connection.onInitialize((params) => {
   supportsConfiguration = params.capabilities.workspace?.configuration === true;
   supportsConfigurationChanges = params.capabilities.workspace?.didChangeConfiguration?.dynamicRegistration === true;
   supportsDefinitionLinks = params.capabilities.textDocument?.definition?.linkSupport === true;
+  supportsVersionedEdits = params.capabilities.workspace?.workspaceEdit?.documentChanges === true;
   supportsWorkspaceFolders = params.capabilities.workspace?.workspaceFolders === true;
   hoverMarkup = params.capabilities.textDocument?.hover?.contentFormat?.includes(MarkupKind.Markdown) ? MarkupKind.Markdown : MarkupKind.PlainText;
   return {
@@ -55,6 +59,8 @@ connection.onInitialize((params) => {
       documentSymbolProvider: { label: 'MoonBit Thrift' },
       workspaceSymbolProvider: true,
       definitionProvider: true,
+      referencesProvider: true,
+      renameProvider: { prepareProvider: true },
       hoverProvider: true,
       completionProvider: { triggerCharacters: ['.', '/', '"', "'"] },
       workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
@@ -265,6 +271,47 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   if (!directories) return [];
   const items = await complete(document, offset, query, analysisFor, definitions, directories, cancellation);
   return !cancellation.isCancellationRequested && documents.get(document.uri)?.version === version ? items : [];
+});
+
+connection.onReferences(async ({ textDocument, position, context }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document) return [];
+  const search = new ReferenceSearch(definitions, configuredDirectories, cancellation);
+  const target = await search.target({ document, analysis: analysisFor(document) }, position);
+  return target ? search.occurrences(target, workspaceFolders, documents.keys(), context.includeDeclaration) : [];
+});
+
+connection.onPrepareRename(async ({ textDocument, position }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document) return null;
+  const search = new ReferenceSearch(definitions, configuredDirectories, cancellation);
+  const version = document.version;
+  const target = await search.target({ document, analysis: analysisFor(document) }, position);
+  if (!target || cancellation.isCancellationRequested || documents.get(document.uri)?.version !== version) return null;
+  search.ensureRename(target);
+  return { range: target.range, placeholder: target.symbol.name };
+});
+
+connection.onRenameRequest(async ({ textDocument, position, newName }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document) return null;
+  const versions = new Map(documents.all().map((item) => [documentKey(item.uri), item.version]));
+  const search = new ReferenceSearch(definitions, configuredDirectories, cancellation);
+  const target = await search.target({ document, analysis: analysisFor(document) }, position);
+  if (!target || cancellation.isCancellationRequested) return null;
+  search.ensureRename(target, newName);
+  const locations = await search.occurrences(target, workspaceFolders, documents.keys(), true, newName);
+  if (cancellation.isCancellationRequested || documents.all().length !== versions.size ||
+      documents.all().some((item) => versions.get(documentKey(item.uri)) !== item.version)) return null;
+  const edits = new Map<string, TextEdit[]>();
+  for (const { uri, range } of locations) {
+    let documentEdits = edits.get(uri);
+    if (!documentEdits) edits.set(uri, documentEdits = []);
+    documentEdits.push({ range, newText: newName });
+  }
+  return supportsVersionedEdits
+    ? { documentChanges: [...edits].map(([uri, edits]) => ({ textDocument: { uri, version: versions.get(documentKey(uri)) ?? null }, edits })) }
+    : { changes: Object.fromEntries(edits) };
 });
 
 connection.onShutdown(() => {

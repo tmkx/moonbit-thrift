@@ -18,7 +18,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Parses declaration and field comments and displays their documentation on hover, including through references to types in included files.
 - Completes keywords, primitive and container types, local and included types, service base names, and include paths.
 
-Full type checking, formatting, find references, and rename are planned for future versions. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
+Full type checking and formatting are planned for future versions. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
 
 ## Installation
 
@@ -84,9 +84,13 @@ Include diagnostics use the same search paths as navigation and refresh when an 
 
 Use **Go to Symbol in Workspace** to find top-level Thrift declarations, even in files you have not opened. The search includes all workspace folders and open Thrift buffers. Open buffers take precedence over disk content, and new searches pick up file additions, edits, and deletions.
 
+## Find References and Rename
+
+Use **Find All References** or **Rename Symbol** on a type or service declaration or reference. The extension checks workspace files and open Thrift buffers, resolving each reference before using it. Renaming does not change include prefixes, comments, strings, or references to same-named declarations in other files.
+
 ## Roadmap
 
-Formatting, find references, and rename are planned.
+Formatting is planned.
 
 ## Contributing
 

@@ -275,6 +275,45 @@ test('LSP workspace symbols search unopened files and refresh disk and editor ch
   assert.deepEqual((await search('customer')).map(({ name }) => name), ['CustomerService', 'CustomerStatus']);
 });
 
+test('LSP finds and renames only references bound to the selected declaration', { timeout: 15000 }, async (t) => {
+  const types = 'struct Entry {}\nstruct Taken {}\nstruct Holder { 1: Entry local }\nservice Base {}';
+  const api = 'include "types.thrift"\nconst string TEXT = "types.Entry"\nservice Api extends types.Base { list<types.Entry> read() }';
+  const other = 'struct Entry {} struct Other { 1: Entry unrelated }';
+  const root = await fixture(t, { 'types.thrift': types, 'api.thrift': api, 'other.thrift': other });
+  const toUri = (file) => pathToFileURL(join(root, file)).href;
+  const uri = toUri('api.thrift');
+  const { connection } = await startServer(t, {
+    workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
+    capabilities: { workspace: { workspaceEdit: { documentChanges: true } } },
+  });
+  const edited = api + '\nstruct Extra { 1: types.Entry buffered }';
+  await open(connection, uri, edited, 4);
+  const start = position(edited, 'Entry> read');
+  const point = { textDocument: { uri }, position: start };
+  const found = await connection.sendRequest('textDocument/references', { ...point, context: { includeDeclaration: false } });
+  assert.deepEqual(found.map((item) => item.uri).sort(), [uri, uri, toUri('types.thrift')].sort());
+  assert.deepEqual(await connection.sendRequest('textDocument/prepareRename', point), {
+    placeholder: 'Entry', range: { start, end: { ...start, character: start.character + 'Entry'.length } },
+  });
+  const result = await connection.sendRequest('textDocument/rename', { ...point, newName: 'Record' });
+  assert.equal(result.documentChanges.length, 2);
+  for (const { textDocument, edits } of result.documentChanges) {
+    assert.equal(edits.length, 2);
+    assert.equal(textDocument.version, textDocument.uri === uri ? 4 : null);
+    const content = textDocument.uri === uri ? edited : types;
+    const lines = content.split('\n');
+    for (const { range, newText } of edits) {
+      assert.equal(lines[range.start.line].slice(range.start.character, range.end.character), 'Entry');
+      assert.equal(newText, 'Record');
+    }
+  }
+  await assert.rejects(connection.sendRequest('textDocument/rename', { ...point, newName: 'Taken' }), /already exists/);
+  await assert.rejects(connection.sendRequest('textDocument/rename', { ...point, newName: 'struct' }), /not a valid/);
+  const base = position(api, 'Base {');
+  const service = await connection.sendRequest('textDocument/references', { textDocument: { uri }, position: base, context: { includeDeclaration: true } });
+  assert.deepEqual(service.map((item) => item.uri), [toUri('types.thrift'), uri]);
+});
+
 test('LSP diagnoses unresolved includes, type and service references, and non-exception throws', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "missing.thrift"',
