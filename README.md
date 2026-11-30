@@ -96,6 +96,10 @@ Fold multiline declarations, RPC parameters, `throws` lists, annotations, consta
 
 Use **Format Document** to normalize indentation, spacing, and declaration and member line breaks. The formatter respects VS Code’s tabs or spaces setting, preserves comments, string literals, and existing commas and semicolons, and leaves documents with syntax errors unchanged.
 
+## Quick Fixes
+
+On an unresolved type or service, open **Quick Fix** to create the declaration or add an include for a matching workspace declaration. The extension qualifies an unqualified reference when needed, can reuse an existing include, and creates an `exception` instead of a `struct` for a missing type used directly in `throws`.
+
 ## Roadmap
 
 Full type checking is planned.

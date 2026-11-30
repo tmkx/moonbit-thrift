@@ -370,6 +370,37 @@ test('LSP formats whole documents with stable indentation and preserves literals
   assert.deepEqual(await format(), []);
 });
 
+test('LSP quick fixes add and qualify includes or create a declaration in the correct file', { timeout: 15000 }, async (t) => {
+  const source = [
+    'include "common.thrift" // keep',
+    'struct Api { 1: Model value; 2: common.New extra }',
+    'service Handler { void run() throws (1: LocalError fail) }',
+  ].join('\r\n');
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'models/data.thrift': 'struct Model {}',
+    'common.thrift': 'struct Existing {}\n',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const common = pathToFileURL(join(root, 'common.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, { workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'root' }] });
+  await open(connection, uri, source);
+  const published = await diagnostics((item) => item.uri === uri && item.version === 1);
+  assert.deepEqual(published.diagnostics.map((item) => item.code), ['unresolved-type', 'unresolved-type', 'unresolved-type']);
+  const actions = (diagnostic) => connection.sendRequest('textDocument/codeAction', { textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic], only: ['quickfix'] } });
+  const [forModel, forNew, forError] = await Promise.all(published.diagnostics.map(actions));
+  assert.deepEqual(forModel.map((item) => item.title), ["Add include 'models/data.thrift'", "Create struct 'Model'"]);
+  assert.equal(forModel[0].isPreferred, true);
+  assert.deepEqual(forModel[0].edit.changes[uri], [
+    { range: { start: { line: 1, character: 0 }, end: { line: 1, character: 0 } }, newText: 'include "models/data.thrift"\r\n' },
+    { range: published.diagnostics[0].range, newText: 'data.Model' },
+  ]);
+  assert.equal(forNew[0].title, "Create struct 'New'");
+  assert.equal(forNew[0].edit.changes[common][0].newText, '\nstruct New {}\n');
+  assert.equal(forError[0].title, "Create exception 'LocalError'");
+  assert.equal(forError[0].edit.changes[uri][0].newText, '\r\n\r\nexception LocalError {}\r\n');
+});
+
 test('LSP diagnoses unresolved includes, type and service references, and non-exception throws', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "missing.thrift"',

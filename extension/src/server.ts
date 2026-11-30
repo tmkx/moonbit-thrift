@@ -1,5 +1,6 @@
 import {
   CancellationTokenSource,
+  CodeActionKind,
   createConnection,
   DidChangeConfigurationNotification,
   DiagnosticSeverity,
@@ -22,6 +23,7 @@ import { analyzeDocument, foldingFor, queryCompletion, type Analysis, type CoreS
 import { IncludeDependencies, validateReferences } from './diagnostics';
 import { formatDocument } from './formatting';
 import { DefinitionProvider, documentKey, includeDirectories } from './navigation';
+import { quickFixes } from './quick-fixes';
 import { ReferenceSearch } from './references';
 import { WorkspaceSymbols } from './workspace-symbols';
 
@@ -70,6 +72,7 @@ connection.onInitialize((params) => {
       renameProvider: { prepareProvider: true },
       foldingRangeProvider: true,
       documentFormattingProvider: true,
+      codeActionProvider: { codeActionKinds: [CodeActionKind.QuickFix] },
       hoverProvider: true,
       completionProvider: { triggerCharacters: ['.', '/', '"', "'"] },
       workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
@@ -352,6 +355,18 @@ connection.onRenameRequest(async ({ textDocument, position, newName }, cancellat
   return supportsVersionedEdits
     ? { documentChanges: [...edits].map(([uri, edits]) => ({ textDocument: { uri, version: versions.get(documentKey(uri)) ?? null }, edits })) }
     : { changes: Object.fromEntries(edits) };
+});
+
+connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
+  if (context.only && !context.only.includes(CodeActionKind.QuickFix)) return [];
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested || !context.diagnostics.some((item) =>
+    item.source === 'moonbit-thrift' && (item.code === 'unresolved-type' || item.code === 'unresolved-service'))) return [];
+  const version = document.version;
+  const directories = await directoriesFor(document, cancellation);
+  if (!directories) return [];
+  const result = await quickFixes({ document, analysis: analysisFor(document) }, context.diagnostics, workspaceFolders, documents.keys(), definitions, directories, cancellation);
+  return !cancellation.isCancellationRequested && documents.get(document.uri)?.version === version ? result : [];
 });
 
 connection.onShutdown(() => {
