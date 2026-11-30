@@ -15,3 +15,11 @@ struct User {
 exception NotFound {
   1: string message,
 }
+
+struct GetUserRequest {
+  1: required i64 id,
+}
+
+struct GetUserResponse {
+  1: optional User user,
+}

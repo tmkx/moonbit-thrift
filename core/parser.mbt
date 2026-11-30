@@ -2,6 +2,8 @@
 priv struct Parser {
   tokens : Array[Token]
   diagnostics : Array[Diagnostic]
+  includes : Array[Include]
+  references : Array[Reference]
   mut cursor : Int32
   mut last_end : Int32
 }
@@ -231,6 +233,7 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
     _ =>
       if token.kind == Ident && !is_reserved(token.text) {
         let name = self.qualified()
+        self.references.push({ name: name.text, kind: "type", span: name.span, })
         self.annotations()
         Named(name.text)
       } else {
@@ -424,6 +427,11 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       self.string_literal()
       self.separator()
       if path.kind == Quoted {
+        if keyword.text == "include" {
+          if include_from_token(path) is Some(include_) {
+            self.includes.push(include_)
+          }
+        }
         Some(self.node(Include, start, path, None, []))
       } else {
         None
@@ -499,7 +507,15 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
     "service" => {
       let name = self.identifier()
       let parent = if self.take("extends") {
-        Some(Named(self.qualified().text))
+        let base = self.qualified()
+        if base.text != "<missing>" {
+          self.references.push({
+            name: base.text,
+            kind: "service",
+            span: base.span,
+          })
+        }
+        Some(Named(base.text))
       } else {
         None
       }
@@ -537,7 +553,14 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
 ///|
 pub fn parse(source : String) -> ParseResult {
   let (tokens, diagnostics) = lex(source)
-  let parser : Parser = { tokens, diagnostics, cursor: 0, last_end: 0, }
+  let parser : Parser = {
+    tokens,
+    diagnostics,
+    includes: [],
+    references: [],
+    cursor: 0,
+    last_end: 0,
+  }
   let nodes : Array[SyntaxNode] = []
   while !parser.eof() {
     if parser.take(";") || parser.take(",") {
@@ -547,5 +570,10 @@ pub fn parse(source : String) -> ParseResult {
       nodes.push(node)
     }
   }
-  { nodes, diagnostics, }
+  {
+    nodes,
+    diagnostics,
+    includes: parser.includes,
+    references: parser.references,
+  }
 }

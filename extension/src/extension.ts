@@ -20,6 +20,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ language: 'thrift', scheme: 'file' }, { language: 'thrift', scheme: 'untitled' }],
+    initializationOptions: () => ({ includePaths: vscode.workspace.getConfiguration('moonbitThrift').get<string[]>('includePaths', []) }),
   };
   client = new LanguageClient('moonbitThrift', 'MoonBit Thrift', serverOptions, clientOptions);
   await client.start();

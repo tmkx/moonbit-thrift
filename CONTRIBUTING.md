@@ -26,9 +26,9 @@ The build compiles the MoonBit core to JavaScript and bundles the VS Code extens
 | `npm run check` | MoonBit formatting and types, and TypeScript types |
 | `npm run test:core` | MoonBit lexer and parser tests |
 | `npm test` | Formatting and types, MoonBit core tests, compiled JavaScript tests, and LSP integration tests |
-| `npm run test:extension` | Extension activation, outline, diagnostics after edits, and diagnostic clearing after fixes in VS Code |
+| `npm run test:extension` | Automatic activation, outline, diagnostics, include navigation, and request/response type navigation in VS Code |
 
-The LSP tests start the actual language server over stdio. They cover document synchronization, diagnostics, document symbols, and cleanup when documents close.
+The LSP tests start the actual language server over stdio. They cover document synchronization, diagnostics, document symbols, definition requests, include search paths, unsaved target buffers, changed or deleted disk files, cyclic includes, and cleanup when documents close.
 
 The extension host tests use an isolated VS Code profile and open a temporary VS Code window. On macOS, they use an installed copy of VS Code when available; otherwise, the test runner downloads VS Code. Set `VSCODE_EXECUTABLE_PATH` to use a specific executable.
 
@@ -57,21 +57,23 @@ VS Code extension (TypeScript)
                                       └─ MoonBit core compiled to JavaScript
                                            ├─ Lexer: tokens with UTF-16 spans
                                            ├─ Parser: typed syntax nodes and recovery
-                                           └─ Analysis: diagnostics and document symbols
+                                           └─ Analysis: diagnostics, symbols, and navigation
 ```
 
 | Path | Responsibility |
 | --- | --- |
 | `core/` | MoonBit lexer, parser, type expressions, source ranges, diagnostics, and outline |
-| `bridge/` | Exports `analyze(source)` to JavaScript |
-| `extension/src/` | VS Code lifecycle, LSP, document synchronization, and position conversion |
+| `bridge/` | Exports analysis and navigation functions to JavaScript |
+| `extension/src/` | VS Code lifecycle, LSP, document synchronization, file loading, and position conversion |
 | `syntaxes/`, `snippets/` | TextMate syntax highlighting and code snippets |
 | `scripts/` | MoonBit builds, JavaScript artifact copying, and esbuild bundling |
 | `tests/`, `core/*_wbtest.mbt` | Core and LSP regression tests |
 
 ### Core Interface
 
-`analyze(source: string): string` returns JSON containing `diagnostics` and `symbols`. All ranges use UTF-16 offsets, with an inclusive `start` and an exclusive `end`. TypeScript converts these offsets to LSP positions using `TextDocument.positionAt`.
+`analyze(source: string): string` returns JSON containing `diagnostics`, `symbols`, `includes`, and `references`. All ranges use UTF-16 offsets, with an inclusive `start` and an exclusive `end`. TypeScript converts these offsets to LSP positions using `TextDocument.positionAt`.
+
+`definitionQuery(analysisJson, offset)` finds the reference at the cursor and returns a local declaration or a query for an included file. `definitionTarget(symbolsJson, name, kind)` resolves that query against the target file's declarations. Both functions return a JSON object or `null`; identifier matching and include prefix resolution remain in MoonBit.
 
 Internal syntax trees and enums stay within the MoonBit core. Integer literals, including 64-bit values, are retained as source tokens without conversion to JavaScript numbers.
 
@@ -81,6 +83,14 @@ The language server caches analysis results by document version. After an edit, 
 
 This version reparses entire files and limits recursive nesting of types, constants, and XSD fields to 128 levels to handle malformed input.
 
+### Definition Navigation
+
+The TypeScript layer reads only the target file requested by MoonBit. It prefers open editor buffers, including unsaved changes, over disk contents. Unopened files are reread when navigating, and their analysis is reused when the contents have not changed. The disk analysis cache holds at most 64 files.
+
+Include resolution first searches the including file's directory, then the directories configured in `moonbitThrift.includePaths`. Relative configured paths use the containing workspace folder. References use the included filename as their prefix, independent of `namespace` declarations.
+
+Typedef references navigate to the alias declaration. Navigating the alias's underlying type continues to its definition, including across files. This loads files on demand without recursively traversing include graphs, so cyclic includes do not cause recursive loading.
+
 ### Build and Packaging
 
 The build reads the bridge artifact path from `moon build --output-json`, copies it to `.build/thrift-core.mjs`, and bundles it with the language server as `dist/server.cjs`.
@@ -89,6 +99,6 @@ The VSIX includes the extension resources, two JavaScript bundles, and license n
 
 ### Future Work
 
-The next implementation priorities are an include dependency graph, a workspace symbol index, go to definition, hover information, and type completion.
+The next implementation priorities are a workspace symbol index, hover information, and type completion. An include dependency graph can support those features and future semantic diagnostics.
 
 Formatting will require retaining comments and additional source information; the current syntax tree is not a lossless CST.

@@ -1,0 +1,100 @@
+import { readFile } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import type { CancellationToken, LocationLink, Position, Range } from 'vscode-languageserver/node';
+import { analyzeDocument, findDefinition, queryDefinition, type Analysis, type Span } from './core';
+
+function range(document: TextDocument, span: Span): Range {
+  return { start: document.positionAt(span.start), end: document.positionAt(span.end) };
+}
+
+export function includeDirectories(uri: string, folders: readonly string[], paths: readonly string[]): string[] {
+  if (!uri.startsWith('file:')) return [];
+  const sourcePath = fileURLToPath(uri);
+  const roots = folders.filter((folder) => folder.startsWith('file:')).map((folder) => fileURLToPath(folder));
+  const root = roots.filter((folder) => {
+    const path = relative(folder, sourcePath);
+    return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  }).sort((a, b) => b.length - a.length)[0] ?? dirname(sourcePath);
+  return paths.map((path) => resolve(root, path));
+}
+
+interface DocumentAnalysis {
+  document: TextDocument;
+  analysis: Analysis;
+}
+
+export class DefinitionProvider {
+  private readonly disk = new Map<string, DocumentAnalysis>();
+
+  constructor(
+    private readonly openDocument: (uri: string) => TextDocument | undefined,
+    private readonly analysisFor: (document: TextDocument) => Analysis,
+  ) {}
+
+  private async load(uri: string): Promise<DocumentAnalysis | null> {
+    let opened = this.openDocument(uri);
+    if (opened) return { document: opened, analysis: this.analysisFor(opened) };
+    let text: string;
+    try {
+      text = await readFile(fileURLToPath(uri), 'utf8');
+    } catch {
+      return null;
+    }
+    // An editor buffer may have opened while the disk read was in progress.
+    opened = this.openDocument(uri);
+    if (opened) return { document: opened, analysis: this.analysisFor(opened) };
+    const previous = this.disk.get(uri);
+    if (previous?.document.getText() === text) return previous;
+    const document = TextDocument.create(uri, 'thrift', 0, text);
+    const result = { document, analysis: analyzeDocument(text) };
+    this.disk.delete(uri);
+    this.disk.set(uri, result);
+    if (this.disk.size > 64) this.disk.delete(this.disk.keys().next().value!);
+    return result;
+  }
+
+  async definition(
+    source: TextDocument,
+    position: Position,
+    directories: readonly string[],
+    cancellation: CancellationToken,
+  ): Promise<LocationLink[]> {
+    if (cancellation.isCancellationRequested) return [];
+    const version = source.version;
+    const query = queryDefinition(this.analysisFor(source), source.offsetAt(position));
+    if (!query) return [];
+    let destination: DocumentAnalysis = { document: source, analysis: this.analysisFor(source) };
+    let target = query.target;
+    if (query.path !== null) {
+      if (!source.uri.startsWith('file:')) return [];
+      const includePath = query.path.replaceAll('\\', sep).replaceAll('/', sep);
+      const candidates = isAbsolute(includePath) ? [includePath] : [
+        resolve(dirname(fileURLToPath(source.uri)), includePath),
+        ...directories.map((directory) => resolve(directory, includePath)),
+      ];
+      let loaded: DocumentAnalysis | null = null;
+      for (const candidate of new Set(candidates)) {
+        loaded = await this.load(pathToFileURL(candidate).href);
+        if (loaded || cancellation.isCancellationRequested) break;
+      }
+      if (!loaded || cancellation.isCancellationRequested) return [];
+      destination = loaded;
+      target = query.kind === 'include'
+        ? { span: { start: 0, end: 0 }, selection: { start: 0, end: 0 } }
+        : findDefinition(loaded.analysis, query.name, query.kind);
+    }
+    if (!target || cancellation.isCancellationRequested || this.openDocument(source.uri)?.version !== version) return [];
+    return [{
+      originSelectionRange: range(source, query.origin),
+      targetUri: destination.document.uri,
+      targetRange: range(destination.document, target.span),
+      targetSelectionRange: range(destination.document, target.selection),
+    }];
+  }
+
+  clear(): void {
+    this.disk.clear();
+  }
+}

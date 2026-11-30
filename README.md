@@ -1,6 +1,6 @@
 # MoonBit Thrift
 
-A VS Code extension for Thrift, with its core language logic written in MoonBit. The current version provides syntax highlighting, live syntax diagnostics, a document outline, and common code snippets.
+A VS Code extension for Thrift, with its core language logic written in MoonBit. The current version provides syntax highlighting, live syntax diagnostics, go to definition, a document outline, and common code snippets.
 
 ## Features
 
@@ -10,8 +10,10 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Recovers from incomplete code to preserve subsequent fields and declarations in the outline where possible.
 - Uses UTF-16 source ranges, with support for Chinese text, emoji, BOM, and CRLF.
 - Displays declarations, fields, enum members, methods, parameters, and exception parameters in the outline.
+- Navigates include paths and type references, including service request and response structs, typedefs, nested container types, exception types, and service inheritance.
+- Resolves types in included files and follows unsaved changes in open documents.
 
-This is the initial version of the language support. Includes and qualified type names are currently parsed without resolving symbols across files. Type checking, go to definition, intelligent completion, formatting, find references, and rename are planned for future versions. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
+This is the initial version of the language support. Type checking, intelligent completion, formatting, find references, and rename are planned for future versions. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
 
 ## Installation
 
@@ -19,9 +21,33 @@ Install MoonBit Thrift in VS Code and open a `.thrift` file to enable syntax hig
 
 The extension bundles the MoonBit core compiled to JavaScript. Users do not need to install MoonBit or a separate Node.js runtime.
 
+## Go to Definition
+
+Press **F12** or use **Go to Definition** on an include path or a referenced type. You can also use Ctrl+click (Cmd+click on macOS).
+
+```thrift
+include "types.thrift"
+
+service UserService {
+  types.GetUserResponse getUser(1: types.GetUserRequest req)
+}
+```
+
+The include path opens the referenced file. `types.GetUserRequest` and `types.GetUserResponse` jump to their declarations in that file. The `types` prefix comes from the included filename without `.thrift`. Unqualified names resolve in the current file. Typedef references jump to the alias declaration; navigating its underlying type continues to that type's definition.
+
+Includes are resolved relative to the including file first. For shared IDL directories, configure additional search paths in VS Code settings:
+
+```json
+{
+  "moonbitThrift.includePaths": ["idl", "../shared/idl"]
+}
+```
+
+Relative search paths are resolved against the workspace folder containing the current file. Absolute paths are also supported. Missing files and unresolved types have no definition target.
+
 ## Roadmap
 
-The next priorities are cross-file symbol resolution, go to definition, hover information, and type completion. Formatting, find references, and rename are also planned.
+The next priorities are hover information, type completion, and workspace symbol search. Formatting, find references, and rename are also planned.
 
 ## Contributing
 

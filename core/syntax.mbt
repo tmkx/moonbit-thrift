@@ -89,4 +89,6 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
 pub(all) struct ParseResult {
   nodes : Array[SyntaxNode]
   diagnostics : Array[Diagnostic]
+  includes : Array[Include]
+  references : Array[Reference]
 }

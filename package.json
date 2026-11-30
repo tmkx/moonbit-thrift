@@ -52,6 +52,13 @@
     "configuration": {
       "title": "MoonBit Thrift",
       "properties": {
+        "moonbitThrift.includePaths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "resource",
+          "description": "Additional directories to search for Thrift includes, relative to the workspace folder or absolute. The including file's directory is searched first."
+        },
         "moonbitThrift.trace.server": {
           "type": "string",
           "enum": [

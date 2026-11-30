@@ -1,0 +1,201 @@
+///|
+#derive(@json.ToJson, Debug, Eq)
+pub(all) struct DefinitionTarget {
+  span : Span
+  selection : Span
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct DefinitionQuery {
+  path : String?
+  name : String
+  kind : String
+  origin : Span
+  target : DefinitionTarget?
+}
+
+///|
+fn Span::contains(self : Span, offset : Int32) -> Bool {
+  // Ranges stay half open; a keyboard cursor at a token's end can still navigate it.
+  self.start < self.end && self.start <= offset && offset <= self.end
+}
+
+///|
+fn include_from_token(token : Token) -> Include? {
+  let text = token.text
+  let length = text.length()
+  if length < 2 || text.code_unit_at(0) != text.code_unit_at(length - 1) {
+    return None
+  }
+  let buffer = StringBuilder()
+  let mut start = 1
+  let mut i = 1
+  while i < length - 1 {
+    if text.code_unit_at(i) == '\\' && i + 1 < length - 1 {
+      buffer.write_view(text[start:i])
+      let escaped = text.code_unit_at(i + 1)
+      match escaped {
+        '\\' => buffer.write_char('\\')
+        '\"' => buffer.write_char('\"')
+        '\'' => buffer.write_char('\'')
+        'n' => buffer.write_char('\n')
+        'r' => buffer.write_char('\r')
+        't' => buffer.write_char('\t')
+        _ => buffer.write_view(text[i:i + 2])
+      }
+      i += 2
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  buffer.write_view(text[start:length - 1])
+  let path = buffer.to_string()
+  let mut basename_start = 0
+  for j in 0..<path.length() {
+    if path.code_unit_at(j) == '/' || path.code_unit_at(j) == '\\' {
+      basename_start = j + 1
+    }
+  }
+  let basename = path[basename_start:].to_owned()
+  let prefix = if basename.has_suffix(".thrift") {
+    basename[:basename.length() - 7].to_owned()
+  } else {
+    basename
+  }
+  Some({
+    path,
+    prefix,
+    span: { start: token.span.start + 1, end: token.span.end - 1, },
+  })
+}
+
+///|
+pub fn definition_target(
+  symbols : Array[Symbol],
+  name : String,
+  kind : String,
+) -> DefinitionTarget? {
+  for symbol in symbols {
+    if symbol.name != name {
+      continue
+    }
+    let matches = if kind == "service" {
+      symbol.kind == "service"
+    } else if kind == "type" {
+      match symbol.kind {
+        "struct" | "union" | "exception" | "enum" | "typedef" => true
+        _ => false
+      }
+    } else {
+      false
+    }
+    if matches {
+      return Some({ span: symbol.span, selection: symbol.selection, })
+    }
+  }
+  None
+}
+
+///|
+pub fn definition_query(
+  analysis : Analysis,
+  offset : Int32,
+) -> DefinitionQuery? {
+  for include_ in analysis.includes {
+    if include_.span.contains(offset) {
+      return Some({
+        path: Some(include_.path),
+        name: "",
+        kind: "include",
+        origin: include_.span,
+        target: None,
+      })
+    }
+  }
+  for reference in analysis.references {
+    if !reference.span.contains(offset) {
+      continue
+    }
+    if definition_target(analysis.symbols, reference.name, reference.kind)
+      is Some(target) {
+      return Some({
+        path: None,
+        name: reference.name,
+        kind: reference.kind,
+        origin: reference.span,
+        target: Some(target),
+      })
+    }
+    let mut best : Include? = None
+    let mut prefix_length = 0
+    let mut ambiguous = false
+    for include_ in analysis.includes {
+      let prefix = include_.prefix + "."
+      if reference.name.has_prefix(prefix) {
+        if prefix.length() > prefix_length {
+          best = Some(include_)
+          prefix_length = prefix.length()
+          ambiguous = false
+        } else if prefix.length() == prefix_length {
+          if best is Some(previous) && previous.path != include_.path {
+            ambiguous = true
+          }
+        }
+      }
+    }
+    if !ambiguous {
+      if best is Some(include_) {
+        return Some({
+          path: Some(include_.path),
+          name: reference.name[prefix_length:].to_owned(),
+          kind: reference.kind,
+          origin: reference.span,
+          target: None,
+        })
+      }
+    }
+    return None
+  }
+  None
+}
+
+///|
+pub fn definition_query_json(analysis_json : String, offset : Int32) -> String {
+  let analysis : Analysis = @json.from_json(@json.parse(analysis_json[:])) catch {
+    _ => return "null"
+  }
+  match definition_query(analysis, offset) {
+    None => "null"
+    Some(query) =>
+      @json.Json::object({
+        "path": match query.path {
+          None => @json.null
+          Some(path) => @json.Json::string(path)
+        },
+        "name": @json.Json::string(query.name),
+        "kind": @json.Json::string(query.kind),
+        "origin": @json.to_json(query.origin),
+        "target": match query.target {
+          None => @json.null
+          Some(target) => @json.to_json(target)
+        },
+      }).stringify()
+  }
+}
+
+///|
+pub fn definition_target_json(
+  symbols_json : String,
+  name : String,
+  kind : String,
+) -> String {
+  let symbols : Array[Symbol] = @json.from_json(@json.parse(symbols_json[:])) catch {
+    _ => return "null"
+  }
+  match definition_target(symbols, name, kind) {
+    None => "null"
+    Some(target) => @json.to_json(target).stringify()
+  }
+}

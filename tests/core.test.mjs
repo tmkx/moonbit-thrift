@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { analyze } from '../.build/thrift-core.mjs';
+import { analyze, definitionQuery, definitionTarget } from '../.build/thrift-core.mjs';
 
 function assertRanges(source, symbols, parent = { start: 0, end: source.length }) {
   for (const symbol of symbols) {
@@ -20,6 +20,17 @@ test('compiled MoonBit analyzes sample IDLs without syntax errors', async () => 
     assert.ok(result.symbols.length > 0);
     assertRanges(source, result.symbols);
   }
+});
+
+test('compiled navigation exports return objects or null rather than MoonBit option representations', () => {
+  const source = 'struct Req {} service Api { void execute(1: Req req) }';
+  const analysis = analyze(source);
+  const query = JSON.parse(definitionQuery(analysis, source.indexOf('Req req')));
+  assert.equal(query.name, 'Req');
+  assert.equal(query.path, null);
+  assert.deepEqual(query.target.selection, { start: 7, end: 10 });
+  assert.deepEqual(JSON.parse(definitionTarget(JSON.stringify(JSON.parse(analysis).symbols), 'Req', 'type')), query.target);
+  assert.equal(JSON.parse(definitionQuery(analysis, source.indexOf('execute'))), null);
 });
 
 test('JS FFI preserves UTF-16 spans and large integer source', () => {

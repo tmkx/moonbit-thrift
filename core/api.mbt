@@ -1,12 +1,12 @@
 ///|
-#derive(@json.ToJson, Debug, Eq)
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct Span {
   start : Int32
   end : Int32
 }
 
 ///|
-#derive(@json.ToJson, Debug, Eq)
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct Diagnostic {
   code : String
   message : String
@@ -14,7 +14,7 @@ pub(all) struct Diagnostic {
 }
 
 ///|
-#derive(@json.ToJson, Debug, Eq)
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct Symbol {
   name : String
   kind : String
@@ -25,10 +25,28 @@ pub(all) struct Symbol {
 }
 
 ///|
-#derive(@json.ToJson, Debug, Eq)
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct Include {
+  path : String
+  prefix : String
+  span : Span
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct Reference {
+  name : String
+  kind : String
+  span : Span
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct Analysis {
   diagnostics : Array[Diagnostic]
   symbols : Array[Symbol]
+  includes : Array[Include]
+  references : Array[Reference]
 }
 
 ///|
@@ -42,5 +60,7 @@ pub fn analyze(source : String) -> Analysis {
   {
     diagnostics: parsed.diagnostics,
     symbols: parsed.nodes.map(fn(node) { node.to_symbol() }),
+    includes: parsed.includes,
+    references: parsed.references,
   }
 }

@@ -1,4 +1,4 @@
-import { analyze } from '../../.build/thrift-core.mjs';
+import { analyze, definitionQuery, definitionTarget } from '../../.build/thrift-core.mjs';
 
 export interface Span {
   start: number;
@@ -28,8 +28,31 @@ export interface CoreSymbol {
 export interface Analysis {
   diagnostics: CoreDiagnostic[];
   symbols: CoreSymbol[];
+  includes: { path: string; prefix: string; span: Span }[];
+  references: { name: string; kind: 'type' | 'service'; span: Span }[];
+}
+
+export interface DefinitionTarget {
+  span: Span;
+  selection: Span;
+}
+
+export interface DefinitionQuery {
+  path: string | null;
+  name: string;
+  kind: 'include' | 'type' | 'service';
+  origin: Span;
+  target: DefinitionTarget | null;
 }
 
 export function analyzeDocument(source: string): Analysis {
   return JSON.parse(analyze(source)) as Analysis;
+}
+
+export function queryDefinition(analysis: Analysis, offset: number): DefinitionQuery | null {
+  return JSON.parse(definitionQuery(JSON.stringify(analysis), offset));
+}
+
+export function findDefinition(analysis: Analysis, name: string, kind: string): DefinitionTarget | null {
+  return JSON.parse(definitionTarget(JSON.stringify(analysis.symbols), name, kind));
 }

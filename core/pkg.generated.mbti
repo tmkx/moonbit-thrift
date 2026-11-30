@@ -11,21 +11,53 @@ pub fn analyze(String) -> Analysis
 
 pub fn analyze_json(String) -> String
 
+pub fn definition_query(Analysis, Int32) -> DefinitionQuery?
+
+pub fn definition_query_json(String, Int32) -> String
+
+pub fn definition_target(Array[Symbol], String, String) -> DefinitionTarget?
+
+pub fn definition_target_json(String, String, String) -> String
+
 pub fn parse(String) -> ParseResult
 
 // Errors
 
 // Types and methods
-#derive(Eq, @debug.Debug, @json.ToJson)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct Analysis {
   diagnostics : Array[Diagnostic]
   symbols : Array[Symbol]
+  includes : Array[Include]
+  references : Array[Reference]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DefinitionQuery {
+  path : String?
+  name : String
+  kind : String
+  origin : Span
+  target : DefinitionTarget?
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct DefinitionTarget {
+  span : Span
+  selection : Span
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct Diagnostic {
   code : String
   message : String
+  span : Span
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct Include {
+  path : String
+  prefix : String
   span : Span
 }
 
@@ -51,15 +83,24 @@ pub(all) enum NodeKind {
 pub(all) struct ParseResult {
   nodes : Array[SyntaxNode]
   diagnostics : Array[Diagnostic]
+  includes : Array[Include]
+  references : Array[Reference]
 }
 
-#derive(Eq, @debug.Debug, @json.ToJson)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct Reference {
+  name : String
+  kind : String
+  span : Span
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct Span {
   start : Int32
   end : Int32
 }
 
-#derive(Eq, @debug.Debug, @json.ToJson)
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct Symbol {
   name : String
   kind : String

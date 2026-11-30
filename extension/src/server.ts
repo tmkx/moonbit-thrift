@@ -11,20 +11,47 @@ import {
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { analyzeDocument, type Analysis, type CoreSymbol } from './core';
+import { DefinitionProvider, includeDirectories } from './navigation';
 
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
 const cache = new Map<string, { version: number; analysis: Analysis }>();
 const pending = new Map<string, ReturnType<typeof setTimeout>>();
+const definitions = new DefinitionProvider((uri) => documents.get(uri), analysisFor);
+let workspaceFolders: string[] = [];
+let initialIncludePaths: string[] = [];
+let supportsConfiguration = false;
+let supportsDefinitionLinks = false;
+let supportsWorkspaceFolders = false;
 
-connection.onInitialize(() => ({
-  capabilities: {
-    positionEncoding: PositionEncodingKind.UTF16,
-    textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental },
-    documentSymbolProvider: { label: 'MoonBit Thrift' },
-  },
-  serverInfo: { name: 'MoonBit Thrift', version: '0.0.0' },
-}));
+function configuredPaths(settings: { includePaths?: unknown } | undefined): string[] {
+  return Array.isArray(settings?.includePaths) ? settings.includePaths.filter((path): path is string => typeof path === 'string') : [];
+}
+
+connection.onInitialize((params) => {
+  workspaceFolders = params.workspaceFolders?.map((folder) => folder.uri) ?? (params.rootUri ? [params.rootUri] : []);
+  initialIncludePaths = configuredPaths(params.initializationOptions);
+  supportsConfiguration = params.capabilities.workspace?.configuration === true;
+  supportsDefinitionLinks = params.capabilities.textDocument?.definition?.linkSupport === true;
+  supportsWorkspaceFolders = params.capabilities.workspace?.workspaceFolders === true;
+  return {
+    capabilities: {
+      positionEncoding: PositionEncodingKind.UTF16,
+      textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental },
+      documentSymbolProvider: { label: 'MoonBit Thrift' },
+      definitionProvider: true,
+      workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
+    },
+    serverInfo: { name: 'MoonBit Thrift', version: '0.0.0' },
+  };
+});
+
+connection.onInitialized(() => {
+  if (supportsWorkspaceFolders) connection.workspace.onDidChangeWorkspaceFolders(({ added, removed }) => {
+    const removedUris = new Set(removed.map((folder) => folder.uri));
+    workspaceFolders = [...new Set([...workspaceFolders.filter((uri) => !removedUris.has(uri)), ...added.map((folder) => folder.uri)])];
+  });
+});
 
 function analysisFor(document: TextDocument): Analysis {
   const previous = cache.get(document.uri);
@@ -125,9 +152,22 @@ connection.onDocumentSymbol(({ textDocument }) => {
   return analysisFor(document).symbols.map((symbol) => documentSymbol(document, symbol));
 });
 
+connection.onDefinition(async ({ textDocument, position }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document) return [];
+  const version = document.version;
+  const paths = supportsConfiguration
+    ? configuredPaths(await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift' }))
+    : initialIncludePaths;
+  if (documents.get(document.uri)?.version !== version || cancellation.isCancellationRequested) return [];
+  const links = await definitions.definition(document, position, includeDirectories(document.uri, workspaceFolders, paths), cancellation);
+  return supportsDefinitionLinks ? links : links.map((link) => ({ uri: link.targetUri, range: link.targetSelectionRange }));
+});
+
 connection.onShutdown(() => {
   for (const uri of pending.keys()) clearPending(uri);
   cache.clear();
+  definitions.clear();
 });
 
 documents.listen(connection);
