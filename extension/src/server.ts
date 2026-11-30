@@ -18,11 +18,13 @@ import { complete } from './completion';
 import { analyzeDocument, queryCompletion, type Analysis, type CoreSymbol } from './core';
 import { IncludeDependencies, validateReferences } from './diagnostics';
 import { DefinitionProvider, documentKey, includeDirectories } from './navigation';
+import { WorkspaceSymbols } from './workspace-symbols';
 
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
 const openFiles = new Map<string, string>();
 const cache = new Map<string, { version: number; analysis: Analysis }>();
+const workspaceSymbols = new WorkspaceSymbols();
 const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; cancellation: CancellationTokenSource }>();
 const dependencies = new IncludeDependencies(scheduleDiagnostics);
 const definitions = new DefinitionProvider((uri) => documents.get(uri) ?? documents.get(openFiles.get(documentKey(uri)) ?? uri), analysisFor);
@@ -51,6 +53,7 @@ connection.onInitialize((params) => {
       positionEncoding: PositionEncodingKind.UTF16,
       textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental },
       documentSymbolProvider: { label: 'MoonBit Thrift' },
+      workspaceSymbolProvider: true,
       definitionProvider: true,
       hoverProvider: true,
       completionProvider: { triggerCharacters: ['.', '/', '"', "'"] },
@@ -206,6 +209,8 @@ documents.onDidClose(({ document }) => {
   void connection.sendDiagnostics({ uri: document.uri, diagnostics: [] });
 });
 
+connection.onWorkspaceSymbol(({ query }, cancellation) => workspaceSymbols.find(query, workspaceFolders, documents.keys(), definitions, cancellation));
+
 connection.onDocumentSymbol(({ textDocument }) => {
   const document = documents.get(textDocument.uri);
   if (!document) return [];
@@ -265,6 +270,7 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
 connection.onShutdown(() => {
   for (const uri of pending.keys()) clearPending(uri);
   dependencies.clear();
+  workspaceSymbols.clear();
   openFiles.clear();
   cache.clear();
   definitions.clear();

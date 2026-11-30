@@ -43,7 +43,7 @@ export class DefinitionProvider {
     private readonly analysisFor: (document: TextDocument) => Analysis,
   ) {}
 
-  private async load(uri: string): Promise<DocumentAnalysis | null> {
+  async load(uri: string): Promise<DocumentAnalysis | null> {
     let opened = this.openDocument(uri);
     if (opened) return { document: opened, analysis: this.analysisFor(opened) };
     let text: string;

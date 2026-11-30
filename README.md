@@ -80,9 +80,13 @@ The Problems panel reports duplicate declarations, field IDs and names, enum mem
 
 Include diagnostics use the same search paths as navigation and refresh when an included file changes on disk or in an unsaved editor. If an include cannot be found, its path is flagged without repeating the error on every reference through that include.
 
+## Workspace Symbols
+
+Use **Go to Symbol in Workspace** to find top-level Thrift declarations, even in files you have not opened. The search includes all workspace folders and open Thrift buffers. Open buffers take precedence over disk content, and new searches pick up file additions, edits, and deletions.
+
 ## Roadmap
 
-The next priority is workspace symbol search. Formatting, find references, and rename are also planned.
+Formatting, find references, and rename are planned.
 
 ## Contributing
 

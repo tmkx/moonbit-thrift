@@ -249,6 +249,32 @@ test('LSP completes include paths from local and configured directories without 
   assert.deepEqual(all.map((item) => item.label).sort(), ['idl/other.thrift', "idl/path'quoted.thrift", 'idl/path.thrift']);
 });
 
+test('LSP workspace symbols search unopened files and refresh disk and editor changes', { timeout: 15000 }, async (t) => {
+  const root = await fixture(t, {
+    'one/first.thrift': 'namespace go example\nstruct CustomerProfile {}',
+    'two/second.thrift': 'service CustomerService { void hiddenMethod() }',
+    'one/node_modules/vendor/ignored.thrift': 'struct CustomerIgnored {}',
+  });
+  const one = pathToFileURL(join(root, 'one')).href;
+  const two = pathToFileURL(join(root, 'two')).href;
+  const first = join(root, 'one', 'first.thrift');
+  const firstUri = pathToFileURL(first).href;
+  const { connection } = await startServer(t, { workspaceFolders: [{ name: 'one', uri: one }, { name: 'two', uri: two }] });
+  const search = (query) => connection.sendRequest('workspace/symbol', { query });
+  const found = await search('cstmer');
+  assert.deepEqual(found.map(({ name }) => name), ['CustomerProfile', 'CustomerService']);
+  assert.deepEqual(found[0].location, { uri: firstUri, range: { start: { line: 1, character: 7 }, end: { line: 1, character: 22 } } });
+  assert.deepEqual(await search('hiddenMethod'), []);
+  await writeFile(first, 'struct CustomerDisk {}');
+  assert.deepEqual((await search('customer')).map(({ name }) => name), ['CustomerDisk', 'CustomerService']);
+  await open(connection, firstUri, 'struct CustomerUnsaved {}');
+  assert.deepEqual((await search('customer')).map(({ name }) => name), ['CustomerService', 'CustomerUnsaved']);
+  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: firstUri } });
+  await unlink(first);
+  await writeFile(join(root, 'one', 'new.thrift'), 'enum CustomerStatus { ACTIVE }');
+  assert.deepEqual((await search('customer')).map(({ name }) => name), ['CustomerService', 'CustomerStatus']);
+});
+
 test('LSP diagnoses unresolved includes, type and service references, and non-exception throws', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "missing.thrift"',
