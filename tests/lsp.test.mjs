@@ -314,6 +314,28 @@ test('LSP finds and renames only references bound to the selected declaration', 
   assert.deepEqual(service.map((item) => item.uri), [toUri('types.thrift'), uri]);
 });
 
+test('LSP folds syntax blocks and comments without interpreting quoted delimiters', { timeout: 15000 }, async (t) => {
+  const source = [
+    '/* 中文 😀 {', ' * comment ]', ' */',
+    'const list<string> TEXT = [', '  "(quoted}"', ']',
+    'exception Error {}',
+    'service Api {',
+    '  void read(', '    1: string name', '  )',
+    '  throws (', '    1: Error reason', '  )',
+    '  (', '    marker', '  )',
+    '}',
+  ].join('\r\n');
+  const uri = 'untitled:folding';
+  const { connection } = await startServer(t);
+  await open(connection, uri, source);
+  const folds = await connection.sendRequest('textDocument/foldingRange', { textDocument: { uri } });
+  assert.deepEqual(folds.map(({ startLine, endLine, kind }) => [startLine, endLine, kind]), [
+    [0, 2, 'comment'], [3, 5, undefined], [7, 17, undefined], [8, 10, undefined], [11, 13, undefined], [14, 16, undefined],
+  ]);
+  assert.equal(folds[3].startCharacter, '  void read'.length);
+  assert.equal(folds[3].endCharacter, '  )'.length);
+});
+
 test('LSP diagnoses unresolved includes, type and service references, and non-exception throws', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "missing.thrift"',

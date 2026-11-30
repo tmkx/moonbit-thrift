@@ -88,6 +88,10 @@ Use **Go to Symbol in Workspace** to find top-level Thrift declarations, even in
 
 Use **Find All References** or **Rename Symbol** on a type or service declaration or reference. The extension checks workspace files and open Thrift buffers, resolving each reference before using it. Renaming does not change include prefixes, comments, strings, or references to same-named declarations in other files.
 
+## Code Folding
+
+Fold multiline declarations, RPC parameters, `throws` lists, annotations, constant containers, and block comments using the editor gutter. Delimiters inside strings or comments do not create fold regions.
+
 ## Roadmap
 
 Formatting is planned.

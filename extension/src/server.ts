@@ -3,6 +3,7 @@ import {
   createConnection,
   DidChangeConfigurationNotification,
   DiagnosticSeverity,
+  FoldingRangeKind,
   MarkupKind,
   PositionEncodingKind,
   ProposedFeatures,
@@ -10,13 +11,14 @@ import {
   TextDocuments,
   TextDocumentSyncKind,
   type DocumentSymbol,
+  type FoldingRange,
   type Range,
   type CancellationToken,
   type TextEdit,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { complete } from './completion';
-import { analyzeDocument, queryCompletion, type Analysis, type CoreSymbol } from './core';
+import { analyzeDocument, foldingFor, queryCompletion, type Analysis, type CoreSymbol } from './core';
 import { IncludeDependencies, validateReferences } from './diagnostics';
 import { DefinitionProvider, documentKey, includeDirectories } from './navigation';
 import { ReferenceSearch } from './references';
@@ -37,6 +39,8 @@ let supportsConfigurationChanges = false;
 let supportsDefinitionLinks = false;
 let supportsVersionedEdits = false;
 let supportsWorkspaceFolders = false;
+let lineFoldingOnly = false;
+let foldingLimit: number | undefined;
 let hoverMarkup: MarkupKind = MarkupKind.PlainText;
 
 function configuredPaths(settings: { includePaths?: unknown } | undefined): string[] {
@@ -51,6 +55,8 @@ connection.onInitialize((params) => {
   supportsDefinitionLinks = params.capabilities.textDocument?.definition?.linkSupport === true;
   supportsVersionedEdits = params.capabilities.workspace?.workspaceEdit?.documentChanges === true;
   supportsWorkspaceFolders = params.capabilities.workspace?.workspaceFolders === true;
+  lineFoldingOnly = params.capabilities.textDocument?.foldingRange?.lineFoldingOnly === true;
+  foldingLimit = params.capabilities.textDocument?.foldingRange?.rangeLimit;
   hoverMarkup = params.capabilities.textDocument?.hover?.contentFormat?.includes(MarkupKind.Markdown) ? MarkupKind.Markdown : MarkupKind.PlainText;
   return {
     capabilities: {
@@ -61,6 +67,7 @@ connection.onInitialize((params) => {
       definitionProvider: true,
       referencesProvider: true,
       renameProvider: { prepareProvider: true },
+      foldingRangeProvider: true,
       hoverProvider: true,
       completionProvider: { triggerCharacters: ['.', '/', '"', "'"] },
       workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
@@ -216,6 +223,26 @@ documents.onDidClose(({ document }) => {
 });
 
 connection.onWorkspaceSymbol(({ query }, cancellation) => workspaceSymbols.find(query, workspaceFolders, documents.keys(), definitions, cancellation));
+
+connection.onFoldingRanges(({ textDocument }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested) return [];
+  const entries = foldingFor(document.getText()).map(({ span, comment }) => ({ ...range(document, span), comment }));
+  entries.sort((a, b) => a.start.line - b.start.line || a.start.character - b.start.character || b.end.line - a.end.line);
+  const ranges: FoldingRange[] = [];
+  const seen = new Set<number>();
+  for (const { start, end, comment } of entries) {
+    if (start.line >= end.line || (lineFoldingOnly && seen.has(start.line))) continue;
+    seen.add(start.line);
+    ranges.push({
+      startLine: start.line,
+      endLine: end.line,
+      ...(lineFoldingOnly ? {} : { startCharacter: start.character, endCharacter: end.character }),
+      kind: comment ? FoldingRangeKind.Comment : undefined,
+    });
+  }
+  return foldingLimit === undefined ? ranges : ranges.slice(0, foldingLimit);
+});
 
 connection.onDocumentSymbol(({ textDocument }) => {
   const document = documents.get(textDocument.uri);

@@ -41,3 +41,9 @@ pub fn hover_target(
 pub fn completion_query(source : String, offset : Int32) -> String {
   @core.completion_query_json(source, offset)
 }
+
+///|
+#export_name("foldingSpans")
+pub fn folding_spans(source : String) -> String {
+  @core.folding_spans_json(source)
+}
