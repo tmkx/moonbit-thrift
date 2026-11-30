@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { analyze, definitionQuery, definitionTarget, hoverQuery, hoverTarget } from '../.build/thrift-core.mjs';
+import { analyze, completionQuery, definitionQuery, definitionTarget, hoverQuery, hoverTarget } from '../.build/thrift-core.mjs';
 
 function assertRanges(source, symbols, parent = { start: 0, end: source.length }) {
   for (const symbol of symbols) {
@@ -54,6 +54,45 @@ test('compiled comment metadata and hover exports preserve documentation and raw
   assert.deepEqual(query.content, { signature: 'struct User', documentation: 'A user record 😀.' });
   assert.deepEqual(JSON.parse(hoverTarget(JSON.stringify(analysis.symbols), 'User', 'type')), query.content);
   assert.equal(JSON.parse(hoverQuery(serialized, source.indexOf('user record'))), null);
+});
+
+test('completion follows parser context and uses UTF-16 replacement spans', () => {
+  function query(marked) {
+    const offset = marked.indexOf('|');
+    return JSON.parse(completionQuery(marked.replace('|', ''), offset));
+  }
+  const top = query('// 中文 😀\r\nstr|uct User {}');
+  assert.equal(top.kind, 'keyword');
+  assert.equal(top.prefix, 'str');
+  assert.deepEqual(top.span, { start: '// 中文 😀\r\n'.length, end: '// 中文 😀\r\nstruct'.length });
+  assert.ok(top.keywords.includes('struct'));
+  assert.ok(!top.keywords.includes('string'));
+
+  const field = query('struct User { 1: op|tional string name }');
+  assert.equal(field.kind, 'type');
+  assert.ok(field.keywords.includes('optional'));
+  const nested = query('service API { list<map<string, types.|Request>> get() }');
+  assert.equal(nested.prefix, 'types.');
+  assert.equal('service API { list<map<string, types.Request>> get() }'.slice(nested.span.start, nested.span.end), 'types.Request');
+  assert.ok(nested.keywords.includes('map'));
+  assert.ok(!nested.keywords.includes('optional'));
+  assert.equal(query('struct A { 1: types.| value }').prefix, 'types.');
+  assert.ok(query('service API { oneway | }').keywords.includes('void'));
+  assert.ok(query('service API { void get(|) }').keywords.includes('required'));
+  assert.ok(query('service API { void get() th| }').keywords.includes('throws'));
+  assert.ok(query('service API { void get() throws (1: |) }').keywords.includes('string'));
+  assert.deepEqual(query('service API ex| {}').keywords, ['extends']);
+  assert.equal(query('service API extends | {}').exclude, 'API');
+  assert.equal(query('service API extends | {}').kind, 'service');
+
+  for (const marked of ['// 中文 😀|', '# no|', '/* no|', 'struct User { 1: string na|me }', 'enum E { ME| }', 'const string text = "dir/|"', 'cpp_include "dir/|"']) {
+    assert.equal(query(marked), null, marked);
+  }
+  const path = query('include "some dir/|unfinished.thrift"');
+  assert.equal(path.kind, 'include');
+  assert.equal(path.prefix, 'some dir/');
+  assert.deepEqual(path.span, { start: 9, end: 35 });
+  assert.equal(query("include 'unclosed|").prefix, 'unclosed');
 });
 
 test('partially typed Unicode documentation remains analyzable', () => {

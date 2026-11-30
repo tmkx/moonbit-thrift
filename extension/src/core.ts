@@ -1,4 +1,4 @@
-import { analyze, definitionQuery, definitionTarget, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
+import { analyze, completionQuery, definitionQuery, definitionTarget, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
 
 export interface Span {
   start: number;
@@ -60,8 +60,21 @@ export interface HoverQuery {
   content: HoverContent | null;
 }
 
+export interface CompletionQuery {
+  kind: 'keyword' | 'type' | 'service' | 'include';
+  keywords: string[];
+  prefix: string;
+  span: Span;
+  quote: string;
+  exclude: string;
+}
+
 export function analyzeDocument(source: string): Analysis {
   return JSON.parse(analyze(source)) as Analysis;
+}
+
+export function queryCompletion(source: string, offset: number): CompletionQuery | null {
+  return JSON.parse(completionQuery(source, offset));
 }
 
 export function queryDefinition(analysis: Analysis, offset: number): DefinitionQuery | null {

@@ -11,6 +11,8 @@ pub fn analyze(String) -> Analysis
 
 pub fn analyze_json(String) -> String
 
+pub fn completion_query_json(String, Int32) -> String
+
 pub fn definition_query(Analysis, Int32) -> DefinitionQuery?
 
 pub fn definition_query_json(String, Int32) -> String

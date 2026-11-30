@@ -6,6 +6,7 @@ priv struct Parser {
   includes : Array[Include]
   references : Array[Reference]
   comments : Array[Comment]
+  probe : CompletionProbe?
   mut comment_cursor : Int32
   mut cursor : Int32
   mut last_end : Int32
@@ -48,6 +49,7 @@ fn Parser::take(self : Parser, text : String) -> Bool {
 
 ///|
 fn Parser::error(self : Parser, code : String, message : String) -> Unit {
+  self.complete(Blocked)
   self.diagnostics.push({ code, message, span: self.current().span, })
 }
 
@@ -62,36 +64,27 @@ fn Parser::expect(self : Parser, text : String) -> Bool {
 }
 
 ///|
+let definition_keywords : Array[String] = [
+  "include", "cpp_include", "namespace", "typedef", "const", "enum", "struct", "union",
+  "exception", "service",
+]
+
+///|
+let primitive_types : Array[String] = [
+  "bool", "byte", "i8", "i16", "i32", "i64", "double", "string", "binary",
+]
+
+///|
 fn is_definition(text : String) -> Bool {
-  match text {
-    "include"
-    | "cpp_include"
-    | "namespace"
-    | "typedef"
-    | "const"
-    | "enum"
-    | "struct"
-    | "union"
-    | "exception"
-    | "service" => true
-    _ => false
-  }
+  definition_keywords.contains(text)
 }
 
 ///|
 fn is_reserved(text : String) -> Bool {
   is_definition(text) ||
+  primitive_types.contains(text) ||
   (match text {
-    "bool"
-    | "byte"
-    | "i8"
-    | "i16"
-    | "i32"
-    | "i64"
-    | "double"
-    | "string"
-    | "binary"
-    | "list"
+    "list"
     | "set"
     | "map"
     | "void"
@@ -276,7 +269,13 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
     self.error("nesting-limit", "Type nesting exceeds 128 levels.")
     return Invalid
   }
+  self.complete(Type)
   let token = self.current()
+  if primitive_types.contains(token.text) {
+    ignore(self.bump())
+    self.annotations()
+    return Named(token.text)
+  }
   match token.text {
     "list" | "set" => {
       ignore(self.bump())
@@ -308,19 +307,6 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
       ignore(self.expect(">"))
       self.annotations()
       Map(key, value)
-    }
-    "bool"
-    | "byte"
-    | "i8"
-    | "i16"
-    | "i32"
-    | "i64"
-    | "double"
-    | "string"
-    | "binary" => {
-      ignore(self.bump())
-      self.annotations()
-      Named(token.text)
     }
     _ =>
       if token.kind == Ident && !is_reserved(token.text) {
@@ -448,6 +434,7 @@ fn Parser::field(self : Parser, kind : NodeKind, depth : Int32) -> SyntaxNode {
     self.integer()
     ignore(self.expect(":"))
   }
+  self.complete(FieldType)
   if !self.take("required") {
     ignore(self.take("optional"))
   }
@@ -492,6 +479,7 @@ fn Parser::fields(
       ignore(self.bump())
     }
   }
+  self.complete(FieldType)
   ignore(self.expect(close))
   fields
 }
@@ -501,9 +489,11 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
   let start = self.current().span.start
   let documentation = self.leading_documentation(start)
   ignore(self.take("oneway"))
+  self.complete(ReturnType)
   let type_ = if self.take("void") { Named("void") } else { self.type_expr(0) }
   let name = self.identifier()
   let children = if self.expect("(") { self.fields(")", Parameter) } else { [] }
+  self.complete(AfterParameters)
   if self.take("throws") {
     if self.expect("(") {
       for node in self.fields(")", Throw) {
@@ -523,6 +513,9 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
   let start = keyword.span.start
   match keyword.text {
     "include" | "cpp_include" => {
+      if keyword.text == "include" {
+        self.complete(IncludePath)
+      }
       let path = self.current()
       self.string_literal()
       let documentation = self.documented_separator(documentation)
@@ -618,7 +611,9 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
     }
     "service" => {
       let name = self.identifier()
+      self.complete(ServiceHeader)
       let parent = if self.take("extends") {
+        self.complete(ParentService(name.text))
         let base = self.qualified()
         if base.text != "<missing>" {
           self.references.push({
@@ -645,6 +640,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             ignore(self.bump())
           }
         }
+        self.complete(MethodStart)
         ignore(self.expect("}"))
       }
       self.annotations()
@@ -663,19 +659,29 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
 }
 
 ///|
-pub fn parse(source : String) -> ParseResult {
-  let (tokens, diagnostics, comments) = lex(source)
-  let parser : Parser = {
+fn new_parser(
+  source : String,
+  tokens : Array[Token],
+  diagnostics : Array[Diagnostic],
+  comments : Array[Comment],
+  probe~ : CompletionProbe? = None,
+) -> Parser {
+  {
     source,
     tokens,
     diagnostics,
     includes: [],
     references: [],
     comments,
+    probe,
     comment_cursor: 0,
     cursor: 0,
     last_end: 0,
   }
+}
+
+///|
+fn Parser::document(parser : Parser) -> Array[SyntaxNode] {
   let nodes : Array[SyntaxNode] = []
   while !parser.eof() {
     if parser.take(";") || parser.take(",") {
@@ -685,8 +691,16 @@ pub fn parse(source : String) -> ParseResult {
       nodes.push(node)
     }
   }
+  parser.complete(TopLevel)
+  nodes
+}
+
+///|
+pub fn parse(source : String) -> ParseResult {
+  let (tokens, diagnostics, comments) = lex(source)
+  let parser = new_parser(source, tokens, diagnostics, comments)
   {
-    nodes,
+    nodes: parser.document(),
     diagnostics,
     includes: parser.includes,
     references: parser.references,

@@ -77,6 +77,15 @@ export class DefinitionProvider {
     return null;
   }
 
+  async includedAnalysis(
+    source: TextDocument,
+    path: string,
+    directories: readonly string[],
+    cancellation: CancellationToken,
+  ): Promise<Analysis | undefined> {
+    return (await this.destination(source, path, directories, cancellation))?.analysis;
+  }
+
   async definition(
     source: TextDocument,
     position: Position,

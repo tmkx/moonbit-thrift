@@ -12,7 +12,8 @@ import {
   type CancellationToken,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { analyzeDocument, type Analysis, type CoreSymbol } from './core';
+import { complete } from './completion';
+import { analyzeDocument, queryCompletion, type Analysis, type CoreSymbol } from './core';
 import { DefinitionProvider, includeDirectories } from './navigation';
 
 const connection = createConnection(ProposedFeatures.all);
@@ -45,6 +46,7 @@ connection.onInitialize((params) => {
       documentSymbolProvider: { label: 'MoonBit Thrift' },
       definitionProvider: true,
       hoverProvider: true,
+      completionProvider: { triggerCharacters: ['.', '/', '"', "'"] },
       workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
     },
     serverInfo: { name: 'MoonBit Thrift', version: '0.0.0' },
@@ -185,6 +187,21 @@ connection.onHover(async ({ textDocument, position }, cancellation) => {
   const signature = hoverMarkup === MarkupKind.Markdown ? `\`\`\`thrift\n${info.content.signature}\n\`\`\`` : info.content.signature;
   const value = info.content.documentation ? `${signature}\n\n${info.content.documentation}` : signature;
   return { contents: { kind: hoverMarkup, value }, range: info.range };
+});
+
+connection.onCompletion(async ({ textDocument, position }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested) return [];
+  const version = document.version;
+  const offset = document.offsetAt(position);
+  const query = queryCompletion(document.getText(), offset);
+  if (!query) return [];
+  const directories = query.kind === 'keyword' || !document.uri.startsWith('file:')
+    ? []
+    : await directoriesFor(document, cancellation);
+  if (!directories) return [];
+  const items = await complete(document, offset, query, analysisFor, definitions, directories, cancellation);
+  return !cancellation.isCancellationRequested && documents.get(document.uri)?.version === version ? items : [];
 });
 
 connection.onShutdown(() => {

@@ -73,6 +73,12 @@ exports.run = async () => {
     }
     await waitUntil(async () => (await hoverText(service, source.indexOf('types.Req'))).includes('中文 😀'), 'Imported request documentation did not appear on hover.');
     await waitUntil(async () => (await hoverText(service, source.indexOf('types.Resp'))).includes('Response documentation.'), 'Imported response documentation did not appear on hover.');
+    const typeOffset = source.indexOf('types.Req');
+    const suggestions = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', service.uri, service.positionAt(typeOffset + 'types.'.length), '.');
+    const request = suggestions?.items.find((item) => (typeof item.label === 'string' ? item.label : item.label.label) === 'types.Req');
+    assert.ok(request, 'VS Code did not receive the imported type completion.');
+    const replacement = request.range.replacing ?? request.range;
+    assert.equal(service.getText(replacement), 'types.Req');
     const target = await vscode.workspace.openTextDocument(targetUri);
     const edit = new vscode.WorkspaceEdit();
     edit.insert(targetUri, new vscode.Position(0, 0), '// unsaved\n');

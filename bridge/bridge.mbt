@@ -35,3 +35,9 @@ pub fn hover_target(
 ) -> String {
   @core.hover_target_json(symbols_json, name, kind)
 }
+
+///|
+#export_name("completionQuery")
+pub fn completion_query(source : String, offset : Int32) -> String {
+  @core.completion_query_json(source, offset)
+}

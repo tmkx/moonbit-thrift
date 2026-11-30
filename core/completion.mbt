@@ -1,0 +1,154 @@
+///|
+priv enum CompletionSite {
+  Blocked
+  TopLevel
+  Type
+  FieldType
+  ReturnType
+  MethodStart
+  AfterParameters
+  ServiceHeader
+  ParentService(String)
+  IncludePath
+}
+
+///|
+priv struct CompletionProbe {
+  mut site : CompletionSite?
+}
+
+///|
+#derive(@json.ToJson)
+priv struct CompletionQuery {
+  kind : String
+  keywords : Array[String]
+  prefix : String
+  span : Span
+  quote : String
+  exclude : String
+}
+
+///|
+fn Parser::complete(self : Parser, site : CompletionSite) -> Unit {
+  if self.probe is Some(probe) && probe.site is None && self.eof() {
+    probe.site = Some(site)
+  }
+}
+
+///|
+fn is_completion_name_char(c : UInt16) -> Bool {
+  let code = c.to_int()
+  is_ident_start(code) || is_digit(code) || c == '.'
+}
+
+///|
+fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
+  if offset < 0 || offset > source.length() {
+    return None
+  }
+  let (tokens, diagnostics, comments) = lex(source)
+  for comment in comments {
+    if comment.span.start <= offset &&
+      (
+        offset < comment.span.end ||
+        (
+          offset == comment.span.end &&
+          (
+            comment.kind != "block" ||
+            diagnostics.any(fn(d) {
+              d.code == "unterminated-comment" && d.span == comment.span
+            })
+          )
+        )
+      ) {
+      return None
+    }
+  }
+  let mut start = offset
+  let mut end = offset
+  let mut quote = ""
+  for token in tokens {
+    if token.span.start > offset {
+      break
+    }
+    if token.kind == Quoted && token.span.start < offset {
+      let open = diagnostics.any(fn(d) {
+        d.code == "unterminated-string" && d.span == token.span
+      })
+      let content_end = if open { token.span.end } else { token.span.end - 1 }
+      if offset <= content_end {
+        start = token.span.start + 1
+        end = content_end
+        quote = source[token.span.start:start].to_owned()
+        break
+      }
+    }
+    if offset <= token.span.end &&
+      (token.kind == Ident || (token.text == "." && token.span.start < offset)) {
+      // The lexer separates a trailing dot until the next identifier is typed.
+      while start > 0 && is_completion_name_char(source.code_unit_at(start - 1)) {
+        start -= 1
+      }
+      while end < source.length() &&
+            is_completion_name_char(source.code_unit_at(end)) {
+        end += 1
+      }
+      break
+    }
+  }
+  let cut = if quote == "" { start } else { start - 1 }
+  let before : Array[Token] = []
+  for token in tokens {
+    if token.kind == Eof || token.span.end > cut {
+      break
+    }
+    before.push(token)
+  }
+  // Parse as if the completion text and everything after it had not been typed.
+  // The first grammar rule to reach this artificial EOF owns the cursor.
+  before.push({ kind: Eof, text: "", span: { start: cut, end: cut, }, })
+  let probe : CompletionProbe = { site: None, }
+  let parser = new_parser(source, before, [], [], probe=Some(probe))
+  ignore(parser.document())
+  let span = { start, end, }
+  let prefix = source[start:offset].to_owned()
+  if quote != "" {
+    return if probe.site is Some(IncludePath) {
+      Some({
+        kind: "include",
+        keywords: [],
+        prefix: decode_include_path(prefix),
+        span,
+        quote,
+        exclude: "",
+      })
+    } else {
+      None
+    }
+  }
+  let (kind, extra, exclude) = match probe.site {
+    Some(TopLevel) => ("keyword", definition_keywords, "")
+    Some(ServiceHeader) => ("keyword", ["extends"], "")
+    Some(ParentService(name)) => ("service", [], name)
+    Some(Type) => ("type", [], "")
+    Some(FieldType) => ("type", ["required", "optional"], "")
+    Some(ReturnType) => ("type", ["void"], "")
+    Some(MethodStart) => ("type", ["void", "oneway"], "")
+    Some(AfterParameters) => ("type", ["void", "oneway", "throws"], "")
+    _ => return None
+  }
+  let keywords = if kind == "type" {
+    [..primitive_types, "list", "set", "map", ..extra]
+  } else {
+    extra
+  }
+  Some({ kind, keywords, prefix, span, quote, exclude, })
+}
+
+///|
+pub fn completion_query_json(source : String, offset : Int32) -> String {
+  match completion_query(source, offset) {
+    Some(query) => @json.to_json(query).stringify()
+    None => "null"
+  }
+}

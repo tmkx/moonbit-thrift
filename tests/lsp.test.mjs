@@ -68,6 +68,7 @@ async function startServer(t, initialize = {}, configuration) {
   assert.equal(initialized.capabilities.positionEncoding, 'utf-16');
   assert.equal(initialized.capabilities.definitionProvider, true);
   assert.equal(initialized.capabilities.hoverProvider, true);
+  assert.deepEqual(initialized.capabilities.completionProvider.triggerCharacters, ['.', '/', '"', "'"]);
   await connection.sendNotification('initialized', {});
   return { connection, diagnostics };
 }
@@ -159,6 +160,72 @@ function assertTarget(result, uri, source, name) {
   const start = position(source, name);
   assert.deepEqual(result[0].targetSelectionRange, { start, end: { ...start, character: start.character + name.length } });
 }
+
+async function completion(connection, uri, source, needle, shift = 0) {
+  const point = position(source, needle);
+  point.character += shift;
+  return connection.sendRequest('textDocument/completion', { textDocument: { uri }, position: point });
+}
+
+test('LSP completes local and included types and filters service inheritance candidates', { timeout: 15000 }, async (t) => {
+  const source = '// 中文 😀\r\ninclude "types.thrift"\r\ninclude "missing.thrift"\r\nstruct Local {}\r\nservice LocalBase {}\r\nservice Api extends types.Base {\r\n  list<types.Request> execute(1: Local input)\r\n}\r\n';
+  const root = await fixture(t, { 'api.thrift': source, 'types.thrift': '// Request documentation.\nstruct Request {}\nexception Failure {}\nservice Base {}\nconst i32 COUNT = 1' });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const typesUri = pathToFileURL(join(root, 'types.thrift')).href;
+  const { connection } = await startServer(t);
+  await open(connection, uri, source);
+  const labels = (items) => items.map((item) => item.label).sort();
+
+  assert.deepEqual(labels(await completion(connection, uri, source, 'struct Local', 3)), ['struct']);
+  const field = await completion(connection, uri, source, '1: Local', '1: '.length);
+  for (const label of ['optional', 'string', 'Local', 'types.Request']) assert.ok(labels(field).includes(label), label);
+  assert.ok(!labels(field).includes('LocalBase'));
+  assert.deepEqual(labels(await completion(connection, uri, source, 'extends types.Base', 'extends '.length)), ['LocalBase', 'types.Base']);
+  assert.deepEqual(labels(await completion(connection, uri, source, 'types.Base', 'types.'.length)), ['types.Base']);
+
+  const suggestions = await completion(connection, uri, source, 'types.Request', 'types.'.length);
+  assert.deepEqual(labels(suggestions), ['types.Failure', 'types.Request']);
+  const request = suggestions.find((item) => item.label === 'types.Request');
+  assert.equal(request.documentation, 'Request documentation.');
+  const start = position(source, 'types.Request');
+  assert.deepEqual(request.textEdit, { newText: 'types.Request', range: { start, end: { ...start, character: start.character + 'types.Request'.length } } });
+
+  await open(connection, typesUri, 'struct Unsaved {}\nservice UnsavedBase {}');
+  assert.deepEqual(labels(await completion(connection, uri, source, 'types.Request', 'types.'.length)), ['types.Unsaved']);
+  assert.deepEqual(labels(await completion(connection, uri, source, 'types.Base', 'types.'.length)), ['types.UnsavedBase']);
+});
+
+test('LSP completes include paths from local and configured directories without changing quotes', { timeout: 15000 }, async (t) => {
+  const source = `include "id"\ninclude 'idl/paStale.thrift'\ninclude "idl/"\n`;
+  const root = await fixture(t, {
+    'client/api.thrift': source,
+    'client/idl/path.thrift': '',
+    "client/idl/path'quoted.thrift": '',
+    'client/idl/path.txt': '',
+    'shared/idl/path.thrift': '',
+    'shared/idl/other.thrift': '',
+  });
+  const uri = pathToFileURL(join(root, 'client/api.thrift')).href;
+  const { connection } = await startServer(t, {
+    workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
+    initializationOptions: { includePaths: ['shared'] },
+  });
+  await open(connection, uri, source);
+  const folders = await completion(connection, uri, source, 'id"', 2);
+  assert.deepEqual(folders.map(({ label, kind }) => [label, kind]), [['idl/', 19]]);
+  assert.equal(folders[0].command.command, 'editor.action.triggerSuggest');
+
+  const filtered = await completion(connection, uri, source, 'idl/paStale.thrift', 'idl/pa'.length);
+  assert.deepEqual(filtered.map((item) => item.label).sort(), ["idl/path'quoted.thrift", 'idl/path.thrift']);
+  const escaped = filtered.find((item) => item.label.includes("'"));
+  const start = position(source, 'idl/paStale.thrift');
+  assert.deepEqual(escaped.textEdit, {
+    newText: "idl/path\\'quoted.thrift",
+    range: { start, end: { ...start, character: start.character + 'idl/paStale.thrift'.length } },
+  });
+  const all = await completion(connection, uri, source, 'idl/"', 'idl/'.length);
+  assert.deepEqual(all.map((item) => item.label).sort(), ['idl/other.thrift', "idl/path'quoted.thrift", 'idl/path.thrift']);
+});
 
 test('LSP definitions cover local req/resp, typedefs, nested containers, throws, and inheritance', { timeout: 15000 }, async (t) => {
   const { connection } = await startServer(t);

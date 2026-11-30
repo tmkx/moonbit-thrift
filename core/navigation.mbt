@@ -22,17 +22,13 @@ fn Span::contains(self : Span, offset : Int32) -> Bool {
 }
 
 ///|
-fn include_from_token(token : Token) -> Include? {
-  let text = token.text
+fn decode_include_path(text : String) -> String {
   let length = text.length()
-  if length < 2 || text.code_unit_at(0) != text.code_unit_at(length - 1) {
-    return None
-  }
   let buffer = StringBuilder()
-  let mut start = 1
-  let mut i = 1
-  while i < length - 1 {
-    if text.code_unit_at(i) == '\\' && i + 1 < length - 1 {
+  let mut start = 0
+  let mut i = 0
+  while i < length {
+    if text.code_unit_at(i) == '\\' && i + 1 < length {
       buffer.write_view(text[start:i])
       let escaped = text.code_unit_at(i + 1)
       match escaped {
@@ -50,8 +46,18 @@ fn include_from_token(token : Token) -> Include? {
       i += 1
     }
   }
-  buffer.write_view(text[start:length - 1])
-  let path = buffer.to_string()
+  buffer.write_view(text[start:])
+  buffer.to_string()
+}
+
+///|
+fn include_from_token(token : Token) -> Include? {
+  let text = token.text
+  let length = text.length()
+  if length < 2 || text.code_unit_at(0) != text.code_unit_at(length - 1) {
+    return None
+  }
+  let path = decode_include_path(text[1:length - 1].to_owned())
   let mut basename_start = 0
   for j in 0..<path.length() {
     if path.code_unit_at(j) == '/' || path.code_unit_at(j) == '\\' {

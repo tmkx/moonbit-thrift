@@ -27,7 +27,7 @@ The build compiles the MoonBit core to JavaScript and bundles the VS Code extens
 | `npm run test:core` | MoonBit lexer and parser tests |
 | `npm run test:grammar` | Thrift syntax highlighting using the actual TextMate and Oniguruma tokenizer |
 | `npm test` | Formatting and types, MoonBit core tests, compiled JavaScript tests, TextMate grammar tests, and LSP integration tests |
-| `npm run test:extension` | Automatic activation, outline, diagnostics, navigation, and documentation hover in VS Code |
+| `npm run test:extension` | Automatic activation, outline, diagnostics, navigation, documentation hover, and completion in VS Code |
 
 The LSP tests start the actual language server over stdio. They cover document synchronization, diagnostics, document symbols, definition and hover requests, include search paths, unsaved target buffers, changed or deleted disk files, cyclic includes, and cleanup when documents close. Hover tests also cover documentation ownership, Unicode positions, and Markdown/plaintext negotiation.
 
@@ -118,8 +118,14 @@ The build reads the bridge artifact path from `moon build --output-json`, copies
 
 The VSIX includes the extension resources, two JavaScript bundles, and license notices for the bundled dependencies. The README serves as the extension description; local development instructions belong in this guide.
 
+### Completion
+
+The MoonBit core parses up to the completion position with an artificial end-of-file token. The first grammar rule that reaches it determines which keywords or symbol kinds are valid there. The core also returns the UTF-16 replacement span, so accepting a suggestion in the middle of a name replaces the full name without leaving a suffix.
+
+The language server gets local candidates from the full document analysis and loads directly included files using the same resolver as definition and hover. Path completion lists directories and `.thrift` files using the including directory and configured include paths. It does not scan the workspace for unimported types.
+
 ### Future Work
 
-The next implementation priorities are a workspace symbol index and type completion. An include dependency graph can support those features and future semantic diagnostics.
+The next implementation priority is a workspace symbol index. An include dependency graph can support future semantic diagnostics.
 
 Formatting will require retaining comments and additional source information; the current syntax tree is not a lossless CST.

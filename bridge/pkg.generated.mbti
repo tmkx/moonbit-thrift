@@ -4,6 +4,8 @@ package "tmkx/moonbit-thrift/bridge"
 // Values
 pub fn analyze(String) -> String
 
+pub fn completion_query(String, Int32) -> String
+
 pub fn definition_query(String, Int32) -> String
 
 pub fn definition_target(String, String, String) -> String

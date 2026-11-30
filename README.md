@@ -1,6 +1,6 @@
 # MoonBit Thrift
 
-A VS Code extension for Thrift, with its core language logic written in MoonBit. The current version provides syntax highlighting, live syntax diagnostics, documentation on hover, go to definition, a document outline, and common code snippets.
+A VS Code extension for Thrift, with its core language logic written in MoonBit. The current version provides syntax highlighting, live syntax diagnostics, documentation on hover, go to definition, intelligent completion, a document outline, and common code snippets.
 
 ## Features
 
@@ -15,8 +15,9 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Navigates include paths and type references, including service request and response structs, typedefs, nested container types, exception types, and service inheritance.
 - Resolves types in included files and follows unsaved changes in open documents.
 - Parses declaration and field comments and displays their documentation on hover, including through references to types in included files.
+- Completes keywords, primitive and container types, local and included types, service base names, and include paths.
 
-This is the initial version of the language support. Type checking, intelligent completion, formatting, find references, and rename are planned for future versions. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
+Type checking, formatting, find references, and rename are planned for future versions. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
 
 ## Installation
 
@@ -66,9 +67,15 @@ Includes are resolved relative to the including file first. For shared IDL direc
 
 Relative search paths are resolved against the workspace folder containing the current file. Absolute paths are also supported. Missing files and unresolved types have no definition target.
 
+## Intelligent Completion
+
+Use **Trigger Suggest** to see keywords and types valid at the cursor. For example, in `list<...>` the extension suggests types, and after `extends` it suggests only services. Type `types.` to see declarations from an included `types.thrift`, including unsaved edits.
+
+Inside an `include` string, the opening quote or `/` triggers folder and `.thrift` file suggestions. Completion searches relative to the current file and in `moonbitThrift.includePaths`. It does not automatically add includes for unimported types.
+
 ## Roadmap
 
-The next priorities are type completion and workspace symbol search. Formatting, find references, and rename are also planned.
+The next priority is workspace symbol search. Formatting, find references, and rename are also planned.
 
 ## Contributing
 
