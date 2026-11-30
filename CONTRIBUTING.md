@@ -79,6 +79,8 @@ VS Code extension (TypeScript)
 
 Internal syntax trees and enums stay within the MoonBit core. Integer literals, including 64-bit values, are retained as source tokens without conversion to JavaScript numbers.
 
+Field names use a separate parser rule matching Apache Thrift's `FieldName` keyword alternatives. Names such as `namespace`, `struct`, and `required` are valid in that context. Declaration names, type names, and annotation keys retain their own keyword restrictions. Recovery recognizes a following record or service declaration so a missing field name does not consume that declaration's keyword.
+
 ### Document Analysis
 
 The language server caches analysis results by document version. After an edit, it waits 120 ms before parsing the latest document. Closing a document releases its cache and clears its diagnostics.

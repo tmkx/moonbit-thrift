@@ -117,12 +117,101 @@ fn Parser::identifier(self : Parser) -> Token {
   if token.kind == Ident && !is_reserved(token.text) {
     self.bump()
   } else {
-    self.error("expected-identifier", "Expected an identifier.")
-    {
-      kind: Ident,
-      text: "<missing>",
-      span: { start: token.span.start, end: token.span.start, },
-    }
+    self.missing_identifier()
+  }
+}
+
+///|
+fn Parser::missing_identifier(self : Parser) -> Token {
+  self.error("expected-identifier", "Expected an identifier.")
+  let start = self.current().span.start
+  { kind: Ident, text: "<missing>", span: { start, end: start, }, }
+}
+
+///|
+// Apache Thrift gives FieldName its own keyword alternatives. These do not
+// apply to declaration names, types, or annotation keys.
+fn is_field_keyword(text : String) -> Bool {
+  match text {
+    "namespace"
+    | "cpp_include"
+    | "include"
+    | "void"
+    | "bool"
+    | "byte"
+    | "i8"
+    | "i16"
+    | "i32"
+    | "i64"
+    | "double"
+    | "string"
+    | "binary"
+    | "uuid"
+    | "map"
+    | "list"
+    | "set"
+    | "oneway"
+    | "async"
+    | "typedef"
+    | "struct"
+    | "union"
+    | "exception"
+    | "extends"
+    | "throws"
+    | "service"
+    | "enum"
+    | "const"
+    | "required"
+    | "optional" => true
+    _ => false
+  }
+}
+
+///|
+fn Parser::starts_record_declaration(self : Parser) -> Bool {
+  let keyword = self.current().text
+  if !(keyword == "struct" ||
+    keyword == "union" ||
+    keyword == "exception" ||
+    keyword == "enum" ||
+    keyword == "service") ||
+    self.cursor + 2 >= self.tokens.length() {
+    return false
+  }
+  let name = self.tokens[self.cursor + 1]
+  if name.kind != Ident || is_reserved(name.text) {
+    return false
+  }
+  let next = self.tokens[self.cursor + 2].text
+  if next == "{" {
+    return true
+  }
+  if next == "xsd_all" &&
+    keyword != "service" &&
+    keyword != "enum" &&
+    self.cursor + 3 < self.tokens.length() {
+    return self.tokens[self.cursor + 3].text == "{"
+  }
+  if keyword == "service" &&
+    next == "extends" &&
+    self.cursor + 4 < self.tokens.length() {
+    let parent = self.tokens[self.cursor + 3]
+    return parent.kind == Ident &&
+      !is_reserved(parent.text) &&
+      self.tokens[self.cursor + 4].text == "{"
+  }
+  false
+}
+
+///|
+fn Parser::field_name(self : Parser) -> Token {
+  let token = self.current()
+  if token.kind == Ident &&
+    (!is_reserved(token.text) || is_field_keyword(token.text)) &&
+    !self.starts_record_declaration() {
+    self.bump()
+  } else {
+    self.missing_identifier()
   }
 }
 
@@ -363,7 +452,7 @@ fn Parser::field(self : Parser, kind : NodeKind, depth : Int32) -> SyntaxNode {
     ignore(self.take("optional"))
   }
   let type_ = self.type_expr(0)
-  let name = self.identifier()
+  let name = self.field_name()
   if self.take("=") {
     self.const_value(0)
   }

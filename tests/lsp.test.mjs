@@ -108,6 +108,19 @@ test('LSP lifecycle: diagnose edits, serve fresh outline, recover, and clear on 
   assert.deepEqual(await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } }), []);
 });
 
+test('LSP accepts namespace fields and exposes their outline and documentation', { timeout: 15000 }, async (t) => {
+  const { connection, diagnostics } = await startServer(t);
+  const uri = 'untitled:marketplace-skill';
+  const source = 'struct MarketplaceSkill {\n    1: required i64 id,\n    2: required string identifier,\n    /** Marketplace namespace. */\n    3: required string namespace,\n}';
+  await open(connection, uri, source);
+  assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics, []);
+  const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
+  assert.equal(symbols.length, 1);
+  assert.deepEqual(symbols[0].children.map((field) => field.name), ['id', 'identifier', 'namespace']);
+  const result = await hover(connection, uri, source, 'string namespace', 7);
+  assert.equal(result.contents.value, '```thrift\nstring namespace\n```\n\nMarketplace namespace.');
+});
+
 async function fixture(t, files) {
   const directory = await mkdtemp(join(tmpdir(), 'mbt-nav-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

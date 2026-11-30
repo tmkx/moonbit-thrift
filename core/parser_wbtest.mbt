@@ -36,6 +36,104 @@ test "typed syntax tree retains container types" {
 }
 
 ///|
+test "MarketplaceSkill accepts namespace as a field name" {
+  let source =
+    #|struct MarketplaceSkill {
+    #|    1: required i64 id,
+    #|    2: required string identifier,
+    #|    3: required string namespace,
+    #|}
+  let result = analyze(source)
+  assert_eq(result.diagnostics.length(), 0)
+  assert_eq(result.symbols.length(), 1)
+  assert_eq(result.symbols[0].children.map(fn(field) { field.name }), [
+    "id", "identifier", "namespace",
+  ])
+}
+
+///|
+test "Apache FieldName keyword alternatives work after a field type" {
+  let names = [
+    "namespace", "cpp_include", "include", "void", "bool", "byte", "i8", "i16", "i32",
+    "i64", "double", "string", "binary", "uuid", "map", "list", "set", "oneway",
+    "async", "typedef", "struct", "union", "exception", "extends", "throws", "service",
+    "enum", "const", "required", "optional",
+  ]
+  let source = StringBuilder()
+  source.write_string("struct Keywords {\n")
+  for i in 0..<names.length() {
+    source.write_string("  \{i + 1}: optional string \{names[i]},\n")
+  }
+  source.write_string("}")
+  let result = analyze(source.to_string())
+  assert_eq(result.diagnostics.length(), 0)
+  assert_eq(result.symbols[0].children.map(fn(field) { field.name }), names)
+}
+
+///|
+test "keyword field names apply to unions, exceptions, parameters, and throws" {
+  let source =
+    #|struct Payload { 1: string namespace }
+    #|union Result { 1: string include }
+    #|exception Failure { 1: string throws }
+    #|service Api {
+    #|  void invoke(1: string namespace, 2: Payload struct) throws (1: Failure namespace)
+    #|}
+  let result = analyze(source)
+  assert_eq(result.diagnostics.length(), 0)
+  assert_eq(result.symbols[1].children[0].name, "include")
+  assert_eq(result.symbols[2].children[0].name, "throws")
+  assert_eq(
+    result.symbols[3].children[0].children.map(fn(field) { field.name }),
+    ["namespace", "struct", "namespace"],
+  )
+}
+
+///|
+test "FieldName keyword exceptions remain rejected and declaration names stay strict" {
+  for
+    name in [
+      "cpp_type", "xsd_all", "xsd_optional", "xsd_nillable", "xsd_attrs", "true",
+      "false",
+    ] {
+    assert_true(
+      analyze("struct Invalid { 1: string \{name} }").diagnostics.length() > 0,
+    )
+  }
+  assert_true(analyze("struct namespace {}").diagnostics.length() > 0)
+  assert_true(analyze("typedef i32 namespace").diagnostics.length() > 0)
+  assert_eq(
+    analyze("namespace go example\nstruct Valid { string namespace }").diagnostics.length(),
+    0,
+  )
+}
+
+///|
+test "keyword field names do not swallow following declarations during recovery" {
+  for
+    declaration in [
+      "struct Good { i32 id }", "union Good { i32 id }", "exception Good { string message }",
+      "enum Good { VALUE = 0 }", "service Good extends base.Api { void ping() }",
+    ] {
+    let result = analyze("struct Broken { 1: string\n\{declaration}")
+    assert_true(result.diagnostics.length() > 0)
+    assert_eq(result.symbols.length(), 2)
+    assert_eq(result.symbols[1].name, "Good")
+  }
+}
+
+///|
+test "keyword field names allow omitted separators and multiline names" {
+  let result = analyze(
+    "struct User {} struct Holder { string struct User value string\nnamespace }",
+  )
+  assert_eq(result.diagnostics.length(), 0)
+  assert_eq(result.symbols[1].children.map(fn(field) { field.name }), [
+    "struct", "value", "namespace",
+  ])
+}
+
+///|
 test "constants, comments, strings, and annotations" {
   let source =
     #|# hash comment

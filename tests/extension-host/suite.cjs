@@ -23,7 +23,7 @@ exports.run = async () => {
   assert.ok(extension, 'The extension is discovered by VS Code.');
   const document = await vscode.workspace.openTextDocument({
     language: 'thrift',
-    content: '// 中文 😀\r\nstruct User {\r\n  /** Display name. */\r\n  1: string name\r\n}',
+    content: '// 中文 😀\r\nstruct User {\r\n  /** Display name. */\r\n  1: string name\r\n  /** Marketplace namespace. */\r\n  2: string namespace\r\n}',
   });
   await vscode.window.showTextDocument(document);
   await waitUntil(() => extension.isActive, 'The extension did not activate automatically for Thrift.');
@@ -35,8 +35,10 @@ exports.run = async () => {
   assert.equal(symbols[0].selectionRange.start.line, 1);
   assert.equal(symbols[0].selectionRange.start.character, 7);
   assert.equal(symbols[0].children[0].name, 'name');
+  assert.equal(symbols[0].children[1].name, 'namespace');
   await waitUntil(async () => (await hoverText(document, document.getText().indexOf('User'))).includes('中文 😀'), 'Struct documentation did not appear on hover.');
   await waitUntil(async () => (await hoverText(document, document.getText().indexOf('string name') + 7)).includes('Display name.'), 'Field documentation did not appear on hover.');
+  await waitUntil(async () => (await hoverText(document, document.getText().indexOf('string namespace') + 7)).includes('Marketplace namespace.'), 'Keyword field documentation did not appear on hover.');
 
   const edit = new vscode.WorkspaceEdit();
   const closingLine = document.lineCount - 1;
