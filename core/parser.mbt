@@ -917,7 +917,7 @@ fn parse_document(source : String, check_duplicates~ : Bool) -> ParseResult {
     references: parser.references.map(fn(reference) {
       {
         ..reference,
-        imported: imported_reference(parser.includes, reference.name),
+        imported: imported_reference(source, parser.includes, reference),
       }
     }),
     comments,

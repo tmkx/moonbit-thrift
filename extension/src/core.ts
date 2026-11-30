@@ -35,7 +35,7 @@ export interface CoreReference {
   name: string;
   kind: 'type' | 'service';
   span: Span;
-  imported?: { path: string; name: string } | null;
+  imported?: { path: string; name: string; prefix_span: Span; name_span: Span } | null;
 }
 
 export interface Analysis {

@@ -47,6 +47,8 @@ pub(all) struct Include {
 pub(all) struct ImportedReference {
   path : String
   name : String
+  prefix_span : Span
+  name_span : Span
 }
 
 ///|

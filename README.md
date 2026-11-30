@@ -56,7 +56,7 @@ service UserService {
 }
 ```
 
-The include path opens the referenced file. `types.GetUserRequest` and `types.GetUserResponse` jump to their declarations in that file. The `types` prefix comes from the included filename without `.thrift`. Unqualified names resolve in the current file. Typedef references jump to the alias declaration; navigating its underlying type continues to that type's definition.
+The include path opens the referenced file. In `types.GetUserRequest`, use Go to Definition on `types` to open `types.thrift` at the top, or on `GetUserRequest` to jump to that declaration. The `types` prefix comes from the included filename without `.thrift`. Unqualified names resolve in the current file. Typedef references jump to the alias declaration; navigating its underlying type continues to that type's definition.
 
 Includes are resolved relative to the including file first. For shared IDL directories, configure additional search paths in VS Code settings:
 
@@ -66,7 +66,7 @@ Includes are resolved relative to the including file first. For shared IDL direc
 }
 ```
 
-Relative search paths are resolved against the workspace folder containing the current file. Absolute paths are also supported. Missing files and unresolved types have no definition target.
+Relative search paths are resolved against the workspace folder containing the current file. Absolute paths are also supported. An unresolved type name has no definition target, but its prefix can still open the included file if it exists.
 
 ## Intelligent Completion
 

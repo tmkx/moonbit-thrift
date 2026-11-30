@@ -62,7 +62,7 @@ pub fn hover_query(analysis : Analysis, offset : Int32) -> HoverQuery? {
       content: Some(symbol.hover_content()),
     })
   }
-  match definition_query(analysis, offset) {
+  match navigation_query(analysis, offset, split_imported=false) {
     None => None
     Some(query) => {
       if query.kind == "include" {

@@ -66,12 +66,21 @@ test "local request and response types resolve to their declarations" {
 }
 
 ///|
-test "imported references select the include path and unqualified name" {
+test "imported references navigate separately on the prefix and type name" {
   let source = "include \"../types.thrift\" service Api { types.Resp execute(1: types.Req req) }"
   let analysis = analyze(source)
-  let query = definition_query(analysis, reference_offset(source, "types.Req")).unwrap()
+  let prefix_start = reference_offset(source, "types.Req")
+  let prefix = definition_query(analysis, prefix_start + 1).unwrap()
+  assert_eq(prefix.path, Some("../types.thrift"))
+  assert_eq(prefix.kind, "include")
+  assert_eq(prefix.origin, { start: prefix_start, end: prefix_start + 5, })
+  let type_start = prefix_start + 6
+  let query = definition_query(analysis, type_start).unwrap()
   assert_eq(query.path, Some("../types.thrift"))
+  assert_eq(query.kind, "type")
   assert_eq(query.name, "Req")
+  assert_eq(query.origin, { start: type_start, end: type_start + 3, })
+  assert_eq(definition_query(analysis, type_start + 3), Some(query))
   assert_eq(query.target, None)
   let imported = analyze("struct Req {} struct Resp {}")
   assert_eq(
@@ -130,14 +139,25 @@ test "service inheritance resolves only service definitions" {
 }
 
 ///|
-test "include prefixes use file basenames and prefer the longest match" {
-  let source = "include \"a.thrift\" include \"dir/a.b.thrift\" service Api { a.b.Resp execute() }"
-  let query = definition_query(
-    analyze(source),
-    reference_offset(source, "a.b.Resp"),
-  ).unwrap()
-  assert_eq(query.path, Some("dir/a.b.thrift"))
-  assert_eq(query.name, "Resp")
+test "the longest include prefix has its own span, even with gaps around dots" {
+  for prefix in ["a.b", "a . b"] {
+    let source = "include \"a.thrift\" include \"dir/a.b.thrift\" service Api { \{prefix} /* 中文 😀 . */ . Resp execute() }"
+    let analysis = analyze(source)
+    let origin = reference_offset(source, prefix + " /*")
+    let include_ = definition_query(analysis, origin + prefix.length() - 1).unwrap()
+    assert_eq(include_.kind, "include")
+    assert_eq(include_.path, Some("dir/a.b.thrift"))
+    assert_eq(include_.origin, { start: origin, end: origin + prefix.length(), })
+    let name = reference_offset(source, "Resp execute")
+    let query = definition_query(analysis, name).unwrap()
+    assert_eq(query.path, Some("dir/a.b.thrift"))
+    assert_eq(query.name, "Resp")
+    assert_eq(query.origin, { start: name, end: name + 4, })
+    assert_eq(
+      definition_query(analysis, reference_offset(source, "中文")),
+      None,
+    )
+  }
 }
 
 ///|

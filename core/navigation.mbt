@@ -128,15 +128,23 @@ pub fn definition_query(
   analysis : Analysis,
   offset : Int32,
 ) -> DefinitionQuery? {
+  navigation_query(analysis, offset, split_imported=true)
+}
+
+///|
+fn include_query(path : String, origin : Span) -> DefinitionQuery {
+  { path: Some(path), name: "", kind: "include", origin, target: None, }
+}
+
+///|
+fn navigation_query(
+  analysis : Analysis,
+  offset : Int32,
+  split_imported~ : Bool,
+) -> DefinitionQuery? {
   for include_ in analysis.includes {
     if include_.span.contains(offset) {
-      return Some({
-        path: Some(include_.path),
-        name: "",
-        kind: "include",
-        origin: include_.span,
-        target: None,
-      })
+      return Some(include_query(include_.path, include_.span))
     }
   }
   for reference in analysis.references {
@@ -153,24 +161,79 @@ pub fn definition_query(
         target: Some(target),
       })
     }
-    return reference.imported.map(fn(imported) {
-      {
-        path: Some(imported.path),
-        name: imported.name,
-        kind: reference.kind,
-        origin: reference.span,
-        target: None,
-      }
+    guard reference.imported is Some(imported) else { return None }
+    let origin = if !split_imported {
+      reference.span
+    } else if imported.prefix_span.contains(offset) {
+      return Some(include_query(imported.path, imported.prefix_span))
+    } else if imported.name_span.contains(offset) {
+      imported.name_span
+    } else {
+      return None
+    }
+    return Some({
+      path: Some(imported.path),
+      name: imported.name,
+      kind: reference.kind,
+      origin,
+      target: None,
     })
   }
   None
 }
 
 ///|
+fn imported_spans(
+  source : String,
+  reference : Reference,
+  dot : Int32,
+) -> (Span, Span)? {
+  let { start, end, } = reference.span
+  if end - start == reference.name.length() {
+    return Some(
+      ({ start, end: start + dot, }, { start: start + dot + 1, end, }),
+    )
+  }
+  // The parser joins qualified names across whitespace and comments. Find the
+  // separator in the original tokens when those gaps change the source offsets.
+  let (tokens, _, _) = lex(source[start:end].to_owned())
+  let mut offset = 0
+  let mut previous_end = 0
+  for index in 0..<tokens.length() {
+    let token = tokens[index]
+    let length = token.text.length()
+    if dot < offset + length {
+      let local_dot = dot - offset
+      let prefix_end = if local_dot == 0 {
+        previous_end
+      } else {
+        token.span.start + local_dot
+      }
+      let name_start = if local_dot + 1 == length {
+        tokens[index + 1].span.start
+      } else {
+        token.span.start + local_dot + 1
+      }
+      return Some(
+        (
+          { start, end: start + prefix_end, },
+          { start: start + name_start, end, },
+        ),
+      )
+    }
+    offset += length
+    previous_end = token.span.end
+  }
+  None
+}
+
+///|
 fn imported_reference(
+  source : String,
   includes : Array[Include],
-  name : String,
+  reference : Reference,
 ) -> ImportedReference? {
+  let name = reference.name
   if !name.contains(".") {
     return None
   }
@@ -191,8 +254,16 @@ fn imported_reference(
       }
     }
   }
-  if !ambiguous && best is Some(include_) {
-    Some({ path: include_.path, name: name[prefix_length:].to_owned(), })
+  if !ambiguous &&
+    best is Some(include_) &&
+    imported_spans(source, reference, prefix_length - 1)
+    is Some((prefix_span, name_span)) {
+    Some({
+      path: include_.path,
+      name: name[prefix_length:].to_owned(),
+      prefix_span,
+      name_span,
+    })
   } else {
     None
   }

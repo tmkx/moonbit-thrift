@@ -166,8 +166,10 @@ async function open(connection, uri, text, version = 1) {
   await connection.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: 'thrift', version, text } });
 }
 
-async function definition(connection, uri, source, needle) {
-  return connection.sendRequest('textDocument/definition', { textDocument: { uri }, position: position(source, needle) });
+async function definition(connection, uri, source, needle, shift = 0) {
+  const point = position(source, needle);
+  point.character += shift;
+  return connection.sendRequest('textDocument/definition', { textDocument: { uri }, position: point });
 }
 
 async function hover(connection, uri, source, needle, shift = 0) {
@@ -548,10 +550,16 @@ test('LSP includes and imported req/resp resolve unopened files with spaces and 
   assert.deepEqual(await definition(connection, uri, source, 'include'), []);
   for (const name of ['Req', 'Resp', 'Failure', 'Base']) {
     const needle = `types.${name}`;
-    const result = await definition(connection, uri, source, needle);
+    const prefix = await definition(connection, uri, source, needle);
+    assert.equal(prefix.length, 1);
+    assert.equal(prefix[0].targetUri, targetUri);
+    assert.deepEqual(prefix[0].targetSelectionRange, included[0].targetSelectionRange);
+    const prefixStart = position(source, needle);
+    assert.deepEqual(prefix[0].originSelectionRange, { start: prefixStart, end: { ...prefixStart, character: prefixStart.character + 'types'.length } });
+    const result = await definition(connection, uri, source, needle, 'types.'.length);
     assertTarget(result, targetUri, target, name);
-    const start = position(source, needle);
-    assert.deepEqual(result[0].originSelectionRange, { start, end: { ...start, character: start.character + needle.length } });
+    const start = { ...prefixStart, character: prefixStart.character + 'types.'.length };
+    assert.deepEqual(result[0].originSelectionRange, { start, end: { ...start, character: start.character + name.length } });
   }
 });
 
@@ -564,19 +572,22 @@ test('LSP definitions use unsaved target buffers and refresh changed or deleted 
   const targetUri = pathToFileURL(targetPath).href;
   const { connection } = await startServer(t);
   await open(connection, uri, source);
-  assertTarget(await definition(connection, uri, source, 'types.Resp'), targetUri, disk, 'Resp');
+  assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), targetUri, disk, 'Resp');
   const changed = '// changed on disk\n\nstruct Resp {}';
   await writeFile(targetPath, changed);
-  assertTarget(await definition(connection, uri, source, 'types.Resp'), targetUri, changed, 'Resp');
+  assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), targetUri, changed, 'Resp');
   const unsaved = '// unsaved\nstruct Resp {}';
   await open(connection, targetUri, unsaved);
-  assertTarget(await definition(connection, uri, source, 'types.Resp'), targetUri, unsaved, 'Resp');
+  assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), targetUri, unsaved, 'Resp');
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri: targetUri, version: 2 }, contentChanges: [{ text: 'struct Renamed {}' }] });
-  assert.deepEqual(await definition(connection, uri, source, 'types.Resp'), []);
+  assert.deepEqual(await definition(connection, uri, source, 'types.Resp', 'types.'.length), []);
+  const prefix = await definition(connection, uri, source, 'types.Resp');
+  assert.equal(prefix[0].targetUri, targetUri);
+  assert.deepEqual(prefix[0].targetSelectionRange.start, { line: 0, character: 0 });
   await connection.sendNotification('textDocument/didClose', { textDocument: { uri: targetUri } });
-  assertTarget(await definition(connection, uri, source, 'types.Resp'), targetUri, changed, 'Resp');
+  assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), targetUri, changed, 'Resp');
   await unlink(targetPath);
-  assert.deepEqual(await definition(connection, uri, source, 'types.Resp'), []);
+  assert.deepEqual(await definition(connection, uri, source, 'types.Resp', 'types.'.length), []);
   assert.deepEqual(await definition(connection, uri, source, 'types.thrift'), []);
 });
 
@@ -593,9 +604,9 @@ test('LSP supports include paths scoped to the containing workspace and live con
     return items.map(() => ({ includePaths: paths }));
   });
   await open(connection, uri, source);
-  assertTarget(await definition(connection, uri, source, 'types.Resp'), pathToFileURL(join(root, 'shared/types.thrift')).href, 'struct Resp {}', 'Resp');
+  assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), pathToFileURL(join(root, 'shared/types.thrift')).href, 'struct Resp {}', 'Resp');
   paths = [join(root, 'other')];
-  assertTarget(await definition(connection, uri, source, 'types.Resp'), pathToFileURL(join(root, 'other/types.thrift')).href, '// other\nstruct Resp {}', 'Resp');
+  assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), pathToFileURL(join(root, 'other/types.thrift')).href, '// other\nstruct Resp {}', 'Resp');
 });
 
 test('LSP typedef navigation works across cyclic includes without recursive file loading', { timeout: 15000 }, async (t) => {
@@ -606,9 +617,9 @@ test('LSP typedef navigation works across cyclic includes without recursive file
   const bUri = pathToFileURL(join(root, 'b.thrift')).href;
   const { connection } = await startServer(t);
   await open(connection, aUri, a);
-  assertTarget(await definition(connection, aUri, a, 'b.ReqAlias'), bUri, b, 'ReqAlias');
+  assertTarget(await definition(connection, aUri, a, 'b.ReqAlias', 'b.'.length), bUri, b, 'ReqAlias');
   await open(connection, bUri, b);
-  assertTarget(await definition(connection, bUri, b, 'a.Req'), aUri, a, 'Req');
+  assertTarget(await definition(connection, bUri, b, 'a.Req', 'a.'.length), aUri, a, 'Req');
 });
 
 test('LSP gracefully ignores unresolved references and supports clients without definition links', { timeout: 15000 }, async (t) => {

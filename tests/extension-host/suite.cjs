@@ -71,10 +71,10 @@ exports.run = async () => {
     const service = await vscode.workspace.openTextDocument(vscode.Uri.file(join(directory, 'service.thrift')));
     await vscode.window.showTextDocument(service);
     const targetUri = vscode.Uri.file(join(directory, 'types.thrift'));
-    for (const [needle, line] of [['types.thrift', 0], ['types.Req', 1], ['types.Resp', 2]]) {
+    for (const [needle, shift, line] of [['types.thrift', 0, 0], ['types.Req', 0, 0], ['types.Req', 'types.'.length, 1], ['types.Resp', 'types.'.length, 2]]) {
       let targets;
       await waitUntil(async () => {
-        targets = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', service.uri, service.positionAt(source.indexOf(needle)));
+        targets = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', service.uri, service.positionAt(source.indexOf(needle) + shift));
         return targets?.length > 0;
       }, `No definition found for ${needle}.`);
       assert.equal((targets[0].targetUri ?? targets[0].uri).toString(), targetUri.toString());
@@ -95,7 +95,7 @@ exports.run = async () => {
     edit.insert(targetUri, new vscode.Position(0, 0), '// unsaved\n');
     assert.ok(await vscode.workspace.applyEdit(edit));
     await waitUntil(async () => {
-      const targets = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', service.uri, service.positionAt(source.indexOf('types.Resp')));
+      const targets = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', service.uri, service.positionAt(source.indexOf('types.Resp') + 'types.'.length));
       return (targets?.[0]?.targetSelectionRange ?? targets?.[0]?.range)?.start.line === 3;
     }, 'Definition navigation did not follow unsaved target changes.');
     const commentStart = target.getText().indexOf('Response documentation.');

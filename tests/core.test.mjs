@@ -54,7 +54,11 @@ test('compiled duplicate checks compare exact integer values', () => {
 test('compiled reference metadata distinguishes complete imports and the roots of throws types', () => {
   const source = 'include "other.thrift"\ninclude "types.inner.thrift"\ntypedef types.inner.Err Alias\nservice Api { void run() throws (1: list<Alias> errs, 2: Alias err) }\nstruct Draft { 1: other. }';
   const { symbols, references } = JSON.parse(analyze(source));
-  assert.deepEqual(references[0].imported, { path: 'types.inner.thrift', name: 'Err' });
+  const { path, name, prefix_span, name_span } = references[0].imported;
+  assert.equal(path, 'types.inner.thrift');
+  assert.equal(name, 'Err');
+  assert.equal(source.slice(prefix_span.start, prefix_span.end), 'types.inner');
+  assert.equal(source.slice(name_span.start, name_span.end), 'Err');
   assert.ok(!references.some((reference) => reference.name === 'other.'));
   const typeText = ({ type_span: { start, end } }) => source.slice(start, end);
   assert.equal(typeText(symbols[2]), 'types.inner.Err');
