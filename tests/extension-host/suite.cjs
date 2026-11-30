@@ -103,8 +103,14 @@ exports.run = async () => {
     commentEdit.replace(targetUri, new vscode.Range(target.positionAt(commentStart), target.positionAt(commentStart + 'Response documentation.'.length)), 'Unsaved response documentation.');
     assert.ok(await vscode.workspace.applyEdit(commentEdit));
     await waitUntil(async () => (await hoverText(service, source.indexOf('types.Resp'))).includes('Unsaved response documentation.'), 'Hover did not follow unsaved comment changes.');
+    const rename = new vscode.WorkspaceEdit();
+    const response = target.getText().indexOf('struct Resp') + 'struct '.length;
+    rename.replace(target.uri, new vscode.Range(target.positionAt(response), target.positionAt(response + 'Resp'.length)), 'Renamed');
+    assert.ok(await vscode.workspace.applyEdit(rename));
+    await waitUntil(() => vscode.languages.getDiagnostics(service.uri).some((item) => item.code === 'unresolved-type' && service.getText(item.range) === 'types.Resp'), 'An unsaved include edit did not update the dependent file diagnostics.');
     await vscode.window.showTextDocument(target);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+    await waitUntil(() => vscode.languages.getDiagnostics(service.uri).length === 0, 'The dependent file diagnostic did not clear after reverting the include.');
     await vscode.window.showTextDocument(service);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     console.log('Extension host smoke test passed: automatic activation, outline, diagnostics, navigation, and struct documentation hover.');

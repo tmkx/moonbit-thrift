@@ -72,7 +72,7 @@ let definition_keywords : Array[String] = [
 
 ///|
 let primitive_types : Array[String] = [
-  "bool", "byte", "i8", "i16", "i32", "i64", "double", "string", "binary",
+  "bool", "byte", "i8", "i16", "i32", "i64", "double", "string", "binary", "uuid",
 ]
 
 ///|
@@ -323,7 +323,14 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
     _ =>
       if token.kind == Ident && !is_reserved(token.text) {
         let name = self.qualified()
-        self.references.push({ name: name.text, kind: "type", span: name.span, })
+        if !name.text.has_suffix(".") {
+          self.references.push({
+            name: name.text,
+            kind: "type",
+            span: name.span,
+            imported: None,
+          })
+        }
         self.annotations()
         Named(name.text)
       } else {
@@ -331,6 +338,25 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
         Invalid
       }
   }
+}
+
+///|
+fn Parser::root_type(self : Parser) -> (TypeExpr, Span?) {
+  let start = self.current().span
+  let before = self.diagnostics.length()
+  let type_ = self.type_expr(0)
+  let span = if self.diagnostics.length() != before || type_ is Invalid {
+    None
+  } else if type_ is Named(_) {
+    match self.references.last() {
+      Some(reference) if reference.span.start == start.start =>
+        Some(reference.span)
+      _ => Some(start)
+    }
+  } else {
+    Some({ start: start.start, end: self.last_end, })
+  }
+  (type_, span)
 }
 
 ///|
@@ -423,11 +449,13 @@ fn Parser::node(
   type_ : TypeExpr?,
   children : Array[SyntaxNode],
   documentation~ : String = "",
+  type_span~ : Span? = None,
 ) -> SyntaxNode {
   {
     kind,
     name: name.text,
     type_,
+    type_span,
     span: { start, end: self.last_end.max(name.span.end).max(start), },
     selection: name.span,
     children,
@@ -460,7 +488,11 @@ fn Parser::field(
   if !self.take("required") {
     ignore(self.take("optional"))
   }
-  let type_ = self.type_expr(0)
+  let (type_, type_span) = if kind == Throw {
+    self.root_type()
+  } else {
+    (self.type_expr(0), None)
+  }
   let name = self.field_name()
   if self.take("=") {
     self.const_value(0)
@@ -473,7 +505,10 @@ fn Parser::field(
   }
   self.annotations()
   let documentation = self.documented_separator(documentation)
-  (self.node(kind, start, name, Some(type_), [], documentation~), id)
+  (
+    self.node(kind, start, name, Some(type_), [], documentation~, type_span~),
+    id,
+  )
 }
 
 ///|
@@ -574,11 +609,21 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       Some(self.node(Namespace, start, name, None, [], documentation~))
     }
     "typedef" => {
-      let type_ = self.type_expr(0)
+      let (type_, type_span) = self.root_type()
       let name = self.identifier()
       self.annotations()
       let documentation = self.documented_separator(documentation)
-      Some(self.node(Typedef, start, name, Some(type_), [], documentation~))
+      Some(
+        self.node(
+          Typedef,
+          start,
+          name,
+          Some(type_),
+          [],
+          documentation~,
+          type_span~,
+        ),
+      )
     }
     "const" => {
       let type_ = self.type_expr(0)
@@ -661,11 +706,12 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       let parent = if self.take("extends") {
         self.complete(ParentService(name.text))
         let base = self.qualified()
-        if base.text != "<missing>" {
+        if base.text != "<missing>" && !base.text.has_suffix(".") {
           self.references.push({
             name: base.text,
             kind: "service",
             span: base.span,
+            imported: None,
           })
         }
         Some(Named(base.text))
@@ -780,7 +826,12 @@ fn parse_document(source : String, check_duplicates~ : Bool) -> ParseResult {
     nodes: parser.document(),
     diagnostics,
     includes: parser.includes,
-    references: parser.references,
+    references: parser.references.map(fn(reference) {
+      {
+        ..reference,
+        imported: imported_reference(parser.includes, reference.name),
+      }
+    }),
     comments,
   }
 }

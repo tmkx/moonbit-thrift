@@ -90,7 +90,11 @@ The language server caches analysis results by document version. After an edit, 
 
 This version reparses entire files and limits recursive nesting of types, constants, and XSD fields to 128 levels to handle malformed input.
 
-`parse` returns syntax diagnostics only. `analyze` additionally checks for duplicates while parsing each declaration or member list. Field IDs and explicit enum values are compared as exact integers, but their diagnostics point to the original literal. The checks do not change the syntax tree, load included files, or infer implicit IDs or values.
+`parse` returns syntax diagnostics only. `analyze` additionally checks for duplicates while parsing each declaration or member list. Field IDs and explicit enum values are compared as exact integers, but their diagnostics point to the original literal. The MoonBit analysis never loads included files or infers implicit IDs or values.
+
+The language server uses the core's include prefixes and typedef and `throws` type spans to validate references. It resolves direct includes through the same loader as definition and hover, and follows typedef chains only when checking whether a `throws` type is an exception. Missing includes get one diagnostic at the path rather than a second error at every dependent reference. Untitled buffers have no include search directory, so paths and their qualified references are left unverified.
+
+For each open file, the server watches the include candidates it actually attempts to load, including missing candidates that could later take precedence. It shares file watches between dependents and releases them when no open file needs them. Changes to an open editor buffer, watched files on disk, or include path configuration schedule a new diagnostic pass and cancel superseded passes.
 
 ### Comment Preservation and Attachment
 
@@ -128,6 +132,6 @@ The language server gets local candidates from the full document analysis and lo
 
 ### Future Work
 
-The next implementation priority is a workspace symbol index. An include dependency graph can support future semantic diagnostics.
+The next implementation priority is a workspace symbol index. A workspace-wide include graph could support future refactoring and additional semantic checks.
 
 Formatting will require retaining comments and additional source information; the current syntax tree is not a lossless CST.

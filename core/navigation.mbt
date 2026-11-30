@@ -57,6 +57,13 @@ fn include_from_token(token : Token) -> Include? {
   if length < 2 || text.code_unit_at(0) != text.code_unit_at(length - 1) {
     return None
   }
+  let mut before_quote = length - 2
+  while before_quote > 0 && text.code_unit_at(before_quote) == '\\' {
+    before_quote -= 1
+  }
+  if (length - 2 - before_quote) % 2 != 0 {
+    return None
+  }
   let path = decode_include_path(text[1:length - 1].to_owned())
   let mut basename_start = 0
   for j in 0..<path.length() {
@@ -146,37 +153,49 @@ pub fn definition_query(
         target: Some(target),
       })
     }
-    let mut best : Include? = None
-    let mut prefix_length = 0
-    let mut ambiguous = false
-    for include_ in analysis.includes {
-      let prefix = include_.prefix + "."
-      if reference.name.has_prefix(prefix) {
-        if prefix.length() > prefix_length {
-          best = Some(include_)
-          prefix_length = prefix.length()
-          ambiguous = false
-        } else if prefix.length() == prefix_length {
-          if best is Some(previous) && previous.path != include_.path {
-            ambiguous = true
-          }
+    return reference.imported.map(fn(imported) {
+      {
+        path: Some(imported.path),
+        name: imported.name,
+        kind: reference.kind,
+        origin: reference.span,
+        target: None,
+      }
+    })
+  }
+  None
+}
+
+///|
+fn imported_reference(
+  includes : Array[Include],
+  name : String,
+) -> ImportedReference? {
+  if !name.contains(".") {
+    return None
+  }
+  let mut best : Include? = None
+  let mut prefix_length = 0
+  let mut ambiguous = false
+  for include_ in includes {
+    let prefix = include_.prefix + "."
+    if name.has_prefix(prefix) {
+      if prefix.length() > prefix_length {
+        best = Some(include_)
+        prefix_length = prefix.length()
+        ambiguous = false
+      } else if prefix.length() == prefix_length {
+        if best is Some(previous) && previous.path != include_.path {
+          ambiguous = true
         }
       }
     }
-    if !ambiguous {
-      if best is Some(include_) {
-        return Some({
-          path: Some(include_.path),
-          name: reference.name[prefix_length:].to_owned(),
-          kind: reference.kind,
-          origin: reference.span,
-          target: None,
-        })
-      }
-    }
-    return None
   }
-  None
+  if !ambiguous && best is Some(include_) {
+    Some({ path: include_.path, name: name[prefix_length:].to_owned(), })
+  } else {
+    None
+  }
 }
 
 ///|

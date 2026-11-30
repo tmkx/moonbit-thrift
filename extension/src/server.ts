@@ -1,5 +1,7 @@
 import {
+  CancellationTokenSource,
   createConnection,
+  DidChangeConfigurationNotification,
   DiagnosticSeverity,
   MarkupKind,
   PositionEncodingKind,
@@ -14,16 +16,20 @@ import {
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { complete } from './completion';
 import { analyzeDocument, queryCompletion, type Analysis, type CoreSymbol } from './core';
-import { DefinitionProvider, includeDirectories } from './navigation';
+import { IncludeDependencies, validateReferences } from './diagnostics';
+import { DefinitionProvider, documentKey, includeDirectories } from './navigation';
 
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
+const openFiles = new Map<string, string>();
 const cache = new Map<string, { version: number; analysis: Analysis }>();
-const pending = new Map<string, ReturnType<typeof setTimeout>>();
-const definitions = new DefinitionProvider((uri) => documents.get(uri), analysisFor);
+const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; cancellation: CancellationTokenSource }>();
+const dependencies = new IncludeDependencies(scheduleDiagnostics);
+const definitions = new DefinitionProvider((uri) => documents.get(uri) ?? documents.get(openFiles.get(documentKey(uri)) ?? uri), analysisFor);
 let workspaceFolders: string[] = [];
 let initialIncludePaths: string[] = [];
 let supportsConfiguration = false;
+let supportsConfigurationChanges = false;
 let supportsDefinitionLinks = false;
 let supportsWorkspaceFolders = false;
 let hoverMarkup: MarkupKind = MarkupKind.PlainText;
@@ -36,6 +42,7 @@ connection.onInitialize((params) => {
   workspaceFolders = params.workspaceFolders?.map((folder) => folder.uri) ?? (params.rootUri ? [params.rootUri] : []);
   initialIncludePaths = configuredPaths(params.initializationOptions);
   supportsConfiguration = params.capabilities.workspace?.configuration === true;
+  supportsConfigurationChanges = params.capabilities.workspace?.didChangeConfiguration?.dynamicRegistration === true;
   supportsDefinitionLinks = params.capabilities.textDocument?.definition?.linkSupport === true;
   supportsWorkspaceFolders = params.capabilities.workspace?.workspaceFolders === true;
   hoverMarkup = params.capabilities.textDocument?.hover?.contentFormat?.includes(MarkupKind.Markdown) ? MarkupKind.Markdown : MarkupKind.PlainText;
@@ -54,9 +61,15 @@ connection.onInitialize((params) => {
 });
 
 connection.onInitialized(() => {
+  if (supportsConfigurationChanges) {
+    void connection.client.register(DidChangeConfigurationNotification.type, { section: 'moonbitThrift.includePaths' }).catch((error) => {
+      connection.console.warn(`Failed to subscribe to include path changes: ${String(error)}`);
+    });
+  }
   if (supportsWorkspaceFolders) connection.workspace.onDidChangeWorkspaceFolders(({ added, removed }) => {
     const removedUris = new Set(removed.map((folder) => folder.uri));
     workspaceFolders = [...new Set([...workspaceFolders.filter((uri) => !removedUris.has(uri)), ...added.map((folder) => folder.uri)])];
+    refreshDiagnostics();
   });
 });
 
@@ -101,18 +114,58 @@ function documentSymbol(document: TextDocument, symbol: CoreSymbol): DocumentSym
 }
 
 function clearPending(uri: string): void {
-  const timer = pending.get(uri);
-  if (timer) clearTimeout(timer);
+  const task = pending.get(uri);
+  if (!task) return;
+  clearTimeout(task.timer);
+  task.cancellation.cancel();
+  task.cancellation.dispose();
   pending.delete(uri);
 }
 
-function publishDiagnostics(document: TextDocument): void {
+function scheduleDiagnostics(uri: string): void {
+  clearPending(uri);
+  const cancellation = new CancellationTokenSource();
+  const timer = setTimeout(() => {
+    const document = documents.get(uri);
+    if (!document) {
+      clearPending(uri);
+      return;
+    }
+    void publishDiagnostics(document, cancellation.token).finally(() => {
+      if (pending.get(uri)?.cancellation !== cancellation) return;
+      pending.delete(uri);
+      cancellation.dispose();
+    });
+  }, 120);
+  pending.set(uri, { timer, cancellation });
+}
+
+function refreshDiagnostics(): void {
+  for (const uri of documents.keys()) scheduleDiagnostics(uri);
+}
+
+connection.onDidChangeConfiguration(({ settings }) => {
+  if (!supportsConfiguration && settings?.moonbitThrift) initialIncludePaths = configuredPaths(settings.moonbitThrift);
+  refreshDiagnostics();
+});
+
+async function publishDiagnostics(document: TextDocument, cancellation: CancellationToken): Promise<void> {
+  const version = document.version;
+  const current = () => !cancellation.isCancellationRequested && documents.get(document.uri)?.version === version;
+  const candidates = new Set<string>();
   try {
     const analysis = analysisFor(document);
+    const semantic = await validateReferences({ document, analysis }, definitions, configuredDirectories, (uri) => {
+      if (!current()) return;
+      candidates.add(uri);
+      dependencies.watch(document.uri, uri);
+    }, cancellation);
+    if (!current()) return;
+    dependencies.keep(document.uri, candidates);
     void connection.sendDiagnostics({
       uri: document.uri,
-      version: document.version,
-      diagnostics: analysis.diagnostics.map((diagnostic) => ({
+      version,
+      diagnostics: [...analysis.diagnostics, ...semantic].map((diagnostic) => ({
         range: range(document, diagnostic.span),
         message: diagnostic.message,
         severity: DiagnosticSeverity.Error,
@@ -121,10 +174,12 @@ function publishDiagnostics(document: TextDocument): void {
       })),
     });
   } catch (error) {
+    if (!current()) return;
+    dependencies.keep(document.uri, candidates);
     connection.console.error(`Failed to analyze ${document.uri}: ${String(error)}`);
     void connection.sendDiagnostics({
       uri: document.uri,
-      version: document.version,
+      version,
       diagnostics: [{
         range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
         severity: DiagnosticSeverity.Error,
@@ -136,20 +191,18 @@ function publishDiagnostics(document: TextDocument): void {
   }
 }
 
-documents.onDidOpen(({ document }) => publishDiagnostics(document));
+documents.onDidOpen(({ document }) => openFiles.set(documentKey(document.uri), document.uri));
 documents.onDidChangeContent(({ document }) => {
-  if (cache.get(document.uri)?.version === document.version) return;
-  clearPending(document.uri);
-  // Parse the latest document after a short pause; never publish an older version.
-  pending.set(document.uri, setTimeout(() => {
-    pending.delete(document.uri);
-    const latest = documents.get(document.uri);
-    if (latest) publishDiagnostics(latest);
-  }, 120));
+  scheduleDiagnostics(document.uri);
+  dependencies.changed(document.uri);
 });
 documents.onDidClose(({ document }) => {
+  const key = documentKey(document.uri);
+  if (openFiles.get(key) === document.uri) openFiles.delete(key);
   clearPending(document.uri);
   cache.delete(document.uri);
+  dependencies.keep(document.uri, new Set());
+  dependencies.changed(document.uri);
   void connection.sendDiagnostics({ uri: document.uri, diagnostics: [] });
 });
 
@@ -159,13 +212,18 @@ connection.onDocumentSymbol(({ textDocument }) => {
   return analysisFor(document).symbols.map((symbol) => documentSymbol(document, symbol));
 });
 
+async function configuredDirectories(uri: string): Promise<string[]> {
+  if (!uri.startsWith('file:')) return [];
+  const paths = supportsConfiguration
+    ? configuredPaths(await connection.workspace.getConfiguration({ scopeUri: uri, section: 'moonbitThrift' }))
+    : initialIncludePaths;
+  return includeDirectories(uri, workspaceFolders, paths);
+}
+
 async function directoriesFor(document: TextDocument, cancellation: CancellationToken): Promise<string[] | null> {
   const version = document.version;
-  const paths = supportsConfiguration
-    ? configuredPaths(await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift' }))
-    : initialIncludePaths;
-  if (documents.get(document.uri)?.version !== version || cancellation.isCancellationRequested) return null;
-  return includeDirectories(document.uri, workspaceFolders, paths);
+  const directories = await configuredDirectories(document.uri);
+  return documents.get(document.uri)?.version === version && !cancellation.isCancellationRequested ? directories : null;
 }
 
 connection.onDefinition(async ({ textDocument, position }, cancellation) => {
@@ -206,6 +264,8 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
 
 connection.onShutdown(() => {
   for (const uri of pending.keys()) clearPending(uri);
+  dependencies.clear();
+  openFiles.clear();
   cache.clear();
   definitions.clear();
 });

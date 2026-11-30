@@ -51,6 +51,16 @@ test('compiled duplicate checks compare exact integer values', () => {
   assert.equal(source.slice(diagnostics[0].span.start, diagnostics[0].span.end), '+0x20000000000001');
 });
 
+test('compiled reference metadata distinguishes complete imports and the roots of throws types', () => {
+  const source = 'include "other.thrift"\ninclude "types.inner.thrift"\ntypedef types.inner.Err Alias\nservice Api { void run() throws (1: list<Alias> errs, 2: Alias err) }\nstruct Draft { 1: other. }';
+  const { symbols, references } = JSON.parse(analyze(source));
+  assert.deepEqual(references[0].imported, { path: 'types.inner.thrift', name: 'Err' });
+  assert.ok(!references.some((reference) => reference.name === 'other.'));
+  const typeText = ({ type_span: { start, end } }) => source.slice(start, end);
+  assert.equal(typeText(symbols[2]), 'types.inner.Err');
+  assert.deepEqual(symbols[3].children[0].children.map(typeText), ['list<Alias>', 'Alias']);
+});
+
 test('compiled comment metadata and hover exports preserve documentation and raw source', () => {
   const source = '/**\r\n * A user record 😀.\r\n */\r\nstruct User {\r\n // Display name.\r\n string name\r\n}\r\nservice Api { User get() }';
   const serialized = analyze(source);

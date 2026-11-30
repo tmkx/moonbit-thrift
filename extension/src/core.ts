@@ -22,15 +22,23 @@ export interface CoreSymbol {
   detail: string;
   span: Span;
   selection: Span;
+  type_span?: Span | null;
   children: CoreSymbol[];
   documentation: string;
+}
+
+export interface CoreReference {
+  name: string;
+  kind: 'type' | 'service';
+  span: Span;
+  imported?: { path: string; name: string } | null;
 }
 
 export interface Analysis {
   diagnostics: CoreDiagnostic[];
   symbols: CoreSymbol[];
   includes: { path: string; prefix: string; span: Span }[];
-  references: { name: string; kind: 'type' | 'service'; span: Span }[];
+  references: CoreReference[];
   comments: { kind: 'line' | 'hash' | 'block'; text: string; span: Span }[];
 }
 

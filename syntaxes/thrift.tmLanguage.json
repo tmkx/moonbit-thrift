@@ -91,7 +91,7 @@
     },
     "field-type-signatures": {
       "name": "meta.field.signature.thrift",
-      "begin": "(?<![A-Za-z0-9_.])(?:(bool|byte|i8|i16|i32|i64|double|string|binary|list|set|map)(?![A-Za-z0-9_.])|([A-Za-z_][A-Za-z0-9_.]*))(?![A-Za-z0-9_.])(?=\\s*(?:<|\\(|[A-Za-z_]))",
+      "begin": "(?<![A-Za-z0-9_.])(?:(bool|byte|i8|i16|i32|i64|double|string|binary|uuid|list|set|map)(?![A-Za-z0-9_.])|([A-Za-z_][A-Za-z0-9_.]*))(?![A-Za-z0-9_.])(?=\\s*(?:<|\\(|[A-Za-z_]))",
       "end": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b|(?=[=,;)}])",
       "applyEndPatternLast": true,
       "beginCaptures": {
@@ -146,7 +146,7 @@
     },
     "method-signatures": {
       "name": "meta.function.signature.thrift",
-      "begin": "\\b(?:(void|bool|byte|i8|i16|i32|i64|double|string|binary|list|set|map)(?![A-Za-z0-9_.])|([A-Za-z_][A-Za-z0-9_.]*))",
+      "begin": "\\b(?:(void|bool|byte|i8|i16|i32|i64|double|string|binary|uuid|list|set|map)(?![A-Za-z0-9_.])|([A-Za-z_][A-Za-z0-9_.]*))",
       "end": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b|(?=\\})",
       "applyEndPatternLast": true,
       "beginCaptures": {
@@ -224,7 +224,7 @@
     },
     "types": {
       "patterns": [{
-        "match": "(?<![A-Za-z0-9_.])(?:void|bool|byte|i8|i16|i32|i64|double|string|binary|list|set|map)(?![A-Za-z0-9_.])",
+        "match": "(?<![A-Za-z0-9_.])(?:void|bool|byte|i8|i16|i32|i64|double|string|binary|uuid|list|set|map)(?![A-Za-z0-9_.])",
         "name": "storage.type.thrift"
       }]
     },

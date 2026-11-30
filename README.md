@@ -10,7 +10,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Uses consistent custom type highlighting for return types, parameters, record fields, and nested container types.
 - Handles all three comment styles, single- and double-quoted strings, floating-point numbers, hexadecimal integers, and legacy `cpp_type` / XSD syntax.
 - Recovers from incomplete code to preserve subsequent fields and declarations in the outline where possible.
-- Flags duplicate declarations, field IDs and names, enum member names and explicit values, and RPC method names as you edit.
+- Flags duplicates, missing includes, unresolved type and service references, and non-exception types in `throws` as you edit.
 - Uses UTF-16 source ranges, with support for Chinese text, emoji, BOM, and CRLF.
 - Displays declarations, fields, enum members, methods, parameters, and exception parameters in the outline.
 - Navigates include paths and type references, including service request and response structs, typedefs, nested container types, exception types, and service inheritance.
@@ -18,7 +18,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Parses declaration and field comments and displays their documentation on hover, including through references to types in included files.
 - Completes keywords, primitive and container types, local and included types, service base names, and include paths.
 
-Type checking, formatting, find references, and rename are planned for future versions. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
+Full type checking, formatting, find references, and rename are planned for future versions. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
 
 ## Installation
 
@@ -73,6 +73,12 @@ Relative search paths are resolved against the workspace folder containing the c
 Use **Trigger Suggest** to see keywords and types valid at the cursor. For example, in `list<...>` the extension suggests types, and after `extends` it suggests only services. Type `types.` to see declarations from an included `types.thrift`, including unsaved edits.
 
 Inside an `include` string, the opening quote or `/` triggers folder and `.thrift` file suggestions. Completion searches relative to the current file and in `moonbitThrift.includePaths`. It does not automatically add includes for unimported types.
+
+## Diagnostics
+
+The Problems panel reports duplicate declarations, field IDs and names, enum member names and explicit values, and RPC method names. It also flags missing includes, unknown types and base services, and `throws` entries whose type does not resolve to an `exception`. Typedef aliases to exceptions are accepted.
+
+Include diagnostics use the same search paths as navigation and refresh when an included file changes on disk or in an unsaved editor. If an include cannot be found, its path is flagged without repeating the error on every reference through that include.
 
 ## Roadmap
 

@@ -23,8 +23,8 @@ async function startServer(t, initialize = {}, configuration) {
     messages.push(params);
     for (const waiter of waiters) waiter(params);
   });
-  function diagnostics(predicate) {
-    const previous = messages.find(predicate);
+  function diagnostics(predicate, after = 0) {
+    const previous = messages.slice(after).find(predicate);
     if (previous) return Promise.resolve(previous);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -70,7 +70,7 @@ async function startServer(t, initialize = {}, configuration) {
   assert.equal(initialized.capabilities.hoverProvider, true);
   assert.deepEqual(initialized.capabilities.completionProvider.triggerCharacters, ['.', '/', '"', "'"]);
   await connection.sendNotification('initialized', {});
-  return { connection, diagnostics };
+  return { connection, diagnostics, nextDiagnostics: (predicate) => diagnostics(predicate, messages.length) };
 }
 
 test('LSP lifecycle: diagnose edits, serve fresh outline, recover, and clear on close', { timeout: 15000 }, async (t) => {
@@ -247,6 +247,117 @@ test('LSP completes include paths from local and configured directories without 
   });
   const all = await completion(connection, uri, source, 'idl/"', 'idl/'.length);
   assert.deepEqual(all.map((item) => item.label).sort(), ['idl/other.thrift', "idl/path'quoted.thrift", 'idl/path.thrift']);
+});
+
+test('LSP diagnoses unresolved includes, type and service references, and non-exception throws', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'include "missing.thrift"',
+    'cpp_include "missing.h"',
+    'include "types.thrift"',
+    'struct Local { 1: types.Failure error, 2: uuid id }',
+    'service Api extends types.Payload {',
+    '  /* 中文 😀 */ types.Unknown send(1: list<Unknown> items) throws (',
+    '    1: types.Payload issue, 2: i32 raw, 3: list<types.Failure> many,',
+    '    4: types.Alias good, 5: missing.Ghost unavailable, 6: types.Loop cycle',
+    '  )',
+    '}',
+  ];
+  const source = lines.join('\r\n');
+  const root = await fixture(t, { 'api.thrift': source, 'types.thrift': 'struct Payload {} exception Failure {} typedef Failure Alias typedef Loop Loop' });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const result = await diagnostics((item) => item.uri === uri && item.version === 1);
+  const marked = result.diagnostics.map(({ code, range }) => [code, lines[range.start.line].slice(range.start.character, range.end.character)]);
+  assert.deepEqual(marked, [
+    ['unresolved-include', 'missing.thrift'],
+    ['unresolved-service', 'types.Payload'],
+    ['unresolved-type', 'types.Unknown'],
+    ['unresolved-type', 'Unknown'],
+    ['invalid-throws-type', 'types.Payload'],
+    ['invalid-throws-type', 'i32'],
+    ['invalid-throws-type', 'list<types.Failure>'],
+  ]);
+});
+
+test('LSP refreshes throws diagnostics when a transitive typedef target changes in an open buffer', { timeout: 15000 }, async (t) => {
+  const source = 'include "types.thrift" service Api { void run() throws (1: types.Alias failure) }';
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'types.thrift': 'include "shared!/cause.thrift" typedef cause.Cause Alias',
+    'shared!/cause.thrift': 'exception Cause {}',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  // LSP clients can send an equivalent URI with additional character escaping.
+  const cause = pathToFileURL(join(root, 'shared!/cause.thrift')).href.replace('shared!', 'shared%21');
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t);
+  const isSource = (item) => item.uri === uri && item.version === 1;
+  await open(connection, uri, source);
+  assert.deepEqual((await diagnostics(isSource)).diagnostics, []);
+  const changed = nextDiagnostics((item) => isSource(item) && item.diagnostics.length > 0);
+  await open(connection, cause, 'exception Cause {}');
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri: cause, version: 2 }, contentChanges: [{ text: 'struct Cause {}' }],
+  });
+  assert.deepEqual((await changed).diagnostics.map((item) => item.code), ['invalid-throws-type']);
+  const restored = nextDiagnostics((item) => isSource(item) && item.diagnostics.length === 0);
+  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: cause } });
+  await restored;
+});
+
+test('LSP refreshes missing includes, disk edits, and higher-priority include candidates', { timeout: 15000 }, async (t) => {
+  const source = 'include "types.thrift" struct Api { 1: types.Payload body }';
+  const root = await fixture(t, { 'workspace/api.thrift': source });
+  const uri = pathToFileURL(join(root, 'workspace/api.thrift')).href;
+  const shared = join(root, 'shared', 'types.thrift');
+  const local = join(root, 'workspace', 'types.thrift');
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t, {
+    workspaceFolders: [{ uri: pathToFileURL(join(root, 'workspace')).href, name: 'workspace' }],
+    initializationOptions: { includePaths: ['../shared'] },
+  });
+  const isSource = (item) => item.uri === uri && item.version === 1;
+  const expectNext = (codes) => nextDiagnostics((item) => isSource(item) && item.diagnostics.map((d) => d.code).join() === codes);
+  await open(connection, uri, source);
+  assert.deepEqual((await diagnostics(isSource)).diagnostics.map((item) => item.code), ['unresolved-include']);
+  let refreshed = expectNext('');
+  await mkdir(dirname(shared));
+  await writeFile(shared, 'struct Payload {}');
+  await refreshed;
+  refreshed = expectNext('unresolved-type');
+  await writeFile(local, 'struct Different {}');
+  await refreshed;
+  refreshed = expectNext('');
+  await writeFile(local, 'struct Payload {}');
+  await refreshed;
+  refreshed = expectNext('unresolved-type');
+  await writeFile(shared, 'struct Different {}');
+  await unlink(local);
+  await refreshed;
+  refreshed = expectNext('unresolved-include');
+  await unlink(shared);
+  await refreshed;
+});
+
+test('LSP revalidates diagnostics when scoped include paths change', { timeout: 15000 }, async (t) => {
+  const source = 'include "types.thrift" struct Api { 1: types.Payload body }';
+  const root = await fixture(t, { 'workspace/api.thrift': source, 'shared/types.thrift': 'struct Payload {}' });
+  const workspace = pathToFileURL(join(root, 'workspace')).href;
+  const uri = pathToFileURL(join(root, 'workspace/api.thrift')).href;
+  let paths = [];
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t, {
+    workspaceFolders: [{ uri: workspace, name: 'workspace' }],
+    capabilities: { workspace: { configuration: true } },
+  }, ({ items }) => items.map(({ scopeUri }) => {
+    assert.equal(scopeUri, uri);
+    return { includePaths: paths };
+  }));
+  const isSource = (item) => item.uri === uri && item.version === 1;
+  await open(connection, uri, source);
+  assert.deepEqual((await diagnostics(isSource)).diagnostics.map((item) => item.code), ['unresolved-include']);
+  const refreshed = nextDiagnostics((item) => isSource(item) && item.diagnostics.length === 0);
+  paths = ['../shared'];
+  await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
+  await refreshed;
 });
 
 test('LSP definitions cover local req/resp, typedefs, nested containers, throws, and inheritance', { timeout: 15000 }, async (t) => {

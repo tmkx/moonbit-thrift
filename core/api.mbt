@@ -21,6 +21,7 @@ pub(all) struct Symbol {
   detail : String
   span : Span
   selection : Span
+  type_span : Span?
   children : Array[Symbol]
   documentation : String
 }
@@ -43,10 +44,18 @@ pub(all) struct Include {
 
 ///|
 #derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct ImportedReference {
+  path : String
+  name : String
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct Reference {
   name : String
   kind : String
   span : Span
+  imported : ImportedReference?
 }
 
 ///|

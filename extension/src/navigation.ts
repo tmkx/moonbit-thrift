@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -7,6 +7,16 @@ import { analyzeDocument, findDefinition, findHover, queryDefinition, queryHover
 
 function range(document: TextDocument, span: Span): Range {
   return { start: document.positionAt(span.start), end: document.positionAt(span.end) };
+}
+
+export function documentKey(uri: string): string {
+  if (!uri.startsWith('file:')) return uri;
+  try {
+    const key = pathToFileURL(fileURLToPath(uri)).href;
+    return process.platform === 'win32' ? key.replace(/^file:\/\/\/[A-Z]:/, (drive) => drive.toLowerCase()) : key;
+  } catch {
+    return uri;
+  }
 }
 
 export function includeDirectories(uri: string, folders: readonly string[], paths: readonly string[]): string[] {
@@ -20,7 +30,7 @@ export function includeDirectories(uri: string, folders: readonly string[], path
   return paths.map((path) => resolve(root, path));
 }
 
-interface DocumentAnalysis {
+export interface DocumentAnalysis {
   document: TextDocument;
   analysis: Analysis;
 }
@@ -38,7 +48,9 @@ export class DefinitionProvider {
     if (opened) return { document: opened, analysis: this.analysisFor(opened) };
     let text: string;
     try {
-      text = await readFile(fileURLToPath(uri), 'utf8');
+      const path = fileURLToPath(uri);
+      if (!(await stat(path)).isFile()) return null;
+      text = await readFile(path, 'utf8');
     } catch {
       return null;
     }
@@ -63,14 +75,26 @@ export class DefinitionProvider {
   ): Promise<DocumentAnalysis | null> {
     if (cancellation.isCancellationRequested) return null;
     if (path === null) return { document: source, analysis: this.analysisFor(source) };
-    if (!source.uri.startsWith('file:')) return null;
+    return this.resolveInclude(source, path, directories, cancellation);
+  }
+
+  async resolveInclude(
+    source: TextDocument,
+    path: string,
+    directories: readonly string[],
+    cancellation: CancellationToken,
+    onCandidate?: (uri: string) => void,
+  ): Promise<DocumentAnalysis | null> {
+    if (cancellation.isCancellationRequested || !source.uri.startsWith('file:') || !path || path.includes('\0')) return null;
     const includePath = path.replaceAll('\\', sep).replaceAll('/', sep);
     const candidates = isAbsolute(includePath) ? [includePath] : [
       resolve(dirname(fileURLToPath(source.uri)), includePath),
       ...directories.map((directory) => resolve(directory, includePath)),
     ];
     for (const candidate of new Set(candidates)) {
-      const loaded = await this.load(pathToFileURL(candidate).href);
+      const uri = documentKey(pathToFileURL(candidate).href);
+      onCandidate?.(uri);
+      const loaded = await this.load(uri);
       if (cancellation.isCancellationRequested) return null;
       if (loaded) return loaded;
     }

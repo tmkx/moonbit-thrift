@@ -86,6 +86,12 @@ pub(all) struct HoverQuery {
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct ImportedReference {
+  path : String
+  name : String
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct Include {
   path : String
   prefix : String
@@ -124,6 +130,7 @@ pub(all) struct Reference {
   name : String
   kind : String
   span : Span
+  imported : ImportedReference?
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
@@ -139,6 +146,7 @@ pub(all) struct Symbol {
   detail : String
   span : Span
   selection : Span
+  type_span : Span?
   children : Array[Symbol]
   documentation : String
 }
@@ -148,6 +156,7 @@ pub(all) struct SyntaxNode {
   kind : NodeKind
   name : String
   type_ : TypeExpr?
+  type_span : Span?
   span : Span
   selection : Span
   children : Array[SyntaxNode]
