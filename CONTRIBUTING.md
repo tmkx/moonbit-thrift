@@ -26,9 +26,9 @@ The build compiles the MoonBit core to JavaScript and bundles the VS Code extens
 | `npm run check` | MoonBit formatting and types, and TypeScript types |
 | `npm run test:core` | MoonBit lexer and parser tests |
 | `npm test` | Formatting and types, MoonBit core tests, compiled JavaScript tests, and LSP integration tests |
-| `npm run test:extension` | Automatic activation, outline, diagnostics, include navigation, and request/response type navigation in VS Code |
+| `npm run test:extension` | Automatic activation, outline, diagnostics, navigation, and documentation hover in VS Code |
 
-The LSP tests start the actual language server over stdio. They cover document synchronization, diagnostics, document symbols, definition requests, include search paths, unsaved target buffers, changed or deleted disk files, cyclic includes, and cleanup when documents close.
+The LSP tests start the actual language server over stdio. They cover document synchronization, diagnostics, document symbols, definition and hover requests, include search paths, unsaved target buffers, changed or deleted disk files, cyclic includes, and cleanup when documents close. Hover tests also cover documentation ownership, Unicode positions, and Markdown/plaintext negotiation.
 
 The extension host tests use an isolated VS Code profile and open a temporary VS Code window. On macOS, they use an installed copy of VS Code when available; otherwise, the test runner downloads VS Code. Set `VSCODE_EXECUTABLE_PATH` to use a specific executable.
 
@@ -57,12 +57,12 @@ VS Code extension (TypeScript)
                                       └─ MoonBit core compiled to JavaScript
                                            ├─ Lexer: tokens with UTF-16 spans
                                            ├─ Parser: typed syntax nodes and recovery
-                                           └─ Analysis: diagnostics, symbols, and navigation
+                                           └─ Analysis: diagnostics, symbols, documentation, and navigation
 ```
 
 | Path | Responsibility |
 | --- | --- |
-| `core/` | MoonBit lexer, parser, type expressions, source ranges, diagnostics, and outline |
+| `core/` | MoonBit lexer, parser, comment attachment, type expressions, diagnostics, outline, and hover metadata |
 | `bridge/` | Exports analysis and navigation functions to JavaScript |
 | `extension/src/` | VS Code lifecycle, LSP, document synchronization, file loading, and position conversion |
 | `syntaxes/`, `snippets/` | TextMate syntax highlighting and code snippets |
@@ -71,9 +71,11 @@ VS Code extension (TypeScript)
 
 ### Core Interface
 
-`analyze(source: string): string` returns JSON containing `diagnostics`, `symbols`, `includes`, and `references`. All ranges use UTF-16 offsets, with an inclusive `start` and an exclusive `end`. TypeScript converts these offsets to LSP positions using `TextDocument.positionAt`.
+`analyze(source: string): string` returns JSON containing `diagnostics`, `symbols`, `includes`, `references`, and `comments`. All ranges use UTF-16 offsets, with an inclusive `start` and an exclusive `end`. TypeScript converts these offsets to LSP positions using `TextDocument.positionAt`.
 
 `definitionQuery(analysisJson, offset)` finds the reference at the cursor and returns a local declaration or a query for an included file. `definitionTarget(symbolsJson, name, kind)` resolves that query against the target file's declarations. Both functions return a JSON object or `null`; identifier matching and include prefix resolution remain in MoonBit.
+
+`hoverQuery(analysisJson, offset)` identifies a declaration or type reference and returns its signature and documentation, or a query for an included file. `hoverTarget(symbolsJson, name, kind)` resolves that query to the target declaration's hover content. Both functions return a JSON object or `null`. The TypeScript layer formats the content as Markdown or plaintext according to client capabilities.
 
 Internal syntax trees and enums stay within the MoonBit core. Integer literals, including 64-bit values, are retained as source tokens without conversion to JavaScript numbers.
 
@@ -83,9 +85,17 @@ The language server caches analysis results by document version. After an edit, 
 
 This version reparses entire files and limits recursive nesting of types, constants, and XSD fields to 128 levels to handle malformed input.
 
+### Comment Preservation and Attachment
+
+The lexer retains comments separately from syntax tokens. Each comment stores its kind, exact source text including delimiters, and a UTF-16 span. `SyntaxNode.documentation` and `Symbol.documentation` contain normalized documentation strings; undocumented nodes use an empty string.
+
+The parser attaches adjacent leading comments to declarations and members, and same-line trailing comments to the preceding declaration or member. Blank lines break leading comment attachment. Comments inside type expressions, constant values, or strings do not become declaration documentation. A monotonic comment cursor prevents comments from leaking into subsequent declarations.
+
+Normalization removes delimiters, conventional `*` margins, and common indentation. It preserves paragraphs, Markdown emphasis, and relative code indentation, and converts line endings to LF. Raw comments retain their original text and positions for future tooling.
+
 ### Definition Navigation
 
-The TypeScript layer reads only the target file requested by MoonBit. It prefers open editor buffers, including unsaved changes, over disk contents. Unopened files are reread when navigating, and their analysis is reused when the contents have not changed. The disk analysis cache holds at most 64 files.
+Definition and hover requests share the same target-file loader. The TypeScript layer reads only the target file requested by MoonBit. It prefers open editor buffers, including unsaved changes, over disk contents. Unopened files are reread when requested, and their analysis is reused when the contents have not changed. The disk analysis cache holds at most 64 files.
 
 Include resolution first searches the including file's directory, then the directories configured in `moonbitThrift.includePaths`. Relative configured paths use the containing workspace folder. References use the included filename as their prefix, independent of `namespace` declarations.
 
@@ -99,6 +109,6 @@ The VSIX includes the extension resources, two JavaScript bundles, and license n
 
 ### Future Work
 
-The next implementation priorities are a workspace symbol index, hover information, and type completion. An include dependency graph can support those features and future semantic diagnostics.
+The next implementation priorities are a workspace symbol index and type completion. An include dependency graph can support those features and future semantic diagnostics.
 
 Formatting will require retaining comments and additional source information; the current syntax tree is not a lossless CST.

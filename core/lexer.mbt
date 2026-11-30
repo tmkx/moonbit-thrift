@@ -33,9 +33,10 @@ fn is_hex(c : Int32) -> Bool {
 
 ///|
 // All source spans use UTF-16 code units, including on non-JS backends.
-fn lex(source : String) -> (Array[Token], Array[Diagnostic]) {
+fn lex(source : String) -> (Array[Token], Array[Diagnostic], Array[Comment]) {
   let tokens : Array[Token] = []
   let diagnostics : Array[Diagnostic] = []
+  let comments : Array[Comment] = []
   let length = source.length()
   let mut i = 0
   while i < length {
@@ -56,6 +57,15 @@ fn lex(source : String) -> (Array[Token], Array[Diagnostic]) {
             source.code_unit_at(i) != '\r' {
         i += 1
       }
+      comments.push({
+        kind: if c == 35 {
+          "hash"
+        } else {
+          "line"
+        },
+        text: source[start:i].to_owned(),
+        span: { start, end: i, },
+      })
       continue
     }
     if c == 47 && next == 42 {
@@ -78,6 +88,11 @@ fn lex(source : String) -> (Array[Token], Array[Diagnostic]) {
           span: { start, end: i, },
         })
       }
+      comments.push({
+        kind: "block",
+        text: source[start:i].to_owned(),
+        span: { start, end: i, },
+      })
       continue
     }
     let kind = if is_ident_start(c) {
@@ -185,5 +200,5 @@ fn lex(source : String) -> (Array[Token], Array[Diagnostic]) {
     })
   }
   tokens.push({ kind: Eof, text: "", span: { start: length, end: length, }, })
-  (tokens, diagnostics)
+  (tokens, diagnostics, comments)
 }

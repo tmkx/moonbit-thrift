@@ -61,12 +61,13 @@ async function startServer(t, initialize = {}, configuration) {
     rootUri: null,
     capabilities: {
       general: { positionEncodings: ['utf-8', 'utf-16'] },
-      textDocument: { documentSymbol: { hierarchicalDocumentSymbolSupport: true }, definition: { linkSupport: true } },
+      textDocument: { documentSymbol: { hierarchicalDocumentSymbolSupport: true }, definition: { linkSupport: true }, hover: { contentFormat: ['markdown', 'plaintext'] } },
     },
     ...initialize,
   });
   assert.equal(initialized.capabilities.positionEncoding, 'utf-16');
   assert.equal(initialized.capabilities.definitionProvider, true);
+  assert.equal(initialized.capabilities.hoverProvider, true);
   await connection.sendNotification('initialized', {});
   return { connection, diagnostics };
 }
@@ -131,6 +132,12 @@ async function open(connection, uri, text, version = 1) {
 
 async function definition(connection, uri, source, needle) {
   return connection.sendRequest('textDocument/definition', { textDocument: { uri }, position: position(source, needle) });
+}
+
+async function hover(connection, uri, source, needle, shift = 0) {
+  const point = position(source, needle);
+  point.character += shift;
+  return connection.sendRequest('textDocument/hover', { textDocument: { uri }, position: point });
 }
 
 function assertTarget(result, uri, source, name) {
@@ -241,6 +248,73 @@ test('LSP gracefully ignores unresolved references and supports clients without 
   const result = await definition(connection, uri, source, 'Req req');
   assert.deepEqual(result, [{ uri, range: { start: { line: 0, character: 7 }, end: { line: 0, character: 10 } } }]);
   for (const needle of ['missing.thrift', 'missing.Resp', 'other.Req', 'string text']) assert.deepEqual(await definition(connection, uri, source, needle), []);
+});
+
+test('LSP hover displays struct and field docs at declarations and type references', { timeout: 15000 }, async (t) => {
+  const source = '/**\r\n * Payload documentation 😀.\r\n *\r\n * Additional details.\r\n */\r\nstruct Req {\r\n // Display name.\r\n string name\r\n}\r\nstruct Resp {}\r\nservice Api { Resp execute(1: Req req) }';
+  const uri = 'untitled:documented-types';
+  const { connection } = await startServer(t);
+  await open(connection, uri, source);
+  const declaration = await hover(connection, uri, source, 'Req {');
+  assert.equal(declaration.contents.kind, 'markdown');
+  assert.equal(declaration.contents.value, '```thrift\nstruct Req\n```\n\nPayload documentation 😀.\n\nAdditional details.');
+  const reference = await hover(connection, uri, source, 'Req req');
+  assert.deepEqual(reference.contents, declaration.contents);
+  const start = position(source, 'Req req');
+  assert.deepEqual(reference.range, { start, end: { ...start, character: start.character + 3 } });
+  const field = await hover(connection, uri, source, 'string name', 7);
+  assert.equal(field.contents.value, '```thrift\nstring name\n```\n\nDisplay name.');
+  const response = await hover(connection, uri, source, 'Resp execute');
+  assert.equal(response.contents.value, '```thrift\nstruct Resp\n```');
+  assert.equal(await hover(connection, uri, source, 'Payload documentation'), null);
+  assert.equal(await hover(connection, uri, source, 'string name'), null);
+});
+
+test('LSP hover refreshes imported struct comments from disk and unsaved buffers', { timeout: 15000 }, async (t) => {
+  const source = 'include "types.thrift" service Api { void execute(1: types.Req req) }';
+  const root = await fixture(t, { 'service.thrift': source, 'types.thrift': '/** Original payload. */\nstruct Req {}' });
+  const uri = pathToFileURL(join(root, 'service.thrift')).href;
+  const path = join(root, 'types.thrift');
+  const targetUri = pathToFileURL(path).href;
+  const { connection } = await startServer(t);
+  await open(connection, uri, source);
+  const original = await hover(connection, uri, source, 'types.Req');
+  assert.ok(original.contents.value.includes('Original payload.'));
+  await writeFile(path, '// Updated on disk.\nstruct Req {}');
+  assert.ok((await hover(connection, uri, source, 'types.Req')).contents.value.includes('Updated on disk.'));
+  await open(connection, targetUri, '/** Unsaved buffer. */\nstruct Req {}');
+  assert.ok((await hover(connection, uri, source, 'types.Req')).contents.value.includes('Unsaved buffer.'));
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri: targetUri, version: 2 }, contentChanges: [{ text: '// Revised buffer.\nstruct Req {}' }] });
+  assert.ok((await hover(connection, uri, source, 'types.Req')).contents.value.includes('Revised buffer.'));
+  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: targetUri } });
+  assert.ok((await hover(connection, uri, source, 'types.Req')).contents.value.includes('Updated on disk.'));
+  await unlink(path);
+  assert.equal(await hover(connection, uri, source, 'types.Req'), null);
+});
+
+test('LSP hover supports include search paths and plaintext clients', { timeout: 15000 }, async (t) => {
+  const source = 'include "types.thrift" service Api { types.Req execute() }';
+  const root = await fixture(t, { 'src/service.thrift': source, 'shared/types.thrift': '# Shared payload.\nstruct Req {}' });
+  const uri = pathToFileURL(join(root, 'src/service.thrift')).href;
+  const { connection } = await startServer(t, {
+    workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
+    initializationOptions: { includePaths: ['shared'] },
+    capabilities: { textDocument: { hover: { contentFormat: ['plaintext'] } } },
+  });
+  await open(connection, uri, source);
+  const result = await hover(connection, uri, source, 'types.Req');
+  assert.deepEqual(result.contents, { kind: 'plaintext', value: 'struct Req\n\nShared payload.' });
+  assert.equal(await hover(connection, uri, source, 'types.thrift'), null);
+});
+
+test('LSP hover keeps trailing and detached comments out of subsequent structs', { timeout: 15000 }, async (t) => {
+  const source = 'struct First {} // First only.\n\n// Detached note.\n\nstruct Second {}\n// Attached note.\nstruct Third {}';
+  const uri = 'untitled:comment-ownership';
+  const { connection } = await startServer(t);
+  await open(connection, uri, source);
+  assert.ok((await hover(connection, uri, source, 'First {}')).contents.value.includes('First only.'));
+  assert.equal((await hover(connection, uri, source, 'Second {}')).contents.value, '```thrift\nstruct Second\n```');
+  assert.ok((await hover(connection, uri, source, 'Third {}')).contents.value.includes('Attached note.'));
 });
 
 test('LSP publishes only the latest version after rapid edits and handles untitled documents', { timeout: 15000 }, async (t) => {

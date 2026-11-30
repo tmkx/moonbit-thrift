@@ -1,9 +1,12 @@
 ///|
 priv struct Parser {
+  source : String
   tokens : Array[Token]
   diagnostics : Array[Diagnostic]
   includes : Array[Include]
   references : Array[Reference]
+  comments : Array[Comment]
+  mut comment_cursor : Int32
   mut cursor : Int32
   mut last_end : Int32
 }
@@ -332,6 +335,7 @@ fn Parser::node(
   name : Token,
   type_ : TypeExpr?,
   children : Array[SyntaxNode],
+  documentation~ : String = "",
 ) -> SyntaxNode {
   {
     kind,
@@ -340,12 +344,17 @@ fn Parser::node(
     span: { start, end: self.last_end.max(name.span.end).max(start), },
     selection: name.span,
     children,
+    documentation: combined_documentation(
+      documentation,
+      self.trailing_documentation(),
+    ),
   }
 }
 
 ///|
 fn Parser::field(self : Parser, kind : NodeKind, depth : Int32) -> SyntaxNode {
   let start = self.current().span.start
+  let documentation = self.leading_documentation(start)
   if self.current().kind == Number || self.at("-") || self.at("+") {
     self.integer()
     ignore(self.expect(":"))
@@ -365,8 +374,8 @@ fn Parser::field(self : Parser, kind : NodeKind, depth : Int32) -> SyntaxNode {
     ignore(self.fields("}", Field, depth=depth + 1))
   }
   self.annotations()
-  self.separator()
-  self.node(kind, start, name, Some(type_), [])
+  let documentation = self.documented_separator(documentation)
+  self.node(kind, start, name, Some(type_), [], documentation~)
 }
 
 ///|
@@ -401,6 +410,7 @@ fn Parser::fields(
 ///|
 fn Parser::parse_method(self : Parser) -> SyntaxNode {
   let start = self.current().span.start
+  let documentation = self.leading_documentation(start)
   ignore(self.take("oneway"))
   let type_ = if self.take("void") { Named("void") } else { self.type_expr(0) }
   let name = self.identifier()
@@ -413,26 +423,27 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
     }
   }
   self.annotations()
-  self.separator()
-  self.node(Method, start, name, Some(type_), children)
+  let documentation = self.documented_separator(documentation)
+  self.node(Method, start, name, Some(type_), children, documentation~)
 }
 
 ///|
 fn Parser::definition(self : Parser) -> SyntaxNode? {
+  let documentation = self.leading_documentation(self.current().span.start)
   let keyword = self.bump()
   let start = keyword.span.start
   match keyword.text {
     "include" | "cpp_include" => {
       let path = self.current()
       self.string_literal()
-      self.separator()
+      let documentation = self.documented_separator(documentation)
       if path.kind == Quoted {
         if keyword.text == "include" {
           if include_from_token(path) is Some(include_) {
             self.includes.push(include_)
           }
         }
-        Some(self.node(Include, start, path, None, []))
+        Some(self.node(Include, start, path, None, [], documentation~))
       } else {
         None
       }
@@ -443,15 +454,15 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       }
       let name = self.qualified()
       self.annotations()
-      self.separator()
-      Some(self.node(Namespace, start, name, None, []))
+      let documentation = self.documented_separator(documentation)
+      Some(self.node(Namespace, start, name, None, [], documentation~))
     }
     "typedef" => {
       let type_ = self.type_expr(0)
       let name = self.identifier()
       self.annotations()
-      self.separator()
-      Some(self.node(Typedef, start, name, Some(type_), []))
+      let documentation = self.documented_separator(documentation)
+      Some(self.node(Typedef, start, name, Some(type_), [], documentation~))
     }
     "const" => {
       let type_ = self.type_expr(0)
@@ -459,8 +470,8 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       ignore(self.expect("="))
       self.const_value(0)
       self.annotations()
-      self.separator()
-      Some(self.node(Const, start, name, Some(type_), []))
+      let documentation = self.documented_separator(documentation)
+      Some(self.node(Const, start, name, Some(type_), [], documentation~))
     }
     "enum" => {
       let name = self.identifier()
@@ -470,15 +481,27 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
               !self.at("}") &&
               !is_definition(self.current().text) {
           let before = self.cursor
+          let entry_documentation = self.leading_documentation(
+            self.current().span.start,
+          )
           let entry = self.identifier()
           if self.take("=") {
             self.integer()
           }
           self.annotations()
-          self.separator()
+          let entry_documentation = self.documented_separator(
+            entry_documentation,
+          )
           if entry.text != "<missing>" {
             children.push(
-              self.node(EnumMember, entry.span.start, entry, None, []),
+              self.node(
+                EnumMember,
+                entry.span.start,
+                entry,
+                None,
+                [],
+                documentation=entry_documentation,
+              ),
             )
           }
           if self.cursor == before {
@@ -488,21 +511,21 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
         ignore(self.expect("}"))
       }
       self.annotations()
-      self.separator()
-      Some(self.node(Enum, start, name, None, children))
+      let documentation = self.documented_separator(documentation)
+      Some(self.node(Enum, start, name, None, children, documentation~))
     }
     "struct" | "union" | "exception" => {
       let name = self.identifier()
       ignore(self.take("xsd_all"))
       let children = if self.expect("{") { self.fields("}", Field) } else { [] }
       self.annotations()
-      self.separator()
+      let documentation = self.documented_separator(documentation)
       let kind = match keyword.text {
         "union" => NodeKind::Union
         "exception" => NodeKind::Exception
         _ => NodeKind::Struct
       }
-      Some(self.node(kind, start, name, None, children))
+      Some(self.node(kind, start, name, None, children, documentation~))
     }
     "service" => {
       let name = self.identifier()
@@ -536,8 +559,8 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
         ignore(self.expect("}"))
       }
       self.annotations()
-      self.separator()
-      Some(self.node(Service, start, name, parent, children))
+      let documentation = self.documented_separator(documentation)
+      Some(self.node(Service, start, name, parent, children, documentation~))
     }
     _ => {
       self.diagnostics.push({
@@ -552,12 +575,15 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
 
 ///|
 pub fn parse(source : String) -> ParseResult {
-  let (tokens, diagnostics) = lex(source)
+  let (tokens, diagnostics, comments) = lex(source)
   let parser : Parser = {
+    source,
     tokens,
     diagnostics,
     includes: [],
     references: [],
+    comments,
+    comment_cursor: 0,
     cursor: 0,
     last_end: 0,
   }
@@ -575,5 +601,6 @@ pub fn parse(source : String) -> ParseResult {
     diagnostics,
     includes: parser.includes,
     references: parser.references,
+    comments,
   }
 }

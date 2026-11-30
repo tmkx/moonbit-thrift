@@ -1,6 +1,6 @@
 # MoonBit Thrift
 
-A VS Code extension for Thrift, with its core language logic written in MoonBit. The current version provides syntax highlighting, live syntax diagnostics, go to definition, a document outline, and common code snippets.
+A VS Code extension for Thrift, with its core language logic written in MoonBit. The current version provides syntax highlighting, live syntax diagnostics, documentation on hover, go to definition, a document outline, and common code snippets.
 
 ## Features
 
@@ -12,6 +12,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Displays declarations, fields, enum members, methods, parameters, and exception parameters in the outline.
 - Navigates include paths and type references, including service request and response structs, typedefs, nested container types, exception types, and service inheritance.
 - Resolves types in included files and follows unsaved changes in open documents.
+- Parses declaration and field comments and displays their documentation on hover, including through references to types in included files.
 
 This is the initial version of the language support. Type checking, intelligent completion, formatting, find references, and rename are planned for future versions. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
 
@@ -20,6 +21,24 @@ This is the initial version of the language support. Type checking, intelligent 
 Install MoonBit Thrift in VS Code and open a `.thrift` file to enable syntax highlighting, diagnostics, snippets, and the document outline. If you have a VSIX package, use **Extensions: Install from VSIX...** in the Command Palette to install it.
 
 The extension bundles the MoonBit core compiled to JavaScript. Users do not need to install MoonBit or a separate Node.js runtime.
+
+## Documentation on Hover
+
+Hover over a struct name, a field name, or a referenced type to see its declaration and documentation:
+
+```thrift
+/**
+ * A user record.
+ */
+struct User {
+  // Display name.
+  1: optional string name,
+}
+```
+
+The parser supports `/** ... */`, `/* ... */`, `//`, `///`, and `#` comments. Adjacent leading comment groups belong to the following declaration or field; a blank line separates a comment group from that declaration. Comments on the same line after a declaration belong to the preceding declaration or field. Paragraphs, Markdown emphasis, and code indentation are preserved while comment markers and common indentation are removed.
+
+Hovering over a type reference shows documentation from its definition, including definitions in included files. Changes to comments in open, unsaved files are reflected immediately.
 
 ## Go to Definition
 
@@ -47,7 +66,7 @@ Relative search paths are resolved against the workspace folder containing the c
 
 ## Roadmap
 
-The next priorities are hover information, type completion, and workspace symbol search. Formatting, find references, and rename are also planned.
+The next priorities are type completion and workspace symbol search. Formatting, find references, and rename are also planned.
 
 ## Contributing
 

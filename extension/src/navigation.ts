@@ -3,7 +3,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CancellationToken, LocationLink, Position, Range } from 'vscode-languageserver/node';
-import { analyzeDocument, findDefinition, queryDefinition, type Analysis, type Span } from './core';
+import { analyzeDocument, findDefinition, findHover, queryDefinition, queryHover, type Analysis, type HoverContent, type Span } from './core';
 
 function range(document: TextDocument, span: Span): Range {
   return { start: document.positionAt(span.start), end: document.positionAt(span.end) };
@@ -55,6 +55,28 @@ export class DefinitionProvider {
     return result;
   }
 
+  private async destination(
+    source: TextDocument,
+    path: string | null,
+    directories: readonly string[],
+    cancellation: CancellationToken,
+  ): Promise<DocumentAnalysis | null> {
+    if (cancellation.isCancellationRequested) return null;
+    if (path === null) return { document: source, analysis: this.analysisFor(source) };
+    if (!source.uri.startsWith('file:')) return null;
+    const includePath = path.replaceAll('\\', sep).replaceAll('/', sep);
+    const candidates = isAbsolute(includePath) ? [includePath] : [
+      resolve(dirname(fileURLToPath(source.uri)), includePath),
+      ...directories.map((directory) => resolve(directory, includePath)),
+    ];
+    for (const candidate of new Set(candidates)) {
+      const loaded = await this.load(pathToFileURL(candidate).href);
+      if (cancellation.isCancellationRequested) return null;
+      if (loaded) return loaded;
+    }
+    return null;
+  }
+
   async definition(
     source: TextDocument,
     position: Position,
@@ -65,26 +87,11 @@ export class DefinitionProvider {
     const version = source.version;
     const query = queryDefinition(this.analysisFor(source), source.offsetAt(position));
     if (!query) return [];
-    let destination: DocumentAnalysis = { document: source, analysis: this.analysisFor(source) };
-    let target = query.target;
-    if (query.path !== null) {
-      if (!source.uri.startsWith('file:')) return [];
-      const includePath = query.path.replaceAll('\\', sep).replaceAll('/', sep);
-      const candidates = isAbsolute(includePath) ? [includePath] : [
-        resolve(dirname(fileURLToPath(source.uri)), includePath),
-        ...directories.map((directory) => resolve(directory, includePath)),
-      ];
-      let loaded: DocumentAnalysis | null = null;
-      for (const candidate of new Set(candidates)) {
-        loaded = await this.load(pathToFileURL(candidate).href);
-        if (loaded || cancellation.isCancellationRequested) break;
-      }
-      if (!loaded || cancellation.isCancellationRequested) return [];
-      destination = loaded;
-      target = query.kind === 'include'
-        ? { span: { start: 0, end: 0 }, selection: { start: 0, end: 0 } }
-        : findDefinition(loaded.analysis, query.name, query.kind);
-    }
+    const destination = await this.destination(source, query.path, directories, cancellation);
+    if (!destination) return [];
+    const target = query.path === null ? query.target : query.kind === 'include'
+      ? { span: { start: 0, end: 0 }, selection: { start: 0, end: 0 } }
+      : findDefinition(destination.analysis, query.name, query.kind);
     if (!target || cancellation.isCancellationRequested || this.openDocument(source.uri)?.version !== version) return [];
     return [{
       originSelectionRange: range(source, query.origin),
@@ -92,6 +99,23 @@ export class DefinitionProvider {
       targetRange: range(destination.document, target.span),
       targetSelectionRange: range(destination.document, target.selection),
     }];
+  }
+
+  async hover(
+    source: TextDocument,
+    position: Position,
+    directories: readonly string[],
+    cancellation: CancellationToken,
+  ): Promise<{ content: HoverContent; range: Range } | null> {
+    if (cancellation.isCancellationRequested) return null;
+    const version = source.version;
+    const query = queryHover(this.analysisFor(source), source.offsetAt(position));
+    if (!query) return null;
+    const destination = await this.destination(source, query.path, directories, cancellation);
+    if (!destination) return null;
+    const content = query.path === null ? query.content : findHover(destination.analysis, query.name, query.kind);
+    if (!content || cancellation.isCancellationRequested || this.openDocument(source.uri)?.version !== version) return null;
+    return { content, range: range(source, query.origin) };
   }
 
   clear(): void {

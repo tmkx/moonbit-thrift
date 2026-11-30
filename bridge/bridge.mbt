@@ -19,3 +19,19 @@ pub fn definition_target(
 ) -> String {
   @core.definition_target_json(symbols_json, name, kind)
 }
+
+///|
+#export_name("hoverQuery")
+pub fn hover_query(analysis_json : String, offset : Int32) -> String {
+  @core.hover_query_json(analysis_json, offset)
+}
+
+///|
+#export_name("hoverTarget")
+pub fn hover_target(
+  symbols_json : String,
+  name : String,
+  kind : String,
+) -> String {
+  @core.hover_target_json(symbols_json, name, kind)
+}

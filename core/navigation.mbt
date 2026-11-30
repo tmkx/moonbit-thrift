@@ -72,11 +72,11 @@ fn include_from_token(token : Token) -> Include? {
 }
 
 ///|
-pub fn definition_target(
+fn definition_symbol(
   symbols : Array[Symbol],
   name : String,
   kind : String,
-) -> DefinitionTarget? {
+) -> Symbol? {
   for symbol in symbols {
     if symbol.name != name {
       continue
@@ -92,10 +92,22 @@ pub fn definition_target(
       false
     }
     if matches {
-      return Some({ span: symbol.span, selection: symbol.selection, })
+      return Some(symbol)
     }
   }
   None
+}
+
+///|
+pub fn definition_target(
+  symbols : Array[Symbol],
+  name : String,
+  kind : String,
+) -> DefinitionTarget? {
+  match definition_symbol(symbols, name, kind) {
+    None => None
+    Some(symbol) => Some({ span: symbol.span, selection: symbol.selection, })
+  }
 }
 
 ///|

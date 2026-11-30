@@ -19,6 +19,12 @@ pub fn definition_target(Array[Symbol], String, String) -> DefinitionTarget?
 
 pub fn definition_target_json(String, String, String) -> String
 
+pub fn hover_query(Analysis, Int32) -> HoverQuery?
+
+pub fn hover_query_json(String, Int32) -> String
+
+pub fn hover_target_json(String, String, String) -> String
+
 pub fn parse(String) -> ParseResult
 
 // Errors
@@ -30,6 +36,14 @@ pub(all) struct Analysis {
   symbols : Array[Symbol]
   includes : Array[Include]
   references : Array[Reference]
+  comments : Array[Comment]
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct Comment {
+  kind : String
+  text : String
+  span : Span
 }
 
 #derive(Eq, @debug.Debug)
@@ -52,6 +66,21 @@ pub(all) struct Diagnostic {
   code : String
   message : String
   span : Span
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct HoverContent {
+  signature : String
+  documentation : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HoverQuery {
+  path : String?
+  name : String
+  kind : String
+  origin : Span
+  content : HoverContent?
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
@@ -85,6 +114,7 @@ pub(all) struct ParseResult {
   diagnostics : Array[Diagnostic]
   includes : Array[Include]
   references : Array[Reference]
+  comments : Array[Comment]
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
@@ -108,6 +138,7 @@ pub(all) struct Symbol {
   span : Span
   selection : Span
   children : Array[Symbol]
+  documentation : String
 }
 
 #derive(Eq, @debug.Debug)
@@ -118,6 +149,7 @@ pub(all) struct SyntaxNode {
   span : Span
   selection : Span
   children : Array[SyntaxNode]
+  documentation : String
 }
 
 #derive(Eq, @debug.Debug)

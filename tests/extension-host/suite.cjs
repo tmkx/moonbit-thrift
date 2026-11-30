@@ -13,12 +13,17 @@ async function waitUntil(check, message) {
   throw new Error(message);
 }
 
+async function hoverText(document, offset) {
+  const hovers = await vscode.commands.executeCommand('vscode.executeHoverProvider', document.uri, document.positionAt(offset));
+  return (hovers ?? []).flatMap((hover) => hover.contents).map((content) => typeof content === 'string' ? content : content.value).join('\n');
+}
+
 exports.run = async () => {
   const extension = vscode.extensions.getExtension('tmkx.moonbit-thrift');
   assert.ok(extension, 'The extension is discovered by VS Code.');
   const document = await vscode.workspace.openTextDocument({
     language: 'thrift',
-    content: '// 中文 😀\r\nstruct User {\r\n  1: string name\r\n}',
+    content: '// 中文 😀\r\nstruct User {\r\n  /** Display name. */\r\n  1: string name\r\n}',
   });
   await vscode.window.showTextDocument(document);
   await waitUntil(() => extension.isActive, 'The extension did not activate automatically for Thrift.');
@@ -30,14 +35,17 @@ exports.run = async () => {
   assert.equal(symbols[0].selectionRange.start.line, 1);
   assert.equal(symbols[0].selectionRange.start.character, 7);
   assert.equal(symbols[0].children[0].name, 'name');
+  await waitUntil(async () => (await hoverText(document, document.getText().indexOf('User'))).includes('中文 😀'), 'Struct documentation did not appear on hover.');
+  await waitUntil(async () => (await hoverText(document, document.getText().indexOf('string name') + 7)).includes('Display name.'), 'Field documentation did not appear on hover.');
 
   const edit = new vscode.WorkspaceEdit();
-  edit.delete(document.uri, new vscode.Range(3, 0, 3, 1));
+  const closingLine = document.lineCount - 1;
+  edit.delete(document.uri, new vscode.Range(closingLine, 0, closingLine, 1));
   assert.ok(await vscode.workspace.applyEdit(edit));
   await waitUntil(() => vscode.languages.getDiagnostics(document.uri).some((item) => item.source === 'moonbit-thrift' && item.message === "Expected '}'."), 'The VS Code Problems panel did not receive a syntax diagnostic.');
 
   const fix = new vscode.WorkspaceEdit();
-  fix.insert(document.uri, new vscode.Position(3, 0), '}');
+  fix.insert(document.uri, new vscode.Position(closingLine, 0), '}');
   assert.ok(await vscode.workspace.applyEdit(fix));
   await waitUntil(() => vscode.languages.getDiagnostics(document.uri).length === 0, 'The syntax diagnostic did not clear after fixing the document.');
   await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
@@ -46,7 +54,7 @@ exports.run = async () => {
   try {
     const source = 'include "types.thrift"\nservice Api { types.Resp execute(1: types.Req req) }';
     await writeFile(join(directory, 'service.thrift'), source);
-    await writeFile(join(directory, 'types.thrift'), '// 中文 😀\r\nstruct Req {}\r\nstruct Resp {}');
+    await writeFile(join(directory, 'types.thrift'), '// 中文 😀\r\nstruct Req {}\r\nstruct Resp {} // Response documentation.');
     const service = await vscode.workspace.openTextDocument(vscode.Uri.file(join(directory, 'service.thrift')));
     await vscode.window.showTextDocument(service);
     const targetUri = vscode.Uri.file(join(directory, 'types.thrift'));
@@ -61,6 +69,8 @@ exports.run = async () => {
       assert.equal(selection.start.line, line);
       assert.equal(selection.start.character, line === 0 ? 0 : 7);
     }
+    await waitUntil(async () => (await hoverText(service, source.indexOf('types.Req'))).includes('中文 😀'), 'Imported request documentation did not appear on hover.');
+    await waitUntil(async () => (await hoverText(service, source.indexOf('types.Resp'))).includes('Response documentation.'), 'Imported response documentation did not appear on hover.');
     const target = await vscode.workspace.openTextDocument(targetUri);
     const edit = new vscode.WorkspaceEdit();
     edit.insert(targetUri, new vscode.Position(0, 0), '// unsaved\n');
@@ -69,11 +79,16 @@ exports.run = async () => {
       const targets = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', service.uri, service.positionAt(source.indexOf('types.Resp')));
       return (targets?.[0]?.targetSelectionRange ?? targets?.[0]?.range)?.start.line === 3;
     }, 'Definition navigation did not follow unsaved target changes.');
+    const commentStart = target.getText().indexOf('Response documentation.');
+    const commentEdit = new vscode.WorkspaceEdit();
+    commentEdit.replace(targetUri, new vscode.Range(target.positionAt(commentStart), target.positionAt(commentStart + 'Response documentation.'.length)), 'Unsaved response documentation.');
+    assert.ok(await vscode.workspace.applyEdit(commentEdit));
+    await waitUntil(async () => (await hoverText(service, source.indexOf('types.Resp'))).includes('Unsaved response documentation.'), 'Hover did not follow unsaved comment changes.');
     await vscode.window.showTextDocument(target);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     await vscode.window.showTextDocument(service);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
-    console.log('Extension host smoke test passed: automatic activation, outline, diagnostics, include navigation, and req/resp definitions.');
+    console.log('Extension host smoke test passed: automatic activation, outline, diagnostics, navigation, and struct documentation hover.');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

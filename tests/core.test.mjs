@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { analyze, definitionQuery, definitionTarget } from '../.build/thrift-core.mjs';
+import { analyze, definitionQuery, definitionTarget, hoverQuery, hoverTarget } from '../.build/thrift-core.mjs';
 
 function assertRanges(source, symbols, parent = { start: 0, end: source.length }) {
   for (const symbol of symbols) {
@@ -40,6 +40,33 @@ test('JS FFI preserves UTF-16 spans and large integer source', () => {
   assert.equal(result.symbols[0].name, 'MAX');
   assert.equal(result.symbols[1].selection.start, source.indexOf('User'));
   assertRanges(source, result.symbols);
+});
+
+test('compiled comment metadata and hover exports preserve documentation and raw source', () => {
+  const source = '/**\r\n * A user record 😀.\r\n */\r\nstruct User {\r\n // Display name.\r\n string name\r\n}\r\nservice Api { User get() }';
+  const serialized = analyze(source);
+  const analysis = JSON.parse(serialized);
+  assert.equal(analysis.symbols[0].documentation, 'A user record 😀.');
+  assert.equal(analysis.symbols[0].children[0].documentation, 'Display name.');
+  for (const comment of analysis.comments) assert.equal(source.slice(comment.span.start, comment.span.end), comment.text);
+  const query = JSON.parse(hoverQuery(serialized, source.indexOf('User get')));
+  assert.equal(query.path, null);
+  assert.deepEqual(query.content, { signature: 'struct User', documentation: 'A user record 😀.' });
+  assert.deepEqual(JSON.parse(hoverTarget(JSON.stringify(analysis.symbols), 'User', 'type')), query.content);
+  assert.equal(JSON.parse(hoverQuery(serialized, source.indexOf('user record'))), null);
+});
+
+test('partially typed Unicode documentation remains analyzable', () => {
+  const source = '/** 用户 😀\n * Documentation.\n */\nstruct User { string name } // 字段 😀';
+  for (let end = 0; end <= source.length; end++) {
+    const prefix = source.slice(0, end);
+    const analysis = JSON.parse(analyze(prefix));
+    assertRanges(prefix, analysis.symbols);
+    for (const comment of analysis.comments) {
+      assert.ok(comment.span.start >= 0 && comment.span.end <= prefix.length);
+      assert.equal(prefix.slice(comment.span.start, comment.span.end), comment.text);
+    }
+  }
 });
 
 test('all prefixes of a real IDL remain analyzable while typing', async () => {

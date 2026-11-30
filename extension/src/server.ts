@@ -1,6 +1,7 @@
 import {
   createConnection,
   DiagnosticSeverity,
+  MarkupKind,
   PositionEncodingKind,
   ProposedFeatures,
   SymbolKind,
@@ -8,6 +9,7 @@ import {
   TextDocumentSyncKind,
   type DocumentSymbol,
   type Range,
+  type CancellationToken,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { analyzeDocument, type Analysis, type CoreSymbol } from './core';
@@ -23,6 +25,7 @@ let initialIncludePaths: string[] = [];
 let supportsConfiguration = false;
 let supportsDefinitionLinks = false;
 let supportsWorkspaceFolders = false;
+let hoverMarkup: MarkupKind = MarkupKind.PlainText;
 
 function configuredPaths(settings: { includePaths?: unknown } | undefined): string[] {
   return Array.isArray(settings?.includePaths) ? settings.includePaths.filter((path): path is string => typeof path === 'string') : [];
@@ -34,12 +37,14 @@ connection.onInitialize((params) => {
   supportsConfiguration = params.capabilities.workspace?.configuration === true;
   supportsDefinitionLinks = params.capabilities.textDocument?.definition?.linkSupport === true;
   supportsWorkspaceFolders = params.capabilities.workspace?.workspaceFolders === true;
+  hoverMarkup = params.capabilities.textDocument?.hover?.contentFormat?.includes(MarkupKind.Markdown) ? MarkupKind.Markdown : MarkupKind.PlainText;
   return {
     capabilities: {
       positionEncoding: PositionEncodingKind.UTF16,
       textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental },
       documentSymbolProvider: { label: 'MoonBit Thrift' },
       definitionProvider: true,
+      hoverProvider: true,
       workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
     },
     serverInfo: { name: 'MoonBit Thrift', version: '0.0.0' },
@@ -152,16 +157,34 @@ connection.onDocumentSymbol(({ textDocument }) => {
   return analysisFor(document).symbols.map((symbol) => documentSymbol(document, symbol));
 });
 
-connection.onDefinition(async ({ textDocument, position }, cancellation) => {
-  const document = documents.get(textDocument.uri);
-  if (!document) return [];
+async function directoriesFor(document: TextDocument, cancellation: CancellationToken): Promise<string[] | null> {
   const version = document.version;
   const paths = supportsConfiguration
     ? configuredPaths(await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift' }))
     : initialIncludePaths;
-  if (documents.get(document.uri)?.version !== version || cancellation.isCancellationRequested) return [];
-  const links = await definitions.definition(document, position, includeDirectories(document.uri, workspaceFolders, paths), cancellation);
+  if (documents.get(document.uri)?.version !== version || cancellation.isCancellationRequested) return null;
+  return includeDirectories(document.uri, workspaceFolders, paths);
+}
+
+connection.onDefinition(async ({ textDocument, position }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document) return [];
+  const directories = await directoriesFor(document, cancellation);
+  if (!directories) return [];
+  const links = await definitions.definition(document, position, directories, cancellation);
   return supportsDefinitionLinks ? links : links.map((link) => ({ uri: link.targetUri, range: link.targetSelectionRange }));
+});
+
+connection.onHover(async ({ textDocument, position }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document) return null;
+  const directories = await directoriesFor(document, cancellation);
+  if (!directories) return null;
+  const info = await definitions.hover(document, position, directories, cancellation);
+  if (!info) return null;
+  const signature = hoverMarkup === MarkupKind.Markdown ? `\`\`\`thrift\n${info.content.signature}\n\`\`\`` : info.content.signature;
+  const value = info.content.documentation ? `${signature}\n\n${info.content.documentation}` : signature;
+  return { contents: { kind: hoverMarkup, value }, range: info.range };
 });
 
 connection.onShutdown(() => {

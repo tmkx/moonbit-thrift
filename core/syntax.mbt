@@ -67,6 +67,7 @@ pub(all) struct SyntaxNode {
   span : Span
   selection : Span
   children : Array[SyntaxNode]
+  documentation : String
 }
 
 ///|
@@ -81,6 +82,7 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     span: self.span,
     selection: self.selection,
     children: self.children.map(fn(child) { child.to_symbol() }),
+    documentation: self.documentation,
   }
 }
 
@@ -91,4 +93,5 @@ pub(all) struct ParseResult {
   diagnostics : Array[Diagnostic]
   includes : Array[Include]
   references : Array[Reference]
+  comments : Array[Comment]
 }

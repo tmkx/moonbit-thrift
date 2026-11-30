@@ -1,4 +1,4 @@
-import { analyze, definitionQuery, definitionTarget } from '../../.build/thrift-core.mjs';
+import { analyze, definitionQuery, definitionTarget, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
 
 export interface Span {
   start: number;
@@ -23,6 +23,7 @@ export interface CoreSymbol {
   span: Span;
   selection: Span;
   children: CoreSymbol[];
+  documentation: string;
 }
 
 export interface Analysis {
@@ -30,6 +31,7 @@ export interface Analysis {
   symbols: CoreSymbol[];
   includes: { path: string; prefix: string; span: Span }[];
   references: { name: string; kind: 'type' | 'service'; span: Span }[];
+  comments: { kind: 'line' | 'hash' | 'block'; text: string; span: Span }[];
 }
 
 export interface DefinitionTarget {
@@ -45,6 +47,19 @@ export interface DefinitionQuery {
   target: DefinitionTarget | null;
 }
 
+export interface HoverContent {
+  signature: string;
+  documentation: string;
+}
+
+export interface HoverQuery {
+  path: string | null;
+  name: string;
+  kind: string;
+  origin: Span;
+  content: HoverContent | null;
+}
+
 export function analyzeDocument(source: string): Analysis {
   return JSON.parse(analyze(source)) as Analysis;
 }
@@ -55,4 +70,12 @@ export function queryDefinition(analysis: Analysis, offset: number): DefinitionQ
 
 export function findDefinition(analysis: Analysis, name: string, kind: string): DefinitionTarget | null {
   return JSON.parse(definitionTarget(JSON.stringify(analysis.symbols), name, kind));
+}
+
+export function queryHover(analysis: Analysis, offset: number): HoverQuery | null {
+  return JSON.parse(hoverQuery(JSON.stringify(analysis), offset));
+}
+
+export function findHover(analysis: Analysis, name: string, kind: string): HoverContent | null {
+  return JSON.parse(hoverTarget(JSON.stringify(analysis.symbols), name, kind));
 }

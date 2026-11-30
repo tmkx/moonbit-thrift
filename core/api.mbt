@@ -22,6 +22,15 @@ pub(all) struct Symbol {
   span : Span
   selection : Span
   children : Array[Symbol]
+  documentation : String
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct Comment {
+  kind : String
+  text : String
+  span : Span
 }
 
 ///|
@@ -47,6 +56,7 @@ pub(all) struct Analysis {
   symbols : Array[Symbol]
   includes : Array[Include]
   references : Array[Reference]
+  comments : Array[Comment]
 }
 
 ///|
@@ -62,5 +72,6 @@ pub fn analyze(source : String) -> Analysis {
     symbols: parsed.nodes.map(fn(node) { node.to_symbol() }),
     includes: parsed.includes,
     references: parsed.references,
+    comments: parsed.comments,
   }
 }
