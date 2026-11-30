@@ -255,6 +255,90 @@ test "unexpected emoji spans cover both UTF-16 code units" {
 }
 
 ///|
+test "analysis reports duplicate declarations, fields, enum members and methods" {
+  let source =
+    #|struct Item { -01: string namespace, -0x1: i32 namespace }
+    #|typedef Item Item
+    #|enum Mode { ZERO = -0, ZERO = +0x0, NEXT = 1 }
+    #|service Api {
+    #|  void run(1: i32 arg, +0X01: i32 arg) throws (1: Failure arg, 01: Failure err)
+    #|  void run()
+    #|}
+  assert_eq(parse(source).diagnostics.length(), 0)
+  let result = analyze(source)
+  assert_eq(
+    result.diagnostics.map(fn(d) {
+      (d.code, source[d.span.start:d.span.end].to_owned())
+    }),
+    [
+      ("duplicate-field-id", "-0x1"),
+      ("duplicate-field-name", "namespace"),
+      ("duplicate-declaration", "Item"),
+      ("duplicate-enum-member", "ZERO"),
+      ("duplicate-enum-value", "+0x0"),
+      ("duplicate-field-id", "+0X01"),
+      ("duplicate-field-name", "arg"),
+      ("duplicate-field-id", "01"),
+      ("duplicate-method-name", "run"),
+    ],
+  )
+  assert_eq(result.symbols[0].children.length(), 2)
+}
+
+///|
+test "duplicate checks keep fields, methods, and enums in their own scopes" {
+  let source =
+    #|namespace go shared
+    #|namespace java shared
+    #|include "missing.thrift"
+    #|include "missing.thrift"
+    #|struct Item { 1: i32 name xsd_attrs { 1: i32 name }, string a, string b, 2: i32 Name }
+    #|union U { 1: i32 name }
+    #|exception Failure { 1: string name }
+    #|enum State { FIRST, SECOND = 0 }
+    #|enum OtherState { SECOND = 0 }
+    #|service Api {
+    #|  void run(1: i32 name) throws (1: Failure name)
+    #|  void Run(1: i32 name) throws (1: Failure name)
+    #|}
+    #|service OtherApi extends Api { void run(1: i32 name) }
+  assert_eq(analyze(source).diagnostics.length(), 0)
+  let nested = analyze(
+    "struct Item { 1: string name xsd_attrs { 1: i32 name, 1: i32 name } }",
+  )
+  assert_eq(nested.diagnostics.map(fn(d) { d.code }), [
+    "duplicate-field-id", "duplicate-field-name",
+  ])
+  assert_eq(nested.symbols[0].children.length(), 1)
+}
+
+///|
+test "malformed integer positions do not cause duplicate IDs during recovery" {
+  let result = analyze(
+    (
+      #|struct Item {
+      #|  1: string
+      #|  1: i32 present,
+      #|  0x: string bad_hex1,
+      #|  0x: string bad_hex2,
+      #|  2.5: string fraction1,
+      #|  2.5: string fraction2,
+      #|  3 i32 no_colon,
+      #|  3: i32 with_colon,
+      #|}
+      #|enum Mode { = 1, PRESENT = 1 }
+      #|struct Next {}
+    ),
+  )
+  assert_true(result.diagnostics.any(fn(d) { d.code == "expected-integer" }))
+  assert_true(result.diagnostics.any(fn(d) { d.code == "invalid-number" }))
+  assert_false(
+    result.diagnostics.any(fn(d) { d.code.has_prefix("duplicate-") }),
+  )
+  assert_eq(result.symbols[2].name, "Next")
+}
+
+///|
 test "integer positions reject fractional values" {
   assert_eq(
     analyze("enum E { VALUE = 1.5 }").diagnostics[0].code,

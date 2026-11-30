@@ -1,6 +1,6 @@
 # MoonBit Thrift
 
-A VS Code extension for Thrift, with its core language logic written in MoonBit. The current version provides syntax highlighting, live syntax diagnostics, documentation on hover, go to definition, intelligent completion, a document outline, and common code snippets.
+A VS Code extension for Thrift, with its core language logic written in MoonBit. The current version provides syntax highlighting, live diagnostics, documentation on hover, go to definition, intelligent completion, a document outline, and common code snippets.
 
 ## Features
 
@@ -10,6 +10,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Uses consistent custom type highlighting for return types, parameters, record fields, and nested container types.
 - Handles all three comment styles, single- and double-quoted strings, floating-point numbers, hexadecimal integers, and legacy `cpp_type` / XSD syntax.
 - Recovers from incomplete code to preserve subsequent fields and declarations in the outline where possible.
+- Flags duplicate declarations, field IDs and names, enum member names and explicit values, and RPC method names as you edit.
 - Uses UTF-16 source ranges, with support for Chinese text, emoji, BOM, and CRLF.
 - Displays declarations, fields, enum members, methods, parameters, and exception parameters in the outline.
 - Navigates include paths and type references, including service request and response structs, typedefs, nested container types, exception types, and service inheritance.

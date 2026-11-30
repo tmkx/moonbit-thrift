@@ -90,6 +90,8 @@ The language server caches analysis results by document version. After an edit, 
 
 This version reparses entire files and limits recursive nesting of types, constants, and XSD fields to 128 levels to handle malformed input.
 
+`parse` returns syntax diagnostics only. `analyze` additionally checks for duplicates while parsing each declaration or member list. Field IDs and explicit enum values are compared as exact integers, but their diagnostics point to the original literal. The checks do not change the syntax tree, load included files, or infer implicit IDs or values.
+
 ### Comment Preservation and Attachment
 
 The lexer retains comments separately from syntax tokens. Each comment stores its kind, exact source text including delimiters, and a UTF-16 span. `SyntaxNode.documentation` and `Symbol.documentation` contain normalized documentation strings; undocumented nodes use an empty string.

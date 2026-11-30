@@ -40,6 +40,17 @@ exports.run = async () => {
   await waitUntil(async () => (await hoverText(document, document.getText().indexOf('string name') + 7)).includes('Display name.'), 'Field documentation did not appear on hover.');
   await waitUntil(async () => (await hoverText(document, document.getText().indexOf('string namespace') + 7)).includes('Marketplace namespace.'), 'Keyword field documentation did not appear on hover.');
 
+  const fieldOffset = document.getText().indexOf('string namespace') + 'string '.length;
+  async function replaceField(previous, name) {
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(document.uri, new vscode.Range(document.positionAt(fieldOffset), document.positionAt(fieldOffset + previous.length)), name);
+    assert.ok(await vscode.workspace.applyEdit(edit));
+  }
+  await replaceField('namespace', 'name');
+  await waitUntil(() => vscode.languages.getDiagnostics(document.uri).some((item) => item.code === 'duplicate-field-name' && document.getText(item.range) === 'name'), 'The VS Code Problems panel did not highlight the duplicate field name.');
+  await replaceField('name', 'namespace');
+  await waitUntil(() => vscode.languages.getDiagnostics(document.uri).length === 0, 'The duplicate diagnostic did not clear after renaming the field.');
+
   const edit = new vscode.WorkspaceEdit();
   const closingLine = document.lineCount - 1;
   edit.delete(document.uri, new vscode.Range(closingLine, 0, closingLine, 1));

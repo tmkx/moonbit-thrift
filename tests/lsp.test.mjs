@@ -109,6 +109,28 @@ test('LSP lifecycle: diagnose edits, serve fresh outline, recover, and clear on 
   assert.deepEqual(await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } }), []);
 });
 
+test('LSP highlights duplicate fields and clears diagnostics after an incremental edit', { timeout: 15000 }, async (t) => {
+  const { connection, diagnostics } = await startServer(t);
+  const uri = 'untitled:duplicate-fields';
+  const source = '\uFEFFstruct Item {\r\n  1: string name,\r\n  /* 中文 😀 */ +0x1: string name,\r\n}\r\n';
+  await open(connection, uri, source);
+  const result = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
+  const id = position(source, '+0x1');
+  const name = position(source, 'name,\r\n}');
+  const idRange = { start: id, end: { ...id, character: id.character + '+0x1'.length } };
+  const nameRange = { start: name, end: { ...name, character: name.character + 'name'.length } };
+  assert.deepEqual(result.map(({ code, range }) => ({ code, range })), [
+    { code: 'duplicate-field-id', range: idRange },
+    { code: 'duplicate-field-name', range: nameRange },
+  ]);
+  assert.ok(result.every((item) => item.source === 'moonbit-thrift' && item.severity === 1));
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri, version: 2 },
+    contentChanges: [{ range: nameRange, text: 'other' }, { range: idRange, text: '2' }],
+  });
+  assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics, []);
+});
+
 test('LSP accepts namespace fields and exposes their outline and documentation', { timeout: 15000 }, async (t) => {
   const { connection, diagnostics } = await startServer(t);
   const uri = 'untitled:marketplace-skill';

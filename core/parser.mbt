@@ -7,6 +7,7 @@ priv struct Parser {
   references : Array[Reference]
   comments : Array[Comment]
   probe : CompletionProbe?
+  check_duplicates : Bool
   mut comment_cursor : Int32
   mut cursor : Int32
   mut last_end : Int32
@@ -238,29 +239,40 @@ fn Parser::separator(self : Parser) -> Unit {
 }
 
 ///|
-fn Parser::integer(self : Parser) -> Unit {
-  if !self.take("-") {
+fn Parser::integer(self : Parser) -> IntegerLiteral? {
+  let start = self.current().span.start
+  let negative = self.take("-")
+  if !negative {
     ignore(self.take("+"))
   }
   let token = self.current()
-  if token.kind == Number {
-    ignore(self.bump())
-    let hex = token.text.has_prefix("0x") || token.text.has_prefix("0X")
-    if !hex &&
-      (
-        token.text.contains(".") ||
-        token.text.contains("e") ||
-        token.text.contains("E")
-      ) {
-      self.diagnostics.push({
-        code: "expected-integer",
-        message: "Expected an integer literal.",
-        span: token.span,
-      })
-    }
-  } else {
+  if token.kind != Number {
     self.error("expected-integer", "Expected an integer literal.")
+    return None
   }
+  ignore(self.bump())
+  let hex = token.text.has_prefix("0x") || token.text.has_prefix("0X")
+  if hex {
+    // The lexer already reports a hexadecimal prefix with no digits.
+    if token.text.length() == 2 {
+      return None
+    }
+  } else if token.text.contains(".") ||
+    token.text.contains("e") ||
+    token.text.contains("E") {
+    self.diagnostics.push({
+      code: "expected-integer",
+      message: "Expected an integer literal.",
+      span: token.span,
+    })
+    return None
+  }
+  Some({
+    text: token.text,
+    negative,
+    hex,
+    span: { start, end: token.span.end, },
+  })
 }
 
 ///|
@@ -427,12 +439,22 @@ fn Parser::node(
 }
 
 ///|
-fn Parser::field(self : Parser, kind : NodeKind, depth : Int32) -> SyntaxNode {
+fn Parser::field(
+  self : Parser,
+  kind : NodeKind,
+  depth : Int32,
+) -> (SyntaxNode, IntegerLiteral?) {
   let start = self.current().span.start
   let documentation = self.leading_documentation(start)
-  if self.current().kind == Number || self.at("-") || self.at("+") {
-    self.integer()
-    ignore(self.expect(":"))
+  let id = if self.current().kind == Number || self.at("-") || self.at("+") {
+    let id = self.integer()
+    if self.expect(":") {
+      id
+    } else {
+      None
+    }
+  } else {
+    None
   }
   self.complete(FieldType)
   if !self.take("required") {
@@ -451,7 +473,7 @@ fn Parser::field(self : Parser, kind : NodeKind, depth : Int32) -> SyntaxNode {
   }
   self.annotations()
   let documentation = self.documented_separator(documentation)
-  self.node(kind, start, name, Some(type_), [], documentation~)
+  (self.node(kind, start, name, Some(type_), [], documentation~), id)
 }
 
 ///|
@@ -466,13 +488,25 @@ fn Parser::fields(
     self.error("nesting-limit", "Field nesting exceeds 128 levels.")
     return fields
   }
+  let names = self.duplicate_scope()
+  let ids = self.duplicate_scope()
   while !self.eof() &&
         !self.at(close) &&
         !self.at("}") &&
         !is_definition(self.current().text) {
     let before = self.cursor
-    let field = self.field(kind, depth)
+    let (field, id) = self.field(kind, depth)
     if field.name != "<missing>" {
+      if !(field.type_ is Some(Invalid)) {
+        self.check_number(ids, id, "duplicate-field-id", "field ID")
+        self.check_name(
+          names,
+          field.name,
+          field.selection,
+          "duplicate-field-name",
+          "field name",
+        )
+      }
       fields.push(field)
     }
     if self.cursor == before {
@@ -559,6 +593,8 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       let name = self.identifier()
       let children : Array[SyntaxNode] = []
       if self.expect("{") {
+        let names = self.duplicate_scope()
+        let values = self.duplicate_scope()
         while !self.eof() &&
               !self.at("}") &&
               !is_definition(self.current().text) {
@@ -567,8 +603,18 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             self.current().span.start,
           )
           let entry = self.identifier()
-          if self.take("=") {
-            self.integer()
+          let value = if self.take("=") { self.integer() } else { None }
+          if entry.text != "<missing>" {
+            self.check_name(
+              names,
+              entry.text,
+              entry.span,
+              "duplicate-enum-member",
+              "enum member",
+            )
+            self.check_number(
+              values, value, "duplicate-enum-value", "enum value",
+            )
           }
           self.annotations()
           let entry_documentation = self.documented_separator(
@@ -628,12 +674,20 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       }
       let children : Array[SyntaxNode] = []
       if self.expect("{") {
+        let names = self.duplicate_scope()
         while !self.eof() &&
               !self.at("}") &&
               !is_definition(self.current().text) {
           let before = self.cursor
           let operation = self.parse_method()
           if operation.name != "<missing>" {
+            self.check_name(
+              names,
+              operation.name,
+              operation.selection,
+              "duplicate-method-name",
+              "RPC method",
+            )
             children.push(operation)
           }
           if self.cursor == before {
@@ -665,6 +719,7 @@ fn new_parser(
   diagnostics : Array[Diagnostic],
   comments : Array[Comment],
   probe~ : CompletionProbe? = None,
+  check_duplicates~ : Bool = false,
 ) -> Parser {
   {
     source,
@@ -674,6 +729,7 @@ fn new_parser(
     references: [],
     comments,
     probe,
+    check_duplicates,
     comment_cursor: 0,
     cursor: 0,
     last_end: 0,
@@ -683,11 +739,21 @@ fn new_parser(
 ///|
 fn Parser::document(parser : Parser) -> Array[SyntaxNode] {
   let nodes : Array[SyntaxNode] = []
+  let names = parser.duplicate_scope()
   while !parser.eof() {
     if parser.take(";") || parser.take(",") {
       continue
     }
     if parser.definition() is Some(node) {
+      if node.kind != Include && node.kind != Namespace {
+        parser.check_name(
+          names,
+          node.name,
+          node.selection,
+          "duplicate-declaration",
+          "declaration",
+        )
+      }
       nodes.push(node)
     }
   }
@@ -697,8 +763,19 @@ fn Parser::document(parser : Parser) -> Array[SyntaxNode] {
 
 ///|
 pub fn parse(source : String) -> ParseResult {
+  parse_document(source, check_duplicates=false)
+}
+
+///|
+fn parse_document(source : String, check_duplicates~ : Bool) -> ParseResult {
   let (tokens, diagnostics, comments) = lex(source)
-  let parser = new_parser(source, tokens, diagnostics, comments)
+  let parser = new_parser(
+    source,
+    tokens,
+    diagnostics,
+    comments,
+    check_duplicates~,
+  )
   {
     nodes: parser.document(),
     diagnostics,

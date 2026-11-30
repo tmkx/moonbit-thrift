@@ -42,6 +42,15 @@ test('JS FFI preserves UTF-16 spans and large integer source', () => {
   assertRanges(source, result.symbols);
 });
 
+test('compiled duplicate checks compare exact integer values', () => {
+  const source = 'enum E { A = 9007199254740992, B = 9007199254740993, C = +0x20000000000001 }';
+  const { diagnostics } = JSON.parse(analyze(source));
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].code, 'duplicate-enum-value');
+  assert.equal(diagnostics[0].message, 'Duplicate enum value 9007199254740993.');
+  assert.equal(source.slice(diagnostics[0].span.start, diagnostics[0].span.end), '+0x20000000000001');
+});
+
 test('compiled comment metadata and hover exports preserve documentation and raw source', () => {
   const source = '/**\r\n * A user record 😀.\r\n */\r\nstruct User {\r\n // Display name.\r\n string name\r\n}\r\nservice Api { User get() }';
   const serialized = analyze(source);
