@@ -18,7 +18,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Parses declaration and field comments and displays their documentation on hover, including through references to types in included files.
 - Completes keywords, primitive and container types, local and included types, service base names, and include paths.
 
-Full type checking is planned for a future version. Traditional parenthesized annotations are supported; structured `@Annotation` syntax is planned as part of future dialect support.
+The parser and highlighter support legacy `senum`, `slist`, `php_namespace` and `xsd_namespace`, as well as structured `@Annotation` and `@module.Annotation{key = value}` before declarations and members. Traditional parenthesized annotations are unchanged. Structured annotation values are parsed but not type-checked.
 
 ## Installation
 

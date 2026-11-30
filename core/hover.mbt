@@ -22,6 +22,7 @@ fn Symbol::hover_content(self : Symbol) -> HoverContent {
     "typedef" | "const" => self.kind + " " + self.detail + " " + self.name
     "method" => self.detail + " " + self.name + "(...)"
     "enum-member" => self.name
+    "enum" if self.detail == "senum" => "senum " + self.name
     "service" =>
       if self.detail == "service" {
         "service " + self.name

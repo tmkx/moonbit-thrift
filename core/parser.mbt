@@ -67,12 +67,13 @@ fn Parser::expect(self : Parser, text : String) -> Bool {
 ///|
 let definition_keywords : Array[String] = [
   "include", "cpp_include", "namespace", "typedef", "const", "enum", "struct", "union",
-  "exception", "service",
+  "exception", "service", "senum", "php_namespace", "xsd_namespace",
 ]
 
 ///|
 let primitive_types : Array[String] = [
   "bool", "byte", "i8", "i16", "i32", "i64", "double", "string", "binary", "uuid",
+  "slist",
 ]
 
 ///|
@@ -141,6 +142,10 @@ fn is_field_keyword(text : String) -> Bool {
     | "string"
     | "binary"
     | "uuid"
+    | "slist"
+    | "senum"
+    | "php_namespace"
+    | "xsd_namespace"
     | "map"
     | "list"
     | "set"
@@ -168,6 +173,7 @@ fn Parser::starts_record_declaration(self : Parser) -> Bool {
     keyword == "union" ||
     keyword == "exception" ||
     keyword == "enum" ||
+    keyword == "senum" ||
     keyword == "service") ||
     self.cursor + 2 >= self.tokens.length() {
     return false
@@ -391,7 +397,58 @@ fn Parser::annotations(self : Parser) -> Unit {
 }
 
 ///|
-fn Parser::const_value(self : Parser, depth : Int32) -> Unit {
+fn Parser::structured_key(self : Parser) -> Bool {
+  self.current().kind == Ident &&
+  self.cursor + 1 < self.tokens.length() &&
+  self.tokens[self.cursor + 1].text == "="
+}
+
+///|
+fn Parser::structured_annotations(self : Parser) -> Unit {
+  while self.take("@") {
+    ignore(self.qualified())
+    if self.take("{") {
+      while !self.eof() &&
+            !self.at("}") &&
+            !self.at("@") &&
+            (!is_definition(self.current().text) || self.structured_key()) {
+        let before = self.cursor
+        ignore(self.field_name())
+        ignore(self.expect("="))
+        self.const_value(0, structured=true)
+        self.separator()
+        if self.cursor == before {
+          ignore(self.bump())
+        }
+      }
+      ignore(self.expect("}"))
+    }
+  }
+}
+
+///|
+fn Parser::documented_start(self : Parser) -> (Int32, String) {
+  let start = self.current().span.start
+  let documentation = self.leading_documentation(start)
+  if !self.at("@") {
+    return (start, documentation)
+  }
+  self.structured_annotations()
+  (
+    start,
+    combined_documentation(
+      documentation,
+      self.leading_documentation(self.current().span.start),
+    ),
+  )
+}
+
+///|
+fn Parser::const_value(
+  self : Parser,
+  depth : Int32,
+  structured~ : Bool = false,
+) -> Unit {
   if depth > 128 {
     self.error("nesting-limit", "Constant nesting exceeds 128 levels.")
     return
@@ -403,7 +460,7 @@ fn Parser::const_value(self : Parser, depth : Int32) -> Unit {
           !self.at("}") &&
           !is_definition(self.current().text) {
       let before = self.cursor
-      self.const_value(depth + 1)
+      self.const_value(depth + 1, structured~)
       self.separator()
       if self.cursor == before {
         ignore(self.bump())
@@ -411,11 +468,21 @@ fn Parser::const_value(self : Parser, depth : Int32) -> Unit {
     }
     ignore(self.expect("]"))
   } else if self.take("{") {
-    while !self.eof() && !self.at("}") && !is_definition(self.current().text) {
+    while !self.eof() &&
+          !self.at("}") &&
+          (
+            !is_definition(self.current().text) ||
+            (structured && self.structured_key())
+          ) {
       let before = self.cursor
-      self.const_value(depth + 1)
-      ignore(self.expect(":"))
-      self.const_value(depth + 1)
+      if structured && self.structured_key() {
+        ignore(self.bump())
+        ignore(self.bump())
+      } else {
+        self.const_value(depth + 1, structured~)
+        ignore(self.expect(":"))
+      }
+      self.const_value(depth + 1, structured~)
       self.separator()
       if self.cursor == before {
         ignore(self.bump())
@@ -472,8 +539,7 @@ fn Parser::field(
   kind : NodeKind,
   depth : Int32,
 ) -> (SyntaxNode, IntegerLiteral?) {
-  let start = self.current().span.start
-  let documentation = self.leading_documentation(start)
+  let (start, documentation) = self.documented_start()
   let id = if self.current().kind == Number || self.at("-") || self.at("+") {
     let id = self.integer()
     if self.expect(":") {
@@ -555,8 +621,7 @@ fn Parser::fields(
 
 ///|
 fn Parser::parse_method(self : Parser) -> SyntaxNode {
-  let start = self.current().span.start
-  let documentation = self.leading_documentation(start)
+  let (start, documentation) = self.documented_start()
   ignore(self.take("oneway"))
   self.complete(ReturnType)
   let type_ = if self.take("void") { Named("void") } else { self.type_expr(0) }
@@ -577,9 +642,8 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
 
 ///|
 fn Parser::definition(self : Parser) -> SyntaxNode? {
-  let documentation = self.leading_documentation(self.current().span.start)
+  let (start, documentation) = self.documented_start()
   let keyword = self.bump()
-  let start = keyword.span.start
   match keyword.text {
     "include" | "cpp_include" => {
       if keyword.text == "include" {
@@ -608,6 +672,16 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       let documentation = self.documented_separator(documentation)
       Some(self.node(Namespace, start, name, None, [], documentation~))
     }
+    "php_namespace" | "xsd_namespace" => {
+      let name = self.current()
+      self.string_literal()
+      let documentation = self.documented_separator(documentation)
+      if name.kind == Quoted {
+        Some(self.node(Namespace, start, name, None, [], documentation~))
+      } else {
+        None
+      }
+    }
     "typedef" => {
       let (type_, type_span) = self.root_type()
       let name = self.identifier()
@@ -634,7 +708,8 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       let documentation = self.documented_separator(documentation)
       Some(self.node(Const, start, name, Some(type_), [], documentation~))
     }
-    "enum" => {
+    "enum" | "senum" => {
+      let string_enum = keyword.text == "senum"
       let name = self.identifier()
       let children : Array[SyntaxNode] = []
       if self.expect("{") {
@@ -644,11 +719,23 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
               !self.at("}") &&
               !is_definition(self.current().text) {
           let before = self.cursor
-          let entry_documentation = self.leading_documentation(
-            self.current().span.start,
-          )
-          let entry = self.identifier()
-          let value = if self.take("=") { self.integer() } else { None }
+          let (entry_start, entry_documentation) = self.documented_start()
+          let entry = if string_enum {
+            let token = self.current()
+            self.string_literal()
+            if token.kind == Quoted {
+              token
+            } else {
+              { ..token, text: "<missing>", }
+            }
+          } else {
+            self.identifier()
+          }
+          let value = if !string_enum && self.take("=") {
+            self.integer()
+          } else {
+            None
+          }
           if entry.text != "<missing>" {
             self.check_name(
               names,
@@ -669,7 +756,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             children.push(
               self.node(
                 EnumMember,
-                entry.span.start,
+                entry_start,
                 entry,
                 None,
                 [],
@@ -685,7 +772,8 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       }
       self.annotations()
       let documentation = self.documented_separator(documentation)
-      Some(self.node(Enum, start, name, None, children, documentation~))
+      let kind = if string_enum { StringEnum } else { Enum }
+      Some(self.node(kind, start, name, None, children, documentation~))
     }
     "struct" | "union" | "exception" => {
       let name = self.identifier()

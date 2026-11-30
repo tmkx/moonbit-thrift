@@ -396,3 +396,60 @@ test "JSON export escapes user source and exposes a stable schema" {
     result is { "diagnostics": [], "symbols": [{ "name": "User", .. }], .. },
   )
 }
+
+///|
+test "legacy string enums, slist, and string namespace directives" {
+  let source =
+    #|php_namespace 'example.php'
+    #|xsd_namespace "urn:example"
+    #|senum Color { "red", 'green' }
+    #|struct Payload { 1: slist names; 2: Color color }
+  let analysis = analyze(source)
+  assert_eq(analysis.diagnostics.length(), 0)
+  assert_eq(analysis.symbols.map(fn(symbol) { symbol.kind }), [
+    "namespace", "namespace", "enum", "struct",
+  ])
+  assert_eq(analysis.symbols[2].detail, "senum")
+  assert_eq(analysis.symbols[2].children.map(fn(symbol) { symbol.name }), [
+    "\"red\"", "'green'",
+  ])
+  assert_eq(analysis.symbols[3].children[0].detail, "slist")
+  assert_true(
+    definition_query(analysis, analysis.references[0].span.start) is Some(_),
+  )
+}
+
+///|
+test "structured annotations accept nested values and leave declaration documentation intact" {
+  let source =
+    #|/** Payload documentation. */
+    #|@meta.Config{nested = {limit = 3, list = [1, 2]}, paths = {"key": "value"}}
+    #|@meta.Marker
+    #|struct Payload {
+    #|  @meta.Field{enabled = true}
+    #|  1: string name,
+    #|}
+    #|enum Status { @meta.Entry ACCEPTED = 1 }
+    #|service Api {
+    #|  @meta.Method{value = Status.ACCEPTED}
+    #|  void run(@meta.Input 1: Payload value) (legacy.name = "run")
+    #|}
+  let analysis = analyze(source)
+  assert_eq(analysis.diagnostics.length(), 0)
+  assert_eq(analysis.symbols[0].documentation, "Payload documentation.")
+  assert_eq(analysis.symbols[0].children[0].name, "name")
+  assert_eq(analysis.symbols[1].children[0].name, "ACCEPTED")
+  assert_eq(analysis.symbols[2].children[0].name, "run")
+  assert_eq(analysis.references.map(fn(reference) { reference.name }), [
+    "Payload",
+  ])
+}
+
+///|
+test "incomplete structured annotation preserves the next declaration" {
+  let analysis = analyze("@meta.Tag{enabled = true\nstruct Next {}")
+  assert_true(
+    analysis.diagnostics.any(fn(item) { item.code == "expected-token" }),
+  )
+  assert_eq(analysis.symbols[0].name, "Next")
+}

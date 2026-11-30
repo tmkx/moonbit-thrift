@@ -132,6 +132,6 @@ The language server gets local candidates from the full document analysis and lo
 
 ### Future Work
 
-The next implementation priority is a workspace symbol index. A workspace-wide include graph could support future refactoring and additional semantic checks.
+A workspace-wide include graph could speed up reference searches and support additional semantic checks.
 
 Formatting will require retaining comments and additional source information; the current syntax tree is not a lossless CST.

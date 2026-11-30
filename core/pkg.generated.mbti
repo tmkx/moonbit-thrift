@@ -109,6 +109,7 @@ pub(all) enum NodeKind {
   Typedef
   Const
   Enum
+  StringEnum
   EnumMember
   Struct
   Union

@@ -343,6 +343,8 @@ test('LSP formats whole documents with stable indentation and preserves literals
     ' 2:string text="two  spaces";}',
     'service Api{void run ( 1:R value ) throws(1:Error err)}',
     'exception Error{}',
+    '@meta.Tag{label = "Hi"}',
+    'senum Choice{"yes","no"}',
   ].join('\r\n');
   const expected = [
     '\uFEFF# 中文 😀',
@@ -354,6 +356,11 @@ test('LSP formats whole documents with stable indentation and preserves literals
     '\tvoid run(1: R value) throws (1: Error err)',
     '}',
     'exception Error {}',
+    '@meta.Tag {label = "Hi"}',
+    'senum Choice {',
+    '\t"yes",',
+    '\t"no"',
+    '}',
     '',
   ].join('\r\n');
   const { connection } = await startServer(t);
@@ -363,7 +370,7 @@ test('LSP formats whole documents with stable indentation and preserves literals
   const edits = await format();
   assert.equal(edits[0].newText, expected);
   assert.deepEqual(edits[0].range.start, { line: 0, character: 0 });
-  assert.deepEqual(edits[0].range.end, { line: 4, character: 'exception Error{}'.length });
+  assert.deepEqual(edits[0].range.end, { line: 6, character: 'senum Choice{"yes","no"}'.length });
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: expected }] });
   assert.deepEqual(await format(), []);
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 3 }, contentChanges: [{ text: 'struct Broken { 1: list<' }] });

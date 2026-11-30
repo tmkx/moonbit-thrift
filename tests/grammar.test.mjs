@@ -107,3 +107,26 @@ test('TextMate keeps primitive types, enum members, and map defaults out of cust
   assert.ok(scopesAt(source, 'string.Req').includes('entity.name.type.thrift'));
   for (const needle of ['FIRST', 'SECOND', 'Key.ONE', 'Value.ONE', 'api.category', 'request,', 'qualified_request)']) assert.ok(!scopesAt(source, needle).includes('entity.name.type.thrift'), `Non-type marked as type: ${needle}`);
 });
+
+test('TextMate highlights legacy types and does not mistake structured annotations for RPC methods', () => {
+  const source = [
+    'php_namespace "Legacy"',
+    'xsd_namespace "urn:legacy"',
+    'senum Color { "red" }',
+    '@meta.Config{value = {id = 1}}',
+    'struct Payload { 1: slist names }',
+    'service Api {',
+    '  @meta.Rpc{nested = {fake = "notAMethod()"}}',
+    '  void run(@meta.Parameter 1: Payload input)',
+    '}',
+  ].join('\n');
+  for (const keyword of ['php_namespace', 'xsd_namespace']) assert.ok(scopesAt(source, keyword).includes('keyword.control.thrift'));
+  assert.ok(scopesAt(source, 'senum').includes('keyword.declaration.thrift'));
+  assert.ok(scopesAt(source, 'slist').includes('storage.type.thrift'));
+  for (const annotation of ['meta.Config', 'meta.Rpc', 'meta.Parameter']) {
+    assert.ok(scopesAt(source, annotation).includes('entity.name.type.annotation.thrift'));
+    assertNotMethod(source, annotation);
+  }
+  assertNotMethod(source, 'notAMethod');
+  assertMethod(source, 'run(');
+});

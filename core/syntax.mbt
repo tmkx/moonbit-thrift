@@ -27,6 +27,7 @@ pub(all) enum NodeKind {
   Typedef
   Const
   Enum
+  StringEnum
   EnumMember
   Struct
   Union
@@ -45,7 +46,7 @@ fn NodeKind::label(self : NodeKind) -> String {
     Namespace => "namespace"
     Typedef => "typedef"
     Const => "const"
-    Enum => "enum"
+    Enum | StringEnum => "enum"
     EnumMember => "enum-member"
     Struct => "struct"
     Union => "union"
@@ -76,9 +77,13 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
   {
     name: self.name,
     kind: self.kind.label(),
-    detail: match self.type_ {
-      Some(type_) => type_.display()
-      None => self.kind.label()
+    detail: if self.kind == StringEnum {
+      "senum"
+    } else {
+      match self.type_ {
+        Some(type_) => type_.display()
+        None => self.kind.label()
+      }
     },
     span: self.span,
     selection: self.selection,

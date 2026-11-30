@@ -18,7 +18,7 @@ interface FormatPlan {
 const closing = new Map([['{', '}'], ['[', ']'], ['(', ')'], ['<', '>']]);
 const closers = new Set(closing.values());
 const tightBefore = new Set([')', ']', '}', '>', ',', ';', ':', '.', '<']);
-const tightAfter = new Set(['(', '[', '{', '<', '.', '+', '-']);
+const tightAfter = new Set(['(', '[', '{', '<', '.', '+', '-', '@']);
 
 function needsSpace(left: Lexeme, right: Lexeme, methodNames: ReadonlySet<number>): boolean {
   if (left.comment || right.comment) return true;
