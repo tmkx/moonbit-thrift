@@ -3,7 +3,7 @@
   "displayName": "MoonBit Thrift",
   "description": "Thrift language support powered by a MoonBit parser.",
   "version": "0.0.0",
-  "publisher": "tmkx",
+  "publisher": "tmk",
   "license": "MIT",
   "repository": {
     "type": "git",

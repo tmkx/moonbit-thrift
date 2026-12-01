@@ -19,7 +19,7 @@ async function hoverText(document, offset) {
 }
 
 exports.run = async () => {
-  const extension = vscode.extensions.getExtension('tmkx.moonbit-thrift');
+  const extension = vscode.extensions.getExtension('tmk.moonbit-thrift');
   assert.ok(extension, 'The extension is discovered by VS Code.');
   const document = await vscode.workspace.openTextDocument({
     language: 'thrift',
