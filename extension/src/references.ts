@@ -1,7 +1,7 @@
 import { ErrorCodes, ResponseError, type CancellationToken, type Location, type Position, type Range } from 'vscode-languageserver/node';
-import { isDeclarationName, type ReferenceKind, type Span } from './core';
+import { isDeclarationName, type CoreReference, type ReferenceKind, type Span } from './core';
 import { documentRange, type DocumentAnalysis } from './documents';
-import type { ReferenceResolver, ResolvedReference } from './navigation';
+import type { ReferenceResolver, ReferenceScope, ResolvedReference } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
 type Target = Omit<ResolvedReference, 'span'> & { kind: ReferenceKind; range: Range };
@@ -13,6 +13,17 @@ function contains(span: Span, offset: number): boolean {
 export class ReferenceSearch {
   constructor(private readonly resolver: ReferenceResolver, private readonly cancellation: CancellationToken) {}
 
+  private async enumQualifier(scope: ReferenceScope, ref: CoreReference): Promise<ResolvedReference | undefined> {
+    if (!ref.value_qualifier) return;
+    const member = await this.resolver.resolve(scope, ref);
+    if (typeof member === 'string' || member.symbol.kind !== 'enum-member') return;
+    const imported = ref.imported;
+    const name = imported && member.span === imported.name_span ? imported.name : ref.name;
+    const symbol = member.scope.find('type', name.slice(0, name.lastIndexOf('.')));
+    if (symbol?.kind !== 'enum' || !symbol.children.includes(member.symbol)) return;
+    return { scope: member.scope, symbol, span: { start: member.span.start, end: ref.value_qualifier.end } };
+  }
+
   async target(loaded: DocumentAnalysis, position: Position): Promise<Target | undefined> {
     const scope = this.resolver.scope(loaded);
     const offset = loaded.document.offsetAt(position);
@@ -23,10 +34,11 @@ export class ReferenceSearch {
       }
     }
     const ref = loaded.analysis.references.find((item) => contains(item.span, offset));
-    if (!ref || ref.kind === 'value') return;
-    const resolved = await this.resolver.resolve(scope, ref);
-    if (typeof resolved === 'string') return;
-    return { scope: resolved.scope, symbol: resolved.symbol, kind: ref.kind, range: documentRange(scope.document, resolved.span) };
+    if (!ref) return;
+    const resolved = ref.kind === 'value' ? await this.enumQualifier(scope, ref) : await this.resolver.resolve(scope, ref);
+    if (!resolved || typeof resolved === 'string' || (ref.kind === 'value' && !contains(resolved.span, offset))) return;
+    const kind = resolved.symbol.reference_kind;
+    if (kind) return { scope: resolved.scope, symbol: resolved.symbol, kind, range: documentRange(scope.document, resolved.span) };
   }
 
   ensureRename(target: Target, name?: string): void {
@@ -44,17 +56,25 @@ export class ReferenceSearch {
     const uris = await workspaceThriftFiles(folders, [...opened, target.scope.document.uri], this.cancellation);
     const declaration = { uri: target.scope.document.uri, range: documentRange(target.scope.document, target.symbol.selection) };
     const result: Location[] = includeDeclaration ? [declaration] : [];
+    const name = target.symbol.name;
+    const enumPrefix = target.symbol.kind === 'enum' ? `${name}.` : undefined;
     for (const uri of uris) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);
       if (!scope) continue;
       for (const ref of scope.analysis.references) {
-        if (ref.kind !== target.kind || (ref.name !== target.symbol.name && ref.imported?.name !== target.symbol.name)) continue;
-        const resolved = await this.resolver.resolve(scope, ref);
-        if (typeof resolved === 'string' || resolved.scope !== target.scope || resolved.symbol !== target.symbol) continue;
-        if (newName !== undefined && ref.name !== target.symbol.name) {
-          const renamed = ref.name.slice(0, -target.symbol.name.length) + newName;
-          if (scope.find(ref.kind, renamed)) throw new ResponseError(ErrorCodes.InvalidParams, `Renaming would shadow a reference to '${renamed}'.`);
+        const imported = ref.imported;
+        const qualifier = enumPrefix && ref.kind === 'value' &&
+          (ref.name.startsWith(enumPrefix) || imported?.name.startsWith(enumPrefix));
+        if (!qualifier && (ref.kind !== target.kind || (ref.name !== name && imported?.name !== name))) continue;
+        const resolved = qualifier ? await this.enumQualifier(scope, ref) : await this.resolver.resolve(scope, ref);
+        if (!resolved || typeof resolved === 'string' || resolved.scope !== target.scope || resolved.symbol !== target.symbol) continue;
+        if (newName !== undefined && newName !== name && imported && resolved.span.start === imported.name_span.start) {
+          const prefix = ref.name.slice(0, -imported.name.length);
+          const renamed = prefix + newName + imported.name.slice(name.length);
+          const shadowed = scope.find(ref.kind, renamed) ||
+            (qualifier && scope.analysis.includes.some((entry) => entry.prefix === prefix + newName));
+          if (shadowed) throw new ResponseError(ErrorCodes.InvalidParams, `Renaming would shadow a reference to '${renamed}'.`);
         }
         result.push({ uri: scope.document.uri, range: documentRange(scope.document, resolved.span) });
       }

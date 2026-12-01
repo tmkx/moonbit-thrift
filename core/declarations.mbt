@@ -292,6 +292,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             span: base.span,
             imported: None,
             value_type: None,
+            value_qualifier: None,
           })
         }
         Some(Named(base.text))

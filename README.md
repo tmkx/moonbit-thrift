@@ -93,7 +93,7 @@ Use **Go to Symbol in Workspace** to find top-level Thrift declarations, even in
 
 ## Find References and Rename
 
-Use **Find All References** or **Rename Symbol** on a type or service declaration or reference. The extension checks workspace files and open Thrift buffers, resolving each reference before using it. Renaming does not change include prefixes, comments, strings, or references to same-named declarations in other files.
+Use **Find All References** or **Rename Symbol** on a type or service declaration or reference. The extension checks workspace files and open Thrift buffers, resolving each reference before using it. Renaming an enum also updates its qualifier in references such as `types.State.READY`, without changing the member name. Renaming does not change include prefixes, comments, strings, or references to same-named declarations in other files.
 
 ## Code Folding
 

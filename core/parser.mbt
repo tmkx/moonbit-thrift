@@ -336,6 +336,7 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
             span: name.span,
             imported: None,
             value_type: None,
+            value_qualifier: None,
           })
         }
         self.annotations()
@@ -542,6 +543,7 @@ fn Parser::const_value(
         span: name.span,
         imported: None,
         value_type: value_type_name(expected),
+        value_qualifier: None,
       })
     }
   } else {
@@ -621,6 +623,7 @@ fn parse_document(source : String, check_duplicates~ : Bool) -> ParseResult {
       {
         ..reference,
         imported: imported_reference(source, parser.includes, reference),
+        value_qualifier: value_qualifier(source, reference),
       }
     }),
     comments,

@@ -372,6 +372,72 @@ test('LSP finds and renames only references bound to the selected declaration', 
   assert.deepEqual(service.map((item) => item.uri), [toUri('types.thrift'), uri]);
 });
 
+test('LSP renames enum qualifiers without changing include prefixes, members, or other enums', { timeout: 15000 }, async (t) => {
+  const types = [
+    'enum State { READY = 1 }',
+    'const State DEFAULT = State.READY',
+    'const State BARE = READY',
+  ].join('\n');
+  const api = [
+    'include "types.thrift"',
+    'include "types.Blocked.thrift"',
+    'enum State { READY = 2 }',
+    'const State LOCAL = State.READY',
+    'const types.State REMOTE = types /* include */ . State /* enum */ . READY',
+    'const i32 NUMERIC = types.State.READY',
+    'const string TEXT = "types.State.READY"',
+  ].join('\n');
+  const root = await fixture(t, { 'types.thrift': types, 'api.thrift': api, 'types.Blocked.thrift': 'const i32 READY = 3' });
+  const toUri = (file) => pathToFileURL(join(root, file)).href;
+  const sources = new Map([[toUri('types.thrift'), types], [toUri('api.thrift'), api]]);
+  const { connection, diagnostics } = await startServer(t, {
+    workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
+    capabilities: { workspace: { workspaceEdit: { documentChanges: true } } },
+  });
+  for (const [uri, text] of sources) await open(connection, uri, text);
+  for (const uri of sources.keys()) {
+    assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics, []);
+  }
+  const uri = toUri('api.thrift');
+  const start = position(api, 'State /* enum */');
+  const point = { textDocument: { uri }, position: start };
+  assert.deepEqual(await connection.sendRequest('textDocument/prepareRename', point), {
+    placeholder: 'State', range: { start, end: { ...start, character: start.character + 'State'.length } },
+  });
+  for (const needle of ['types /* include */', 'READY\nconst i32 NUMERIC']) {
+    assert.equal(await connection.sendRequest('textDocument/prepareRename', { ...point, position: position(api, needle) }), null);
+  }
+  const found = await connection.sendRequest('textDocument/references', { ...point, context: { includeDeclaration: false } });
+  assert.deepEqual(found.map((item) => [item.uri, item.range.start.line]).sort(), [
+    [uri, 4], [uri, 4], [uri, 5], [toUri('types.thrift'), 1], [toUri('types.thrift'), 1], [toUri('types.thrift'), 2],
+  ].sort());
+  await assert.rejects(connection.sendRequest('textDocument/rename', { ...point, newName: 'Blocked' }), /shadow a reference/);
+  const { documentChanges } = await connection.sendRequest('textDocument/rename', { ...point, newName: 'RunState' });
+  const expected = new Map([
+    [toUri('types.thrift'), 'enum RunState { READY = 1 }\nconst RunState DEFAULT = RunState.READY\nconst RunState BARE = READY'],
+    [uri, api.replace('const types.State REMOTE = types /* include */ . State', 'const types.RunState REMOTE = types /* include */ . RunState')
+      .replace('NUMERIC = types.State.READY', 'NUMERIC = types.RunState.READY')],
+  ]);
+  assert.equal(documentChanges.length, expected.size);
+  for (const { textDocument, edits } of documentChanges) {
+    const lines = sources.get(textDocument.uri).split('\n');
+    for (const { range: { start, end }, newText } of edits.toSorted((a, b) => b.range.start.line - a.range.start.line || b.range.start.character - a.range.start.character)) {
+      assert.equal(start.line, end.line);
+      const line = lines[start.line];
+      assert.equal(line.slice(start.character, end.character), 'State');
+      lines[start.line] = line.slice(0, start.character) + newText + line.slice(end.character);
+    }
+    const text = lines.join('\n');
+    assert.equal(text, expected.get(textDocument.uri));
+    await connection.sendNotification('textDocument/didChange', {
+      textDocument: { uri: textDocument.uri, version: 2 }, contentChanges: [{ text }],
+    });
+  }
+  for (const uri of expected.keys()) {
+    assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics, []);
+  }
+});
+
 test('LSP folds syntax blocks and comments without interpreting quoted delimiters', { timeout: 15000 }, async (t) => {
   const source = [
     '/* 中文 😀 {', ' * comment ]', ' */',

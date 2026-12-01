@@ -215,6 +215,17 @@ fn imported_spans(
 }
 
 ///|
+fn value_qualifier(source : String, reference : Reference) -> Span? {
+  if reference.kind == "value" &&
+    reference.name.rev_find_code_unit('.') is Some(dot) &&
+    imported_spans(source, reference, dot) is Some((qualifier, _)) {
+    Some(qualifier)
+  } else {
+    None
+  }
+}
+
+///|
 fn imported_reference(
   source : String,
   includes : Array[Include],

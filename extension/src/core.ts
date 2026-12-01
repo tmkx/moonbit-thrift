@@ -40,6 +40,7 @@ export interface CoreReference {
   span: Span;
   imported?: { path: string; name: string; prefix_span: Span; name_span: Span } | null;
   value_type?: string | null;
+  value_qualifier?: Span | null;
 }
 
 export interface Analysis {
