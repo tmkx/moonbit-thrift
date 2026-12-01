@@ -11,18 +11,10 @@ export async function validateReferences(
   cancellation: CancellationToken,
 ): Promise<CoreDiagnostic[]> {
   async function isException(scope: ReferenceScope, symbol: CoreSymbol): Promise<boolean | undefined> {
-    const seen = new Set<CoreSymbol>();
-    while (!cancellation.isCancellationRequested) {
-      if (!symbol.type_span) return undefined;
-      const reference = scope.referenceStartingAt(symbol.type_span.start);
-      if (!reference) return false; // A primitive or container, not a named type.
-      const target = await resolver.resolve(scope, reference);
-      if (typeof target === 'string') return undefined;
-      if (target.symbol.kind !== 'typedef') return target.symbol.kind === 'exception';
-      if (seen.has(target.symbol)) return undefined;
-      seen.add(target.symbol);
-      ({ scope, symbol } = target);
-    }
+    if (!symbol.type_span) return undefined;
+    const target = await resolver.underlyingType(scope, scope.referenceStartingAt(symbol.type_span.start));
+    if (target === 'unverified') return undefined;
+    return target !== 'builtin' && target.symbol.kind === 'exception';
   }
 
   const root = resolver.scope(source);

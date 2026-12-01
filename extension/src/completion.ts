@@ -4,11 +4,14 @@ import { fileURLToPath } from 'node:url';
 import { CompletionItemKind, type CancellationToken, type CompletionItem } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
-import { documentRange, type DocumentStore } from './documents';
+import { documentRange, type DocumentAnalysis } from './documents';
+import { referenceEntries, type ReferenceResolver } from './navigation';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   typedef: CompletionItemKind.TypeParameter,
   enum: CompletionItemKind.Enum,
+  const: CompletionItemKind.Constant,
+  'enum-member': CompletionItemKind.EnumMember,
   struct: CompletionItemKind.Struct,
   union: CompletionItemKind.Struct,
   exception: CompletionItemKind.Class,
@@ -61,15 +64,16 @@ async function includePaths(
 }
 
 export async function complete(
-  source: TextDocument,
+  source: DocumentAnalysis,
   offset: number,
   query: CompletionQuery,
-  store: DocumentStore,
+  resolver: ReferenceResolver,
   directories: readonly string[],
   cancellation: CancellationToken,
 ): Promise<CompletionItem[]> {
-  if (query.kind === 'include') return includePaths(source, offset, query, directories, cancellation);
-  const range = documentRange(source, query.span);
+  const { document, analysis } = source;
+  if (query.kind === 'include') return includePaths(document, offset, query, directories, cancellation);
+  const range = documentRange(document, query.span);
   const prefix = query.prefix.toLowerCase();
   const items = new Map<string, CompletionItem>();
   function add(label: string, kind: CompletionItemKind, documentation?: string): void {
@@ -80,14 +84,19 @@ export async function complete(
   if (query.kind === 'keyword') return [...items.values()];
 
   function addSymbols(symbols: CoreSymbol[], qualifier = ''): void {
-    for (const symbol of symbols) {
-      const kind = symbolKinds[symbol.kind];
-      if (kind === undefined || symbol.reference_kind !== query.kind) continue;
-      if (symbol.name === '<missing>' || (!qualifier && symbol.name === query.exclude)) continue;
-      add(qualifier + symbol.name, kind, symbol.documentation || undefined);
+    for (const entry of referenceEntries(symbols)) {
+      const kind = symbolKinds[entry.symbol.kind];
+      if (kind === undefined || entry.kind !== query.kind || (!qualifier && entry.name === query.exclude)) continue;
+      add(qualifier + entry.name, kind, entry.symbol.documentation || undefined);
     }
   }
-  const analysis = store.analyze(source);
+  const scope = resolver.scope(source);
+  if (query.kind === 'value' && !prefix.includes('.')) {
+    const expected = await resolver.expectedEnum(scope, query.value_type);
+    if (typeof expected !== 'string') {
+      for (const member of expected.symbol.children) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined);
+    }
+  }
   addSymbols(analysis.symbols);
   // Navigation cannot resolve a prefix shared by different include paths.
   const includes = new Map<string, string | null>();
@@ -99,7 +108,7 @@ export async function complete(
     const qualifier = `${name}.`;
     const candidate = qualifier.toLowerCase();
     if (!path || (!candidate.startsWith(prefix) && !prefix.startsWith(candidate))) continue;
-    const target = await store.resolveInclude(source, path, directories, cancellation);
+    const target = await resolver.include(scope, path);
     if (cancellation.isCancellationRequested) return [];
     if (target) addSymbols(target.analysis.symbols, qualifier);
   }

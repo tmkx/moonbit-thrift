@@ -17,6 +17,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Resolves types in included files and follows unsaved changes in open documents.
 - Parses declaration and field comments and displays their documentation on hover, including through references to types in included files.
 - Completes keywords, primitive and container types, local and included types, service base names, and include paths.
+- Resolves constants and enum members in value expressions for completion, definition jumps, hover, and diagnostics.
 
 The parser and highlighter support legacy `senum`, `slist`, `php_namespace` and `xsd_namespace`, as well as structured `@Annotation` and `@module.Annotation{key = value}` before declarations and members. Traditional parenthesized annotations are unchanged. Structured annotation values are parsed but not type-checked.
 
@@ -73,6 +74,12 @@ Relative search paths are resolved against the workspace folder containing the c
 Use **Trigger Suggest** to see keywords and types valid at the cursor. For example, in `list<...>` the extension suggests types, and after `extends` it suggests only services. Type `types.` to see declarations from an included `types.thrift`, including unsaved edits.
 
 Inside an `include` string, the opening quote or `/` triggers folder and `.thrift` file suggestions. Completion searches relative to the current file and in `moonbitThrift.includePaths`. It does not automatically add includes for unimported types.
+
+## Constants and Enum Members
+
+Thrift value expressions support navigation, hover, completion, and unresolved-reference diagnostics for constants and enum members. This applies to constant initializers, field defaults, and structured annotation values. For example, type `types.State.` to complete members of an enum in `types.thrift`, or use an unqualified member such as `READY` when the expected enum type is known, including through a typedef.
+
+The extension leaves unknown bare names unverified where it cannot infer a value's context. It does not yet check that a resolved value is compatible with its declared type.
 
 ## Diagnostics
 

@@ -20,7 +20,7 @@ export interface CoreDiagnostic {
   span: Span;
 }
 
-export type ReferenceKind = 'type' | 'service';
+export type ReferenceKind = 'type' | 'service' | 'value';
 
 export interface CoreSymbol {
   name: string;
@@ -39,6 +39,7 @@ export interface CoreReference {
   kind: ReferenceKind;
   span: Span;
   imported?: { path: string; name: string; prefix_span: Span; name_span: Span } | null;
+  value_type?: string | null;
 }
 
 export interface Analysis {
@@ -76,12 +77,13 @@ export interface HoverQuery {
 }
 
 export interface CompletionQuery {
-  kind: 'keyword' | 'type' | 'service' | 'include';
+  kind: 'keyword' | ReferenceKind | 'include';
   keywords: string[];
   prefix: string;
   span: Span;
   quote: string;
   exclude: string;
+  value_type?: string | null;
 }
 
 export function analyzeDocument(source: string): Analysis {

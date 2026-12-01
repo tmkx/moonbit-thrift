@@ -3,8 +3,47 @@ import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { findDefinition, findHover, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span } from './core';
 import { documentKey, documentRange, type DocumentAnalysis, type DocumentStore } from './documents';
 
+function contains(span: Span, offset: number): boolean {
+  return span.start < span.end && span.start <= offset && offset <= span.end;
+}
+
+interface ValueTarget {
+  document: TextDocument;
+  origin: Span;
+  span: Span;
+  selection: Span;
+  symbol?: CoreSymbol;
+}
+
+const fileStart = { start: 0, end: 0 };
+
 export class Navigation {
-  constructor(private readonly store: DocumentStore) {}
+  constructor(
+    private readonly store: DocumentStore,
+    private readonly configuredDirectories: (uri: string) => Promise<readonly string[]>,
+  ) {}
+
+  private async valueAt(
+    source: TextDocument, offset: number, directories: readonly string[], cancellation: CancellationToken, splitPrefix: boolean,
+  ): Promise<ValueTarget | null | undefined> {
+    const analysis = this.store.analyze(source);
+    const ref = analysis.references.find((item) => item.kind === 'value' && contains(item.span, offset));
+    if (!ref) return undefined;
+    const resolver = new ReferenceResolver(this.store, (uri) => uri === source.uri ? Promise.resolve(directories) : this.configuredDirectories(uri), cancellation);
+    const scope = resolver.scope({ document: source, analysis });
+    const target = await resolver.resolve(scope, ref);
+    const imported = ref.imported;
+    if (splitPrefix && imported && (typeof target === 'string' || target.span === imported.name_span)) {
+      if (contains(imported.prefix_span, offset)) {
+        const included = await resolver.include(scope, imported.path);
+        return included ? { document: included.document, origin: imported.prefix_span, span: fileStart, selection: fileStart } : null;
+      }
+      if (!contains(imported.name_span, offset)) return null;
+    }
+    if (typeof target === 'string') return null;
+    const { symbol } = target;
+    return { document: target.scope.document, origin: splitPrefix ? target.span : ref.span, span: symbol.span, selection: symbol.selection, symbol };
+  }
 
   private destination(source: TextDocument, path: string | null, directories: readonly string[], cancellation: CancellationToken): Promise<DocumentAnalysis | null> {
     return path === null
@@ -20,12 +59,19 @@ export class Navigation {
   ): Promise<LocationLink[]> {
     if (cancellation.isCancellationRequested) return [];
     const version = source.version;
-    const query = queryDefinition(this.store.analyze(source), source.offsetAt(position));
+    const offset = source.offsetAt(position);
+    const value = await this.valueAt(source, offset, directories, cancellation, true);
+    if (value !== undefined) {
+      if (!value || !this.store.isCurrent(source, version, cancellation)) return [];
+      return [{ originSelectionRange: documentRange(source, value.origin), targetUri: value.document.uri,
+        targetRange: documentRange(value.document, value.span), targetSelectionRange: documentRange(value.document, value.selection) }];
+    }
+    const query = queryDefinition(this.store.analyze(source), offset);
     if (!query) return [];
     const destination = await this.destination(source, query.path, directories, cancellation);
     if (!destination) return [];
     const target = query.path === null ? query.target : query.kind === 'include'
-      ? { span: { start: 0, end: 0 }, selection: { start: 0, end: 0 } }
+      ? { span: fileStart, selection: fileStart }
       : findDefinition(destination.analysis, query.name, query.kind);
     if (!target || !this.store.isCurrent(source, version, cancellation)) return [];
     return [{
@@ -44,7 +90,15 @@ export class Navigation {
   ): Promise<{ content: HoverContent; range: Range } | null> {
     if (cancellation.isCancellationRequested) return null;
     const version = source.version;
-    const query = queryHover(this.store.analyze(source), source.offsetAt(position));
+    const offset = source.offsetAt(position);
+    const value = await this.valueAt(source, offset, directories, cancellation, false);
+    if (value !== undefined) {
+      if (!value?.symbol || !this.store.isCurrent(source, version, cancellation)) return null;
+      const { symbol } = value;
+      const signature = symbol.kind === 'const' ? `const ${symbol.detail} ${symbol.name}` : symbol.name;
+      return { content: { signature, documentation: symbol.documentation }, range: documentRange(source, value.origin) };
+    }
+    const query = queryHover(this.store.analyze(source), offset);
     if (!query) return null;
     const destination = await this.destination(source, query.path, directories, cancellation);
     if (!destination) return null;
@@ -54,22 +108,37 @@ export class Navigation {
   }
 }
 
+export function* referenceEntries(symbols: CoreSymbol[]): Iterable<{ kind: ReferenceKind; name: string; symbol: CoreSymbol }> {
+  for (const symbol of symbols) {
+    if (symbol.name === '<missing>') continue;
+    if (symbol.reference_kind) yield { kind: symbol.reference_kind, name: symbol.name, symbol };
+    if (symbol.kind === 'enum' && symbol.detail !== 'senum') {
+      for (const member of symbol.children) yield { kind: 'value', name: `${symbol.name}.${member.name}`, symbol: member };
+    }
+  }
+}
+
 export class ReferenceScope implements DocumentAnalysis {
   private readonly declarations = new Map<string, CoreSymbol>();
   private references?: Map<number, CoreReference>;
+  private typeReferences?: Map<string, CoreReference>;
   readonly includes = new Map<string, Promise<ReferenceScope | undefined>>();
-  directories?: Promise<string[]>;
+  directories?: Promise<readonly string[]>;
 
   constructor(readonly document: TextDocument, readonly analysis: DocumentAnalysis['analysis']) {
-    for (const symbol of analysis.symbols) {
-      if (!symbol.reference_kind || symbol.name === '<missing>') continue;
-      const key = `${symbol.reference_kind}:${symbol.name}`;
+    for (const { kind, name, symbol } of referenceEntries(analysis.symbols)) {
+      const key = `${kind}:${name}`;
       if (!this.declarations.has(key)) this.declarations.set(key, symbol);
     }
   }
 
   find(kind: ReferenceKind, name: string): CoreSymbol | undefined {
     return this.declarations.get(`${kind}:${name}`);
+  }
+
+  typeReference(name: string): CoreReference | undefined {
+    this.typeReferences ??= new Map(this.analysis.references.filter((ref) => ref.kind === 'type').map((ref) => [ref.name, ref]));
+    return this.typeReferences.get(name);
   }
 
   referenceStartingAt(offset: number): CoreReference | undefined {
@@ -90,7 +159,7 @@ export class ReferenceResolver {
 
   constructor(
     private readonly store: DocumentStore,
-    private readonly directoriesFor: (uri: string) => Promise<string[]>,
+    private readonly directoriesFor: (uri: string) => Promise<readonly string[]>,
     private readonly cancellation: CancellationToken,
     private readonly onCandidate?: (uri: string) => void,
   ) {}
@@ -122,10 +191,43 @@ export class ReferenceResolver {
     return pending;
   }
 
-  async resolve(scope: ReferenceScope, ref: CoreReference): Promise<ResolvedReference | 'unresolved' | 'missing-include'> {
+  async underlyingType(scope: ReferenceScope, ref: CoreReference | undefined): Promise<ResolvedReference | 'builtin' | 'unverified'> {
+    const seen = new Set<CoreSymbol>();
+    while (ref && !this.cancellation.isCancellationRequested) {
+      if (ref.kind !== 'type') return 'unverified';
+      const target = await this.resolve(scope, ref);
+      if (typeof target === 'string') return 'unverified';
+      const { symbol } = target;
+      if (symbol.kind !== 'typedef') return target;
+      if (seen.has(symbol) || !symbol.type_span) return 'unverified';
+      seen.add(symbol);
+      scope = target.scope;
+      ref = scope.referenceStartingAt(symbol.type_span.start);
+    }
+    return this.cancellation.isCancellationRequested ? 'unverified' : 'builtin';
+  }
+
+  async expectedEnum(scope: ReferenceScope, type: string | null | undefined): Promise<ResolvedReference | 'not-enum' | 'unverified'> {
+    if (!type) return 'unverified';
+    const target = await this.underlyingType(scope, scope.typeReference(type));
+    if (target === 'unverified') return target;
+    return target !== 'builtin' && target.symbol.kind === 'enum' && target.symbol.detail !== 'senum' ? target : 'not-enum';
+  }
+
+  async resolve(scope: ReferenceScope, ref: CoreReference): Promise<ResolvedReference | 'unresolved' | 'missing-include' | 'unverified'> {
+    let unresolved: 'unresolved' | 'unverified' = 'unresolved';
+    if (ref.kind === 'value' && !ref.name.includes('.')) {
+      const expected = await this.expectedEnum(scope, ref.value_type);
+      if (typeof expected !== 'string') {
+        const member = expected.scope.find('value', `${expected.symbol.name}.${ref.name}`);
+        if (member) return { scope: expected.scope, symbol: member, span: ref.span };
+      } else if (expected === 'unverified') {
+        unresolved = 'unverified';
+      }
+    }
     const local = scope.find(ref.kind, ref.name);
     if (local) return { scope, symbol: local, span: ref.span };
-    if (!ref.imported) return 'unresolved';
+    if (!ref.imported) return unresolved;
     const target = await this.include(scope, ref.imported.path);
     if (!target) return 'missing-include';
     const symbol = target.find(ref.kind, ref.imported.name);

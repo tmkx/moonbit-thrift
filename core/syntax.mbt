@@ -80,6 +80,7 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     reference_kind: match self.kind {
       Struct | Union | Exception | Enum | StringEnum | Typedef => Some("type")
       Service => Some("service")
+      Const => Some("value")
       _ => None
     },
     detail: if self.kind == StringEnum {

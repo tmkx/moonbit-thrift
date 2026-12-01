@@ -116,6 +116,12 @@ test('completion follows parser context and uses UTF-16 replacement spans', () =
   assert.equal(path.prefix, 'some dir/');
   assert.deepEqual(path.span, { start: 9, end: 35 });
   assert.equal(query("include 'unclosed|").prefix, 'unclosed');
+  const value = query('const list<Color> COLORS = [|]');
+  assert.equal(value.kind, 'value');
+  assert.equal(value.value_type, 'Color');
+  const mapKey = query('const map<i32, string> M = { KE|Y: "v" }');
+  assert.equal(mapKey.value_type, 'i32');
+  assert.equal(query('const Record R = { fie|ld: "v" }'), null);
 });
 
 test('incomplete IDLs and Unicode comments retain valid ranges while typing', async () => {

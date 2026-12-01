@@ -424,9 +424,10 @@ test "structured annotations accept nested values and leave declaration document
   assert_eq(analysis.symbols[0].children[0].name, "name")
   assert_eq(analysis.symbols[1].children[0].name, "ACCEPTED")
   assert_eq(analysis.symbols[2].children[0].name, "run")
-  assert_eq(analysis.references.map(fn(reference) { reference.name }), [
-    "Payload",
-  ])
+  assert_eq(
+    analysis.references.map(fn(reference) { (reference.kind, reference.name) }),
+    [("value", "Status.ACCEPTED"), ("type", "Payload")],
+  )
 }
 
 ///|

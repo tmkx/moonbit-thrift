@@ -18,12 +18,12 @@ export class ReferenceSearch {
     const offset = loaded.document.offsetAt(position);
     for (const symbol of loaded.analysis.symbols) {
       const kind = symbol.reference_kind;
-      if (kind && contains(symbol.selection, offset)) {
+      if (kind && kind !== 'value' && contains(symbol.selection, offset)) {
         return { scope, symbol, kind, range: documentRange(scope.document, symbol.selection) };
       }
     }
     const ref = loaded.analysis.references.find((item) => contains(item.span, offset));
-    if (!ref) return;
+    if (!ref || ref.kind === 'value') return;
     const resolved = await this.resolver.resolve(scope, ref);
     if (typeof resolved === 'string') return;
     return { scope: resolved.scope, symbol: resolved.symbol, kind: ref.kind, range: documentRange(scope.document, resolved.span) };

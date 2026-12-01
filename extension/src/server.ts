@@ -32,7 +32,7 @@ const workspaceSymbols = new WorkspaceSymbols();
 const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; cancellation: CancellationTokenSource }>();
 const dependencies = new IncludeDependencies(scheduleDiagnostics);
 const store = new DocumentStore((uri) => documents.get(uri) ?? documents.get(openFiles.get(documentKey(uri)) ?? uri));
-const navigation = new Navigation(store);
+const navigation = new Navigation(store, configuredDirectories);
 let workspaceFolders: string[] = [];
 let initialIncludePaths: string[] = [];
 let supportsConfiguration = false;
@@ -266,11 +266,10 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   const offset = document.offsetAt(position);
   const query = queryCompletion(document.getText(), offset);
   if (!query) return [];
-  const directories = query.kind === 'keyword' || !document.uri.startsWith('file:')
-    ? []
-    : await directoriesFor(document, cancellation);
+  const directories = query.kind === 'include' ? await directoriesFor(document, cancellation) : [];
   if (!directories) return [];
-  const items = await complete(document, offset, query, store, directories, cancellation);
+  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
+  const items = await complete({ document, analysis: store.analyze(document) }, offset, query, resolver, directories, cancellation);
   return store.isCurrent(document, version, cancellation) ? items : [];
 });
 

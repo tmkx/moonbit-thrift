@@ -10,6 +10,7 @@ priv enum CompletionSite {
   ServiceHeader
   ParentService(String)
   IncludePath
+  Value(String?)
 }
 
 ///|
@@ -26,6 +27,7 @@ priv struct CompletionQuery {
   span : Span
   quote : String
   exclude : String
+  value_type : String?
 }
 
 ///|
@@ -121,10 +123,22 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
         span,
         quote,
         exclude: "",
+        value_type: None,
       })
     } else {
       None
     }
+  }
+  if probe.site is Some(Value(value_type)) {
+    return Some({
+      kind: "value",
+      keywords: ["true", "false"],
+      prefix,
+      span,
+      quote,
+      exclude: "",
+      value_type,
+    })
   }
   let (kind, extra, exclude) = match probe.site {
     Some(TopLevel) => ("keyword", definition_keywords, "")
@@ -142,7 +156,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
   } else {
     extra
   }
-  Some({ kind, keywords, prefix, span, quote, exclude, })
+  Some({ kind, keywords, prefix, span, quote, exclude, value_type: None, })
 }
 
 ///|

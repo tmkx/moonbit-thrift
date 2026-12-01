@@ -135,7 +135,7 @@ fn navigation_query(
     }
   }
   for reference in analysis.references {
-    if !reference.span.contains(offset) {
+    if reference.kind == "value" || !reference.span.contains(offset) {
       continue
     }
     if definition_target(analysis.symbols, reference.name, reference.kind)

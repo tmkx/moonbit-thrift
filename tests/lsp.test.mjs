@@ -211,6 +211,70 @@ test('LSP completes local and included types and filters service inheritance can
   assert.deepEqual(labels(await completion(connection, uri, source, 'types.Base', 'types.'.length)), ['types.UnsavedBase']);
 });
 
+test('LSP resolves constants and enum members for definition, hover, diagnostics, and completion', { timeout: 15000 }, async (t) => {
+  const target = [
+    '// Request limit.',
+    'const i32 LIMIT = 50',
+    'enum State {',
+    '  // Ready to process.',
+    '  READY = 1,',
+    '}',
+    'typedef State Alias',
+  ].join('\n');
+  const source = [
+    'include "shared/types.thrift"',
+    'include "missing.thrift"',
+    'enum Local { OPEN = 1 }',
+    'const i32 CAP = types.LIMIT',
+    'const Local LOCAL = Local.OPEN',
+    'typedef types.Alias Status',
+    'const Status BARE = READY',
+    'const types.State QUALIFIED = types.State.READY',
+    'const list<Status> STATES = [READY]',
+    'const map<i32, Status> BY_ID = {CAP: READY}',
+    'struct Model { 1: Status state = types.State.UNKNOWN; 2: i32 cap = MissingLimit }',
+    'const Model MODEL = {state: types.State.READY}',
+    'const i32 EXTERNAL = missing.LIMIT',
+    'const MissingType UNVERIFIED = BARE',
+    '@meta.Tag{state = types.State.READY, dialect = NotKnownHere} struct Tagged {}',
+  ].join('\n');
+  const root = await fixture(t, { 'api.thrift': source, 'shared/types.thrift': target });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const importedUri = pathToFileURL(join(root, 'shared/types.thrift')).href;
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const current = (item) => item.uri === uri && item.version === 1;
+  const result = await diagnostics(current);
+  assert.deepEqual(result.diagnostics.map(({ code, message }) => [code, message]), [
+    ['unresolved-include', "Cannot find include 'missing.thrift'."],
+    ['unresolved-value', "Cannot resolve value 'types.State.UNKNOWN'."],
+    ['unresolved-value', "Cannot resolve value 'MissingLimit'."],
+    ['unresolved-type', "Cannot resolve type 'MissingType'."],
+  ]);
+  const find = (needle, shift) => definition(connection, uri, source, needle, shift);
+  assertTarget(await find('types.LIMIT', 'types.'.length), importedUri, target, 'LIMIT');
+  assertTarget(await find('CAP:'), uri, source, 'CAP');
+  assertTarget(await find('BARE = READY', 'BARE = '.length), importedUri, target, 'READY');
+  assertTarget(await find('Local.OPEN', 'Local.'.length), uri, source, 'OPEN');
+  assertTarget(await find('types.State.READY', 'types.State.'.length), importedUri, target, 'READY');
+  const prefix = await find('types.State.READY');
+  assert.equal(prefix[0].targetUri, importedUri);
+  assert.deepEqual(prefix[0].targetSelectionRange.start, { line: 0, character: 0 });
+  assert.ok((await hover(connection, uri, source, 'types.LIMIT')).contents.value.includes('Request limit.'));
+  assert.ok((await hover(connection, uri, source, 'types.State.READY')).contents.value.includes('Ready to process.'));
+
+  const qualified = await completion(connection, uri, source, 'types.State.READY', 'types.State.'.length);
+  assert.deepEqual(qualified.map((item) => item.label), ['types.State.READY']);
+  const bare = await completion(connection, uri, source, 'STATES = [READY]', 'STATES = ['.length);
+  assert.equal(bare.find(({ label }) => label === 'READY').kind, 20);
+  assert.equal(bare.find(({ label }) => label === 'CAP').kind, 21);
+  assert.ok(!bare.some(({ label }) => label === 'Local' || label === 'types.State'));
+
+  const refreshed = nextDiagnostics((item) => current(item) && item.diagnostics.some((entry) => entry.message.includes("'READY'")));
+  await open(connection, importedUri, target.replace('  READY', '  RENAMED'));
+  assert.ok((await refreshed).diagnostics.some(({ code }) => code === 'unresolved-value'));
+});
+
 test('LSP completes include paths from local and configured directories without changing quotes', { timeout: 15000 }, async (t) => {
   const source = `include "id"\ninclude 'idl/paStale.thrift'\ninclude "idl/"\n`;
   const root = await fixture(t, {

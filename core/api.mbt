@@ -59,6 +59,7 @@ pub(all) struct Reference {
   kind : String
   span : Span
   imported : ImportedReference?
+  value_type : String?
 }
 
 ///|

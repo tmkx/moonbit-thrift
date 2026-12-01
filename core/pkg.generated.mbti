@@ -138,6 +138,7 @@ pub(all) struct Reference {
   kind : String
   span : Span
   imported : ImportedReference?
+  value_type : String?
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
