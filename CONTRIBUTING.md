@@ -33,7 +33,7 @@ The LSP tests start the actual language server over stdio. They focus on request
 
 The extension host tests use an isolated VS Code profile and open a temporary VS Code window. On macOS, they use an installed copy of VS Code when available; otherwise, the test runner downloads VS Code. Set `VSCODE_EXECUTABLE_PATH` to use a specific executable.
 
-The grammar tests verify method-name scopes for qualified and container return types, multiline signatures, type annotations, and RPC annotations. They also check that parameters, struct fields, comments, and strings are not marked as methods. The tokenizer packages are development dependencies; VS Code supplies the tokenizer at runtime.
+The grammar tests verify method names, field IDs and requiredness, enum members, constant names, and typedef aliases using the actual TextMate tokenizer. They cover multiline signatures and type expressions, and check that comments, strings, and annotation keys are not mistaken for method names. The tokenizer packages are development dependencies; VS Code supplies the tokenizer at runtime.
 
 ## Debugging in VS Code
 

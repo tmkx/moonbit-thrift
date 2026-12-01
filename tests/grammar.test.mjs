@@ -101,10 +101,61 @@ test('TextMate gives local, qualified, and container field types the same type s
   }
 });
 
+test('TextMate separates field IDs, requiredness, types, and names in records and RPCs', () => {
+  const source = [
+    'struct Envelope {',
+    '  -0xA : required // required field',
+    '    string title,',
+    '  2: optional list<thread.Item> items,',
+    '  3: string required,',
+    '  4: string namespace,',
+    '  5: optional.Entry custom,',
+    '  6: map<i32, string> values = {7: "optional"},',
+    '}',
+    'service Api {',
+    '  void fetch(1: required thread.Request request) throws (2: optional legacy.Failure failure)',
+    '}',
+  ].join('\n');
+  assert.ok(scopesAt(source, '-0xA').includes('constant.numeric.integer.field-id.thrift'));
+  for (const needle of ['required //', 'optional list', 'required thread.Request', 'optional legacy.Failure']) {
+    assert.ok(scopesAt(source, needle).includes('keyword.other.requiredness.thrift'), `Missing requiredness for ${needle}`);
+  }
+  assert.ok(scopesAt(source, 'string title').includes('storage.type.thrift'));
+  for (const needle of ['title,', 'items,', 'required,', 'namespace,', 'request)', 'failure)']) {
+    assert.ok(scopesAt(source, needle).includes('variable.other.property.thrift'), `Missing field name scope for ${needle}`);
+  }
+  assert.ok(scopesAt(source, 'optional.Entry').includes('entity.name.type.thrift'));
+  assert.ok(!scopesAt(source, '7:').includes('constant.numeric.integer.field-id.thrift'));
+  assertMethod(source, 'fetch(');
+});
+
+test('TextMate highlights const and typedef declarations without consuming their following values or declarations', () => {
+  const source = [
+    'typedef',
+    '  map<string,',
+    '    list<thread.Req>> ByTopic',
+    'typedef thread.Resp Response',
+    'const double SCALE = 1e3',
+    'const map<i32, thread.Req> REQUESTS = {0x2A: VALUE}',
+    'typedef i32',
+    'struct Following {}',
+  ].join('\n');
+  for (const needle of ['ByTopic', 'Response']) assert.ok(scopesAt(source, needle).includes('entity.name.type.alias.thrift'));
+  for (const needle of ['SCALE', 'REQUESTS']) assert.ok(scopesAt(source, needle).includes('variable.other.constant.thrift'));
+  for (const needle of ['map<string', 'double SCALE']) assert.ok(scopesAt(source, needle).includes('storage.type.thrift'));
+  for (const needle of ['thread.Req>>', 'thread.Resp Response', 'thread.Req> REQUESTS']) assert.ok(scopesAt(source, needle).includes('entity.name.type.thrift'));
+  assert.ok(scopesAt(source, '1e3').includes('constant.numeric.thrift'));
+  assert.ok(scopesAt(source, '0x2A').includes('constant.numeric.thrift'));
+  assert.ok(!scopesAt(source, 'VALUE').includes('variable.other.constant.thrift'));
+  assert.ok(scopesAt(source, 'Following').includes('entity.name.type.thrift'));
+  assert.ok(!scopesAt(source, 'Following').includes('meta.typedef.thrift'));
+});
+
 test('TextMate keeps primitive types, enum members, and map defaults out of custom type scopes', () => {
   const source = 'enum State { FIRST SECOND }\nstruct Req {}\nstruct Data {\n  1: string text,\n  2: map<string, i32> values = {Key.ONE: Value.ONE},\n}\nservice Api { string execute(1: string request, 2: string.Req qualified_request) (api.category = "State") }';
   for (const needle of ['string text', 'string execute', 'string request']) assert.ok(scopesAt(source, needle).includes('storage.type.thrift'));
   assert.ok(scopesAt(source, 'string.Req').includes('entity.name.type.thrift'));
+  for (const member of ['FIRST', 'SECOND']) assert.ok(scopesAt(source, member).includes('variable.other.enummember.thrift'));
   for (const needle of ['FIRST', 'SECOND', 'Key.ONE', 'Value.ONE', 'api.category', 'request,', 'qualified_request)']) assert.ok(!scopesAt(source, needle).includes('entity.name.type.thrift'), `Non-type marked as type: ${needle}`);
 });
 
@@ -122,6 +173,7 @@ test('TextMate highlights legacy types and does not mistake structured annotatio
   ].join('\n');
   for (const keyword of ['php_namespace', 'xsd_namespace']) assert.ok(scopesAt(source, keyword).includes('keyword.control.thrift'));
   assert.ok(scopesAt(source, 'senum').includes('keyword.declaration.thrift'));
+  assert.ok(scopesAt(source, 'red').includes('string.quoted.double.thrift'));
   assert.ok(scopesAt(source, 'slist').includes('storage.type.thrift'));
   for (const annotation of ['meta.Config', 'meta.Rpc', 'meta.Parameter']) {
     assert.ok(scopesAt(source, annotation).includes('entity.name.type.annotation.thrift'));

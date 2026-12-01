@@ -9,6 +9,7 @@
     { "include": "#parentheses" },
     { "include": "#services" },
     { "include": "#declarations" },
+    { "include": "#typed-declarations" },
     { "include": "#enums" },
     { "include": "#braces" },
     { "include": "#keywords" },
@@ -59,6 +60,52 @@
         }
       ]
     },
+    "typed-declarations": {
+      "patterns": [
+        {
+          "name": "meta.const.thrift",
+          "begin": "(?<![A-Za-z0-9_.])(const)(?![A-Za-z0-9_.])",
+          "beginCaptures": { "1": { "name": "keyword.control.thrift" } },
+          "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service)(?![A-Za-z0-9_.]))",
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#parentheses" },
+            {
+              "begin": "([A-Za-z_][A-Za-z0-9_.]*)",
+              "beginCaptures": { "1": { "patterns": [{ "include": "#type-name" }] } },
+              "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service)(?![A-Za-z0-9_.]))|\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
+              "endCaptures": { "1": { "name": "variable.other.constant.thrift" } },
+              "applyEndPatternLast": true,
+              "patterns": [{ "include": "#type-signature-tail" }]
+            }
+          ]
+        },
+        {
+          "name": "meta.typedef.thrift",
+          "begin": "(?<![A-Za-z0-9_.])(typedef)(?![A-Za-z0-9_.])",
+          "beginCaptures": { "1": { "name": "keyword.control.thrift" } },
+          "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service)(?![A-Za-z0-9_.]))",
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#parentheses" },
+            {
+              "begin": "([A-Za-z_][A-Za-z0-9_.]*)",
+              "beginCaptures": { "1": { "patterns": [{ "include": "#type-name" }] } },
+              "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service)(?![A-Za-z0-9_.]))|\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
+              "endCaptures": { "1": { "name": "entity.name.type.alias.thrift" } },
+              "applyEndPatternLast": true,
+              "patterns": [{ "include": "#type-signature-tail" }]
+            }
+          ]
+        }
+      ]
+    },
+    "type-name": {
+      "patterns": [
+        { "include": "#types" },
+        { "match": "[A-Za-z_][A-Za-z0-9_.]*", "name": "entity.name.type.thrift" }
+      ]
+    },
     "enums": {
       "name": "meta.type.declaration.thrift",
       "begin": "(?<![A-Za-z0-9_.])(enum|senum)(?![A-Za-z0-9_.])",
@@ -68,8 +115,24 @@
         { "include": "#comments" },
         { "include": "#strings" },
         { "include": "#structured-annotations" },
-        { "include": "#braces" },
+        { "include": "#enum-body" },
         { "match": "\\b[A-Za-z_][A-Za-z0-9_.]*", "name": "entity.name.type.thrift" }
+      ]
+    },
+    "enum-body": {
+      "name": "meta.enum.body.thrift",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.thrift" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.thrift" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#structured-annotations" },
+        { "include": "#parentheses" },
+        { "include": "#numbers" },
+        { "match": "[A-Za-z_][A-Za-z0-9_.]*", "name": "variable.other.enummember.thrift" },
+        { "include": "#punctuation" }
       ]
     },
     "record-fields": {
@@ -84,6 +147,7 @@
         { "include": "#structured-annotations" },
         { "include": "#braces" },
         { "include": "#parentheses" },
+        { "include": "#field-head" },
         { "include": "#field-type-signatures" },
         { "include": "#type-parameters" },
         { "include": "#keywords" },
@@ -91,6 +155,21 @@
         { "include": "#numbers" },
         { "include": "#constants" },
         { "include": "#punctuation" }
+      ]
+    },
+    "field-head": {
+      "patterns": [
+        {
+          "match": "(?<![A-Za-z0-9_.])([+-]?(?:0[xX][0-9A-Fa-f]+|[0-9]+))\\s*(:)",
+          "captures": {
+            "1": { "name": "constant.numeric.integer.field-id.thrift" },
+            "2": { "name": "punctuation.separator.thrift" }
+          }
+        },
+        {
+          "match": "(?<![A-Za-z0-9_.])(?:required|optional)(?![A-Za-z0-9_.])(?=\\s+(?:[A-Za-z_]|/\\*|//|#)|\\s*$)",
+          "name": "keyword.other.requiredness.thrift"
+        }
       ]
     },
     "field-type-signatures": {
@@ -103,14 +182,7 @@
         "2": { "name": "entity.name.type.thrift" }
       },
       "endCaptures": { "1": { "name": "variable.other.property.thrift" } },
-      "patterns": [
-        { "include": "#comments" },
-        { "include": "#strings" },
-        { "include": "#structured-annotations" },
-        { "include": "#type-parameters" },
-        { "include": "#parentheses" },
-        { "match": "\\bcpp_type\\b", "name": "keyword.control.thrift" }
-      ]
+      "patterns": [{ "include": "#type-signature-tail" }]
     },
     "services": {
       "name": "meta.service.thrift",
@@ -161,6 +233,9 @@
         "2": { "name": "entity.name.type.thrift" }
       },
       "endCaptures": { "1": { "name": "entity.name.function.thrift" } },
+      "patterns": [{ "include": "#type-signature-tail" }]
+    },
+    "type-signature-tail": {
       "patterns": [
         { "include": "#comments" },
         { "include": "#strings" },
@@ -197,6 +272,7 @@
         { "include": "#structured-annotations" },
         { "include": "#parentheses" },
         { "include": "#braces" },
+        { "include": "#field-head" },
         { "include": "#field-type-signatures" },
         { "include": "#type-parameters" },
         { "include": "#keywords" },
