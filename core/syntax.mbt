@@ -77,6 +77,11 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
   {
     name: self.name,
     kind: self.kind.label(),
+    reference_kind: match self.kind {
+      Struct | Union | Exception | Enum | StringEnum | Typedef => Some("type")
+      Service => Some("service")
+      _ => None
+    },
     detail: if self.kind == StringEnum {
       "senum"
     } else {

@@ -36,22 +36,6 @@ test "typed syntax tree retains container types" {
 }
 
 ///|
-test "MarketplaceSkill accepts namespace as a field name" {
-  let source =
-    #|struct MarketplaceSkill {
-    #|    1: required i64 id,
-    #|    2: required string identifier,
-    #|    3: required string namespace,
-    #|}
-  let result = analyze(source)
-  assert_eq(result.diagnostics.length(), 0)
-  assert_eq(result.symbols.length(), 1)
-  assert_eq(result.symbols[0].children.map(fn(field) { field.name }), [
-    "id", "identifier", "namespace",
-  ])
-}
-
-///|
 test "Apache FieldName keyword alternatives work after a field type" {
   let names = [
     "namespace", "cpp_include", "include", "void", "bool", "byte", "i8", "i16", "i32",

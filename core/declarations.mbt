@@ -1,0 +1,338 @@
+///|
+fn Parser::node(
+  self : Parser,
+  kind : NodeKind,
+  start : Int32,
+  name : Token,
+  type_ : TypeExpr?,
+  children : Array[SyntaxNode],
+  documentation~ : String = "",
+  type_span~ : Span? = None,
+) -> SyntaxNode {
+  {
+    kind,
+    name: name.text,
+    type_,
+    type_span,
+    span: { start, end: self.last_end.max(name.span.end).max(start), },
+    selection: name.span,
+    children,
+    documentation: combined_documentation(
+      documentation,
+      self.trailing_documentation(),
+    ),
+  }
+}
+
+///|
+fn Parser::field(
+  self : Parser,
+  kind : NodeKind,
+  depth : Int32,
+) -> (SyntaxNode, IntegerLiteral?) {
+  let (start, documentation) = self.documented_start()
+  let id = if self.current().kind == Number || self.at("-") || self.at("+") {
+    let id = self.integer()
+    if self.expect(":") {
+      id
+    } else {
+      None
+    }
+  } else {
+    None
+  }
+  self.complete(FieldType)
+  if !self.take("required") {
+    ignore(self.take("optional"))
+  }
+  let (type_, type_span) = if kind == Throw {
+    self.root_type()
+  } else {
+    (self.type_expr(0), None)
+  }
+  let name = self.field_name()
+  if self.take("=") {
+    self.const_value(0)
+  }
+  ignore(self.take("xsd_optional"))
+  ignore(self.take("xsd_nillable"))
+  if self.take("xsd_attrs") {
+    ignore(self.expect("{"))
+    ignore(self.fields("}", Field, depth=depth + 1))
+  }
+  self.annotations()
+  let documentation = self.documented_separator(documentation)
+  (
+    self.node(kind, start, name, Some(type_), [], documentation~, type_span~),
+    id,
+  )
+}
+
+///|
+fn Parser::fields(
+  self : Parser,
+  close : String,
+  kind : NodeKind,
+  depth~ : Int32 = 0,
+) -> Array[SyntaxNode] {
+  let fields : Array[SyntaxNode] = []
+  if depth > 128 {
+    self.error("nesting-limit", "Field nesting exceeds 128 levels.")
+    return fields
+  }
+  let names = self.duplicate_scope()
+  let ids = self.duplicate_scope()
+  while !self.eof() &&
+        !self.at(close) &&
+        !self.at("}") &&
+        !is_definition(self.current().text) {
+    let before = self.cursor
+    let (field, id) = self.field(kind, depth)
+    if field.name != "<missing>" {
+      if !(field.type_ is Some(Invalid)) {
+        self.check_number(ids, id, "duplicate-field-id", "field ID")
+        self.check_name(
+          names,
+          field.name,
+          field.selection,
+          "duplicate-field-name",
+          "field name",
+        )
+      }
+      fields.push(field)
+    }
+    if self.cursor == before {
+      ignore(self.bump())
+    }
+  }
+  self.complete(FieldType)
+  ignore(self.expect(close))
+  fields
+}
+
+///|
+fn Parser::parse_method(self : Parser) -> SyntaxNode {
+  let (start, documentation) = self.documented_start()
+  ignore(self.take("oneway"))
+  self.complete(ReturnType)
+  let type_ = if self.take("void") { Named("void") } else { self.type_expr(0) }
+  let name = self.identifier()
+  let children = if self.expect("(") { self.fields(")", Parameter) } else { [] }
+  self.complete(AfterParameters)
+  if self.take("throws") {
+    if self.expect("(") {
+      for node in self.fields(")", Throw) {
+        children.push(node)
+      }
+    }
+  }
+  self.annotations()
+  let documentation = self.documented_separator(documentation)
+  self.node(Method, start, name, Some(type_), children, documentation~)
+}
+
+///|
+fn Parser::definition(self : Parser) -> SyntaxNode? {
+  let (start, documentation) = self.documented_start()
+  let keyword = self.bump()
+  match keyword.text {
+    "include" | "cpp_include" => {
+      if keyword.text == "include" {
+        self.complete(IncludePath)
+      }
+      let path = self.current()
+      self.string_literal()
+      let documentation = self.documented_separator(documentation)
+      if path.kind == Quoted {
+        if keyword.text == "include" {
+          if include_from_token(path) is Some(include_) {
+            self.includes.push(include_)
+          }
+        }
+        Some(self.node(Include, start, path, None, [], documentation~))
+      } else {
+        None
+      }
+    }
+    "namespace" => {
+      if !self.take("*") {
+        ignore(self.qualified())
+      }
+      let name = self.qualified()
+      self.annotations()
+      let documentation = self.documented_separator(documentation)
+      Some(self.node(Namespace, start, name, None, [], documentation~))
+    }
+    "php_namespace" | "xsd_namespace" => {
+      let name = self.current()
+      self.string_literal()
+      let documentation = self.documented_separator(documentation)
+      if name.kind == Quoted {
+        Some(self.node(Namespace, start, name, None, [], documentation~))
+      } else {
+        None
+      }
+    }
+    "typedef" => {
+      let (type_, type_span) = self.root_type()
+      let name = self.identifier()
+      self.annotations()
+      let documentation = self.documented_separator(documentation)
+      Some(
+        self.node(
+          Typedef,
+          start,
+          name,
+          Some(type_),
+          [],
+          documentation~,
+          type_span~,
+        ),
+      )
+    }
+    "const" => {
+      let type_ = self.type_expr(0)
+      let name = self.identifier()
+      ignore(self.expect("="))
+      self.const_value(0)
+      self.annotations()
+      let documentation = self.documented_separator(documentation)
+      Some(self.node(Const, start, name, Some(type_), [], documentation~))
+    }
+    "enum" | "senum" => {
+      let string_enum = keyword.text == "senum"
+      let name = self.identifier()
+      let children : Array[SyntaxNode] = []
+      if self.expect("{") {
+        let names = self.duplicate_scope()
+        let values = self.duplicate_scope()
+        while !self.eof() &&
+              !self.at("}") &&
+              !is_definition(self.current().text) {
+          let before = self.cursor
+          let (entry_start, entry_documentation) = self.documented_start()
+          let entry = if string_enum {
+            let token = self.current()
+            self.string_literal()
+            if token.kind == Quoted {
+              token
+            } else {
+              { ..token, text: "<missing>", }
+            }
+          } else {
+            self.identifier()
+          }
+          let value = if !string_enum && self.take("=") {
+            self.integer()
+          } else {
+            None
+          }
+          if entry.text != "<missing>" {
+            self.check_name(
+              names,
+              entry.text,
+              entry.span,
+              "duplicate-enum-member",
+              "enum member",
+            )
+            self.check_number(
+              values, value, "duplicate-enum-value", "enum value",
+            )
+          }
+          self.annotations()
+          let entry_documentation = self.documented_separator(
+            entry_documentation,
+          )
+          if entry.text != "<missing>" {
+            children.push(
+              self.node(
+                EnumMember,
+                entry_start,
+                entry,
+                None,
+                [],
+                documentation=entry_documentation,
+              ),
+            )
+          }
+          if self.cursor == before {
+            ignore(self.bump())
+          }
+        }
+        ignore(self.expect("}"))
+      }
+      self.annotations()
+      let documentation = self.documented_separator(documentation)
+      let kind = if string_enum { StringEnum } else { Enum }
+      Some(self.node(kind, start, name, None, children, documentation~))
+    }
+    "struct" | "union" | "exception" => {
+      let name = self.identifier()
+      ignore(self.take("xsd_all"))
+      let children = if self.expect("{") { self.fields("}", Field) } else { [] }
+      self.annotations()
+      let documentation = self.documented_separator(documentation)
+      let kind = match keyword.text {
+        "union" => NodeKind::Union
+        "exception" => NodeKind::Exception
+        _ => NodeKind::Struct
+      }
+      Some(self.node(kind, start, name, None, children, documentation~))
+    }
+    "service" => {
+      let name = self.identifier()
+      self.complete(ServiceHeader)
+      let parent = if self.take("extends") {
+        self.complete(ParentService(name.text))
+        let base = self.qualified()
+        if base.text != "<missing>" && !base.text.has_suffix(".") {
+          self.references.push({
+            name: base.text,
+            kind: "service",
+            span: base.span,
+            imported: None,
+          })
+        }
+        Some(Named(base.text))
+      } else {
+        None
+      }
+      let children : Array[SyntaxNode] = []
+      if self.expect("{") {
+        let names = self.duplicate_scope()
+        while !self.eof() &&
+              !self.at("}") &&
+              !is_definition(self.current().text) {
+          let before = self.cursor
+          let operation = self.parse_method()
+          if operation.name != "<missing>" {
+            self.check_name(
+              names,
+              operation.name,
+              operation.selection,
+              "duplicate-method-name",
+              "RPC method",
+            )
+            children.push(operation)
+          }
+          if self.cursor == before {
+            ignore(self.bump())
+          }
+        }
+        self.complete(MethodStart)
+        ignore(self.expect("}"))
+      }
+      self.annotations()
+      let documentation = self.documented_separator(documentation)
+      Some(self.node(Service, start, name, parent, children, documentation~))
+    }
+    _ => {
+      self.diagnostics.push({
+        code: "unexpected-token",
+        message: "Expected a Thrift declaration; found '\{keyword.text}'.",
+        span: keyword.span,
+      })
+      None
+    }
+  }
+}

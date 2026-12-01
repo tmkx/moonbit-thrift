@@ -118,31 +118,18 @@ test('completion follows parser context and uses UTF-16 replacement spans', () =
   assert.equal(query("include 'unclosed|").prefix, 'unclosed');
 });
 
-test('partially typed Unicode documentation remains analyzable', () => {
-  const source = '/** 用户 😀\n * Documentation.\n */\nstruct User { string name } // 字段 😀';
-  for (let end = 0; end <= source.length; end++) {
-    const prefix = source.slice(0, end);
-    const analysis = JSON.parse(analyze(prefix));
-    assertRanges(prefix, analysis.symbols);
-    for (const comment of analysis.comments) {
-      assert.ok(comment.span.start >= 0 && comment.span.end <= prefix.length);
-      assert.equal(prefix.slice(comment.span.start, comment.span.end), comment.text);
-    }
-  }
-});
-
-test('all prefixes of a real IDL remain analyzable while typing', async () => {
-  for (const path of ['types.thrift', 'service.thrift']) {
-    const source = await readFile(new URL(`../examples/${path}`, import.meta.url), 'utf8');
+test('incomplete IDLs and Unicode comments retain valid ranges while typing', async () => {
+  const sources = await Promise.all(['types.thrift', 'service.thrift'].map((path) => readFile(new URL(`../examples/${path}`, import.meta.url), 'utf8')));
+  sources.push('/** 用户 😀\n * Documentation.\n */\nstruct User { string name } // 字段 😀');
+  for (const source of sources) {
     for (let end = 0; end <= source.length; end++) {
       const prefix = source.slice(0, end);
-      const result = JSON.parse(analyze(prefix));
-      assertRanges(prefix, result.symbols);
-      for (const diagnostic of result.diagnostics) {
-        assert.ok(diagnostic.span.start >= 0);
-        assert.ok(diagnostic.span.end >= diagnostic.span.start);
-        assert.ok(diagnostic.span.end <= prefix.length);
+      const { symbols, diagnostics, comments } = JSON.parse(analyze(prefix));
+      assertRanges(prefix, symbols);
+      for (const { span } of [...diagnostics, ...comments]) {
+        assert.ok(span.start >= 0 && span.start <= span.end && span.end <= prefix.length);
       }
+      for (const { span, text } of comments) assert.equal(prefix.slice(span.start, span.end), text);
     }
   }
 });

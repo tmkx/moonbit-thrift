@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken } from 'vscode-languageserver/node';
-import { documentKey } from './navigation';
+import { documentKey } from './documents';
 
 const ignored = new Set(['.git', '.hg', '.svn', 'node_modules']);
 

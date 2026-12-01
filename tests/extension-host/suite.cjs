@@ -32,35 +32,7 @@ exports.run = async () => {
     symbols = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', document.uri);
     return symbols?.[0]?.name === 'User';
   }, 'The VS Code outline did not receive MoonBit symbols.');
-  assert.equal(symbols[0].selectionRange.start.line, 1);
-  assert.equal(symbols[0].selectionRange.start.character, 7);
-  assert.equal(symbols[0].children[0].name, 'name');
-  assert.equal(symbols[0].children[1].name, 'namespace');
-  await waitUntil(async () => (await hoverText(document, document.getText().indexOf('User'))).includes('中文 😀'), 'Struct documentation did not appear on hover.');
-  await waitUntil(async () => (await hoverText(document, document.getText().indexOf('string name') + 7)).includes('Display name.'), 'Field documentation did not appear on hover.');
-  await waitUntil(async () => (await hoverText(document, document.getText().indexOf('string namespace') + 7)).includes('Marketplace namespace.'), 'Keyword field documentation did not appear on hover.');
-
-  const fieldOffset = document.getText().indexOf('string namespace') + 'string '.length;
-  async function replaceField(previous, name) {
-    const edit = new vscode.WorkspaceEdit();
-    edit.replace(document.uri, new vscode.Range(document.positionAt(fieldOffset), document.positionAt(fieldOffset + previous.length)), name);
-    assert.ok(await vscode.workspace.applyEdit(edit));
-  }
-  await replaceField('namespace', 'name');
-  await waitUntil(() => vscode.languages.getDiagnostics(document.uri).some((item) => item.code === 'duplicate-field-name' && document.getText(item.range) === 'name'), 'The VS Code Problems panel did not highlight the duplicate field name.');
-  await replaceField('name', 'namespace');
-  await waitUntil(() => vscode.languages.getDiagnostics(document.uri).length === 0, 'The duplicate diagnostic did not clear after renaming the field.');
-
-  const edit = new vscode.WorkspaceEdit();
-  const closingLine = document.lineCount - 1;
-  edit.delete(document.uri, new vscode.Range(closingLine, 0, closingLine, 1));
-  assert.ok(await vscode.workspace.applyEdit(edit));
-  await waitUntil(() => vscode.languages.getDiagnostics(document.uri).some((item) => item.source === 'moonbit-thrift' && item.message === "Expected '}'."), 'The VS Code Problems panel did not receive a syntax diagnostic.');
-
-  const fix = new vscode.WorkspaceEdit();
-  fix.insert(document.uri, new vscode.Position(closingLine, 0), '}');
-  assert.ok(await vscode.workspace.applyEdit(fix));
-  await waitUntil(() => vscode.languages.getDiagnostics(document.uri).length === 0, 'The syntax diagnostic did not clear after fixing the document.');
+  assert.deepEqual(symbols[0].children.map((field) => field.name), ['name', 'namespace']);
   await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 
   const directory = await mkdtemp(join(tmpdir(), 'mbt-nav-'));
@@ -71,7 +43,7 @@ exports.run = async () => {
     const service = await vscode.workspace.openTextDocument(vscode.Uri.file(join(directory, 'service.thrift')));
     await vscode.window.showTextDocument(service);
     const targetUri = vscode.Uri.file(join(directory, 'types.thrift'));
-    for (const [needle, shift, line] of [['types.thrift', 0, 0], ['types.Req', 0, 0], ['types.Req', 'types.'.length, 1], ['types.Resp', 'types.'.length, 2]]) {
+    for (const [needle, shift, line] of [['types.Req', 0, 0], ['types.Req', 'types.'.length, 1]]) {
       let targets;
       await waitUntil(async () => {
         targets = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', service.uri, service.positionAt(source.indexOf(needle) + shift));
@@ -82,7 +54,6 @@ exports.run = async () => {
       assert.equal(selection.start.line, line);
       assert.equal(selection.start.character, line === 0 ? 0 : 7);
     }
-    await waitUntil(async () => (await hoverText(service, source.indexOf('types.Req'))).includes('中文 😀'), 'Imported request documentation did not appear on hover.');
     await waitUntil(async () => (await hoverText(service, source.indexOf('types.Resp'))).includes('Response documentation.'), 'Imported response documentation did not appear on hover.');
     const typeOffset = source.indexOf('types.Req');
     const suggestions = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', service.uri, service.positionAt(typeOffset + 'types.'.length), '.');
@@ -91,18 +62,6 @@ exports.run = async () => {
     const replacement = request.range.replacing ?? request.range;
     assert.equal(service.getText(replacement), 'types.Req');
     const target = await vscode.workspace.openTextDocument(targetUri);
-    const edit = new vscode.WorkspaceEdit();
-    edit.insert(targetUri, new vscode.Position(0, 0), '// unsaved\n');
-    assert.ok(await vscode.workspace.applyEdit(edit));
-    await waitUntil(async () => {
-      const targets = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', service.uri, service.positionAt(source.indexOf('types.Resp') + 'types.'.length));
-      return (targets?.[0]?.targetSelectionRange ?? targets?.[0]?.range)?.start.line === 3;
-    }, 'Definition navigation did not follow unsaved target changes.');
-    const commentStart = target.getText().indexOf('Response documentation.');
-    const commentEdit = new vscode.WorkspaceEdit();
-    commentEdit.replace(targetUri, new vscode.Range(target.positionAt(commentStart), target.positionAt(commentStart + 'Response documentation.'.length)), 'Unsaved response documentation.');
-    assert.ok(await vscode.workspace.applyEdit(commentEdit));
-    await waitUntil(async () => (await hoverText(service, source.indexOf('types.Resp'))).includes('Unsaved response documentation.'), 'Hover did not follow unsaved comment changes.');
     const rename = new vscode.WorkspaceEdit();
     const response = target.getText().indexOf('struct Resp') + 'struct '.length;
     rename.replace(target.uri, new vscode.Range(target.positionAt(response), target.positionAt(response + 'Resp'.length)), 'Renamed');
@@ -113,7 +72,7 @@ exports.run = async () => {
     await waitUntil(() => vscode.languages.getDiagnostics(service.uri).length === 0, 'The dependent file diagnostic did not clear after reverting the include.');
     await vscode.window.showTextDocument(service);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
-    console.log('Extension host smoke test passed: automatic activation, outline, diagnostics, navigation, and struct documentation hover.');
+    console.log('Extension host smoke test passed: activation, outline, definition, hover, completion, and dependent diagnostics.');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

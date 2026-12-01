@@ -3,8 +3,8 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CompletionItemKind, type CancellationToken, type CompletionItem } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import type { Analysis, CompletionQuery, CoreSymbol } from './core';
-import type { DefinitionProvider } from './navigation';
+import type { CompletionQuery, CoreSymbol } from './core';
+import { documentRange, type DocumentStore } from './documents';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   typedef: CompletionItemKind.TypeParameter,
@@ -34,7 +34,7 @@ async function includePaths(
   const stem = prefix.slice(slash).toLowerCase();
   const roots = isAbsolute(parent) ? [parent] : [dirname(fileURLToPath(source.uri)), ...directories];
   const parents = new Set(roots.map((root) => resolve(root, parent)));
-  const range = { start: source.positionAt(query.span.start), end: source.positionAt(query.span.end) };
+  const range = documentRange(source, query.span);
   const rawPrefix = source.getText().slice(query.span.start, offset);
   const items = new Map<string, CompletionItem>();
   for (const directory of parents) {
@@ -64,13 +64,12 @@ export async function complete(
   source: TextDocument,
   offset: number,
   query: CompletionQuery,
-  analysisFor: (document: TextDocument) => Analysis,
-  definitions: DefinitionProvider,
+  store: DocumentStore,
   directories: readonly string[],
   cancellation: CancellationToken,
 ): Promise<CompletionItem[]> {
   if (query.kind === 'include') return includePaths(source, offset, query, directories, cancellation);
-  const range = { start: source.positionAt(query.span.start), end: source.positionAt(query.span.end) };
+  const range = documentRange(source, query.span);
   const prefix = query.prefix.toLowerCase();
   const items = new Map<string, CompletionItem>();
   function add(label: string, kind: CompletionItemKind, documentation?: string): void {
@@ -83,12 +82,12 @@ export async function complete(
   function addSymbols(symbols: CoreSymbol[], qualifier = ''): void {
     for (const symbol of symbols) {
       const kind = symbolKinds[symbol.kind];
-      if (kind === undefined || (query.kind === 'service') !== (symbol.kind === 'service')) continue;
+      if (kind === undefined || symbol.reference_kind !== query.kind) continue;
       if (symbol.name === '<missing>' || (!qualifier && symbol.name === query.exclude)) continue;
       add(qualifier + symbol.name, kind, symbol.documentation || undefined);
     }
   }
-  const analysis = analysisFor(source);
+  const analysis = store.analyze(source);
   addSymbols(analysis.symbols);
   // Navigation cannot resolve a prefix shared by different include paths.
   const includes = new Map<string, string | null>();
@@ -100,9 +99,9 @@ export async function complete(
     const qualifier = `${name}.`;
     const candidate = qualifier.toLowerCase();
     if (!path || (!candidate.startsWith(prefix) && !prefix.startsWith(candidate))) continue;
-    const target = await definitions.includedAnalysis(source, path, directories, cancellation);
+    const target = await store.resolveInclude(source, path, directories, cancellation);
     if (cancellation.isCancellationRequested) return [];
-    if (target) addSymbols(target.symbols, qualifier);
+    if (target) addSymbols(target.analysis.symbols, qualifier);
   }
   return [...items.values()];
 }

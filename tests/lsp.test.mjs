@@ -65,17 +65,17 @@ async function startServer(t, initialize = {}, configuration) {
     },
     ...initialize,
   });
-  assert.equal(initialized.capabilities.positionEncoding, 'utf-16');
-  assert.equal(initialized.capabilities.definitionProvider, true);
-  assert.equal(initialized.capabilities.hoverProvider, true);
-  assert.deepEqual(initialized.capabilities.completionProvider.triggerCharacters, ['.', '/', '"', "'"]);
   await connection.sendNotification('initialized', {});
-  return { connection, diagnostics, nextDiagnostics: (predicate) => diagnostics(predicate, messages.length) };
+  return { connection, capabilities: initialized.capabilities, diagnostics, published: messages, nextDiagnostics: (predicate) => diagnostics(predicate, messages.length) };
 }
 
-test('LSP lifecycle: diagnose edits, serve fresh outline, recover, and clear on close', { timeout: 15000 }, async (t) => {
-  const { connection, diagnostics } = await startServer(t);
-  const uri = 'file:///tmp/moonbit-thrift-lsp-test.thrift';
+test('LSP lifecycle keeps the outline and diagnostics current across rapid edits and close', { timeout: 15000 }, async (t) => {
+  const { connection, capabilities, diagnostics, published } = await startServer(t);
+  assert.equal(capabilities.positionEncoding, 'utf-16');
+  assert.equal(capabilities.definitionProvider, true);
+  assert.equal(capabilities.hoverProvider, true);
+  assert.deepEqual(capabilities.completionProvider.triggerCharacters, ['.', '/', '"', "'"]);
+  const uri = 'untitled:lifecycle';
   const source = '// 中文 😀\r\nstruct User {\r\n  1: string name\r\n}\r\n';
   await connection.sendNotification('textDocument/didOpen', {
     textDocument: { uri, languageId: 'thrift', version: 1, text: source },
@@ -98,15 +98,20 @@ test('LSP lifecycle: diagnose edits, serve fresh outline, recover, and clear on 
 
   await connection.sendNotification('textDocument/didChange', {
     textDocument: { uri, version: 3 },
+    contentChanges: [{ text: 'struct Intermediate {' }],
+  });
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri, version: 4 },
     contentChanges: [{ text: 'struct Renamed { 1: i64 id }' }],
   });
   const renamed = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
   assert.equal(renamed[0].name, 'Renamed');
-  assert.deepEqual((await diagnostics((item) => item.version === 3)).diagnostics, []);
+  assert.deepEqual((await diagnostics((item) => item.version === 4)).diagnostics, []);
 
   await connection.sendNotification('textDocument/didClose', { textDocument: { uri } });
   assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === undefined)).diagnostics, []);
   assert.deepEqual(await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } }), []);
+  assert.deepEqual(published.map((item) => item.version), [1, 2, 4, undefined]);
 });
 
 test('LSP highlights duplicate fields and clears diagnostics after an incremental edit', { timeout: 15000 }, async (t) => {
@@ -129,19 +134,6 @@ test('LSP highlights duplicate fields and clears diagnostics after an incrementa
     contentChanges: [{ range: nameRange, text: 'other' }, { range: idRange, text: '2' }],
   });
   assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics, []);
-});
-
-test('LSP accepts namespace fields and exposes their outline and documentation', { timeout: 15000 }, async (t) => {
-  const { connection, diagnostics } = await startServer(t);
-  const uri = 'untitled:marketplace-skill';
-  const source = 'struct MarketplaceSkill {\n    1: required i64 id,\n    2: required string identifier,\n    /** Marketplace namespace. */\n    3: required string namespace,\n}';
-  await open(connection, uri, source);
-  assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics, []);
-  const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
-  assert.equal(symbols.length, 1);
-  assert.deepEqual(symbols[0].children.map((field) => field.name), ['id', 'identifier', 'namespace']);
-  const result = await hover(connection, uri, source, 'string namespace', 7);
-  assert.equal(result.contents.value, '```thrift\nstring namespace\n```\n\nMarketplace namespace.');
 });
 
 async function fixture(t, files) {
@@ -288,7 +280,7 @@ test('LSP finds and renames only references bound to the selected declaration', 
     workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
     capabilities: { workspace: { workspaceEdit: { documentChanges: true } } },
   });
-  const edited = api + '\nstruct Extra { 1: types.Entry buffered }';
+  const edited = api + '\nstruct Extra { 1: types /* comment */ . Entry buffered }';
   await open(connection, uri, edited, 4);
   const start = position(edited, 'Entry> read');
   const point = { textDocument: { uri }, position: start };
@@ -501,13 +493,16 @@ test('LSP refreshes missing includes, disk edits, and higher-priority include ca
 
 test('LSP revalidates diagnostics when scoped include paths change', { timeout: 15000 }, async (t) => {
   const source = 'include "types.thrift" struct Api { 1: types.Payload body }';
-  const root = await fixture(t, { 'workspace/api.thrift': source, 'shared/types.thrift': 'struct Payload {}' });
+  const shared = 'struct Payload {}';
+  const alternative = '// Other include root.\nstruct Payload {}';
+  const root = await fixture(t, { 'workspace/src/api.thrift': source, 'shared/types.thrift': shared, 'other/types.thrift': alternative });
   const workspace = pathToFileURL(join(root, 'workspace')).href;
-  const uri = pathToFileURL(join(root, 'workspace/api.thrift')).href;
+  const sharedRoot = pathToFileURL(join(root, 'shared')).href;
+  const uri = pathToFileURL(join(root, 'workspace/src/api.thrift')).href;
   let paths = [];
   const { connection, diagnostics, nextDiagnostics } = await startServer(t, {
-    workspaceFolders: [{ uri: workspace, name: 'workspace' }],
-    capabilities: { workspace: { configuration: true } },
+    workspaceFolders: [{ uri: workspace, name: 'workspace' }, { uri: sharedRoot, name: 'shared' }],
+    capabilities: { workspace: { configuration: true }, textDocument: { definition: { linkSupport: true } } },
   }, ({ items }) => items.map(({ scopeUri }) => {
     assert.equal(scopeUri, uri);
     return { includePaths: paths };
@@ -519,21 +514,9 @@ test('LSP revalidates diagnostics when scoped include paths change', { timeout: 
   paths = ['../shared'];
   await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
   await refreshed;
-});
-
-test('LSP definitions cover local req/resp, typedefs, nested containers, throws, and inheritance', { timeout: 15000 }, async (t) => {
-  const { connection } = await startServer(t);
-  const uri = 'untitled:local-types';
-  const source = '// 中文 😀\r\nstruct Req {}\r\nstruct Resp {}\r\ntypedef Req ReqAlias\r\nexception Failure {}\r\nservice Base {}\r\nservice Api extends Base { Resp execute(1: Req req, 2: ReqAlias alias, 3: list<Req> batch) throws (1: Failure failure) }\r\nconst string TEXT = "Resp Req"';
-  await open(connection, uri, source);
-  for (const [needle, name] of [['Resp execute', 'Resp'], ['Req req', 'Req'], ['ReqAlias alias', 'ReqAlias'], ['Req> batch', 'Req'], ['Failure failure', 'Failure'], ['Base { Resp', 'Base'], ['Req ReqAlias', 'Req']]) {
-    assertTarget(await definition(connection, uri, source, needle), uri, source, name);
-  }
-  const end = position(source, 'Req req');
-  end.character += 3;
-  assertTarget(await connection.sendRequest('textDocument/definition', { textDocument: { uri }, position: end }), uri, source, 'Req');
-  assert.deepEqual(await definition(connection, uri, source, 'execute'), []);
-  assert.deepEqual(await definition(connection, uri, source, '"Resp Req"'), []);
+  assertTarget(await definition(connection, uri, source, 'types.Payload', 'types.'.length), pathToFileURL(join(root, 'shared/types.thrift')).href, shared, 'Payload');
+  paths = [join(root, 'other')];
+  assertTarget(await definition(connection, uri, source, 'types.Payload', 'types.'.length), pathToFileURL(join(root, 'other/types.thrift')).href, alternative, 'Payload');
 });
 
 test('LSP includes and imported req/resp resolve unopened files with spaces and UTF-16 ranges', { timeout: 15000 }, async (t) => {
@@ -563,7 +546,7 @@ test('LSP includes and imported req/resp resolve unopened files with spaces and 
   }
 });
 
-test('LSP definitions use unsaved target buffers and refresh changed or deleted disk files', { timeout: 15000 }, async (t) => {
+test('LSP definitions and hover share the latest included file or open buffer', { timeout: 15000 }, async (t) => {
   const source = 'include "types.thrift" service Api { types.Resp execute() }';
   const disk = 'struct Resp {}';
   const root = await fixture(t, { 'service.thrift': source, 'types.thrift': disk });
@@ -573,12 +556,14 @@ test('LSP definitions use unsaved target buffers and refresh changed or deleted 
   const { connection } = await startServer(t);
   await open(connection, uri, source);
   assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), targetUri, disk, 'Resp');
-  const changed = '// changed on disk\n\nstruct Resp {}';
+  const changed = '// changed on disk\n// Still attached to the declaration.\nstruct Resp {}';
   await writeFile(targetPath, changed);
   assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), targetUri, changed, 'Resp');
+  assert.ok((await hover(connection, uri, source, 'types.Resp')).contents.value.includes('changed on disk'));
   const unsaved = '// unsaved\nstruct Resp {}';
   await open(connection, targetUri, unsaved);
   assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), targetUri, unsaved, 'Resp');
+  assert.ok((await hover(connection, uri, source, 'types.Resp')).contents.value.includes('unsaved'));
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri: targetUri, version: 2 }, contentChanges: [{ text: 'struct Renamed {}' }] });
   assert.deepEqual(await definition(connection, uri, source, 'types.Resp', 'types.'.length), []);
   const prefix = await definition(connection, uri, source, 'types.Resp');
@@ -589,24 +574,6 @@ test('LSP definitions use unsaved target buffers and refresh changed or deleted 
   await unlink(targetPath);
   assert.deepEqual(await definition(connection, uri, source, 'types.Resp', 'types.'.length), []);
   assert.deepEqual(await definition(connection, uri, source, 'types.thrift'), []);
-});
-
-test('LSP supports include paths scoped to the containing workspace and live configuration changes', { timeout: 15000 }, async (t) => {
-  const source = 'include "types.thrift" service Api { types.Resp execute() }';
-  const root = await fixture(t, { 'client/src/service.thrift': source, 'shared/types.thrift': 'struct Resp {}', 'other/types.thrift': '// other\nstruct Resp {}' });
-  const uri = pathToFileURL(join(root, 'client/src/service.thrift')).href;
-  let paths = ['../shared'];
-  const { connection } = await startServer(t, {
-    workspaceFolders: [{ uri: pathToFileURL(join(root, 'client')).href, name: 'client' }, { uri: pathToFileURL(join(root, 'shared')).href, name: 'shared' }],
-    capabilities: { workspace: { configuration: true }, textDocument: { definition: { linkSupport: true } } },
-  }, ({ items }) => {
-    assert.equal(items[0].scopeUri, uri);
-    return items.map(() => ({ includePaths: paths }));
-  });
-  await open(connection, uri, source);
-  assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), pathToFileURL(join(root, 'shared/types.thrift')).href, 'struct Resp {}', 'Resp');
-  paths = [join(root, 'other')];
-  assertTarget(await definition(connection, uri, source, 'types.Resp', 'types.'.length), pathToFileURL(join(root, 'other/types.thrift')).href, '// other\nstruct Resp {}', 'Resp');
 });
 
 test('LSP typedef navigation works across cyclic includes without recursive file loading', { timeout: 15000 }, async (t) => {
@@ -653,28 +620,6 @@ test('LSP hover displays struct and field docs at declarations and type referenc
   assert.equal(await hover(connection, uri, source, 'string name'), null);
 });
 
-test('LSP hover refreshes imported struct comments from disk and unsaved buffers', { timeout: 15000 }, async (t) => {
-  const source = 'include "types.thrift" service Api { void execute(1: types.Req req) }';
-  const root = await fixture(t, { 'service.thrift': source, 'types.thrift': '/** Original payload. */\nstruct Req {}' });
-  const uri = pathToFileURL(join(root, 'service.thrift')).href;
-  const path = join(root, 'types.thrift');
-  const targetUri = pathToFileURL(path).href;
-  const { connection } = await startServer(t);
-  await open(connection, uri, source);
-  const original = await hover(connection, uri, source, 'types.Req');
-  assert.ok(original.contents.value.includes('Original payload.'));
-  await writeFile(path, '// Updated on disk.\nstruct Req {}');
-  assert.ok((await hover(connection, uri, source, 'types.Req')).contents.value.includes('Updated on disk.'));
-  await open(connection, targetUri, '/** Unsaved buffer. */\nstruct Req {}');
-  assert.ok((await hover(connection, uri, source, 'types.Req')).contents.value.includes('Unsaved buffer.'));
-  await connection.sendNotification('textDocument/didChange', { textDocument: { uri: targetUri, version: 2 }, contentChanges: [{ text: '// Revised buffer.\nstruct Req {}' }] });
-  assert.ok((await hover(connection, uri, source, 'types.Req')).contents.value.includes('Revised buffer.'));
-  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: targetUri } });
-  assert.ok((await hover(connection, uri, source, 'types.Req')).contents.value.includes('Updated on disk.'));
-  await unlink(path);
-  assert.equal(await hover(connection, uri, source, 'types.Req'), null);
-});
-
 test('LSP hover supports include search paths and plaintext clients', { timeout: 15000 }, async (t) => {
   const source = 'include "types.thrift" service Api { types.Req execute() }';
   const root = await fixture(t, { 'src/service.thrift': source, 'shared/types.thrift': '# Shared payload.\nstruct Req {}' });
@@ -688,26 +633,4 @@ test('LSP hover supports include search paths and plaintext clients', { timeout:
   const result = await hover(connection, uri, source, 'types.Req');
   assert.deepEqual(result.contents, { kind: 'plaintext', value: 'struct Req\n\nShared payload.' });
   assert.equal(await hover(connection, uri, source, 'types.thrift'), null);
-});
-
-test('LSP hover keeps trailing and detached comments out of subsequent structs', { timeout: 15000 }, async (t) => {
-  const source = 'struct First {} // First only.\n\n// Detached note.\n\nstruct Second {}\n// Attached note.\nstruct Third {}';
-  const uri = 'untitled:comment-ownership';
-  const { connection } = await startServer(t);
-  await open(connection, uri, source);
-  assert.ok((await hover(connection, uri, source, 'First {}')).contents.value.includes('First only.'));
-  assert.equal((await hover(connection, uri, source, 'Second {}')).contents.value, '```thrift\nstruct Second\n```');
-  assert.ok((await hover(connection, uri, source, 'Third {}')).contents.value.includes('Attached note.'));
-});
-
-test('LSP publishes only the latest version after rapid edits and handles untitled documents', { timeout: 15000 }, async (t) => {
-  const { connection, diagnostics } = await startServer(t);
-  const uri = 'untitled:Untitled-1';
-  await connection.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: 'thrift', version: 1, text: '' } });
-  await diagnostics((item) => item.version === 1);
-  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: 'struct Broken {' }] });
-  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 3 }, contentChanges: [{ text: 'struct Ready {}' }] });
-  assert.deepEqual((await diagnostics((item) => item.version === 3)).diagnostics, []);
-  const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
-  assert.equal(symbols[0].name, 'Ready');
 });

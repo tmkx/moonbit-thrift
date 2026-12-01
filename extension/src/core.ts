@@ -20,9 +20,12 @@ export interface CoreDiagnostic {
   span: Span;
 }
 
+export type ReferenceKind = 'type' | 'service';
+
 export interface CoreSymbol {
   name: string;
   kind: SymbolKind;
+  reference_kind?: ReferenceKind | null;
   detail: string;
   span: Span;
   selection: Span;
@@ -33,7 +36,7 @@ export interface CoreSymbol {
 
 export interface CoreReference {
   name: string;
-  kind: 'type' | 'service';
+  kind: ReferenceKind;
   span: Span;
   imported?: { path: string; name: string; prefix_span: Span; name_span: Span } | null;
 }
@@ -83,6 +86,10 @@ export interface CompletionQuery {
 
 export function analyzeDocument(source: string): Analysis {
   return JSON.parse(analyze(source)) as Analysis;
+}
+
+export function isDeclarationName(name: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !analyzeDocument(`struct ${name} {}`).diagnostics.length;
 }
 
 export function queryCompletion(source: string, offset: number): CompletionQuery | null {

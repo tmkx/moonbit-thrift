@@ -1,27 +1,47 @@
 import { stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { SymbolKind, type CancellationToken, type SymbolInformation } from 'vscode-languageserver/node';
+import { SymbolKind, type CancellationToken, type DocumentSymbol, type SymbolInformation } from 'vscode-languageserver/node';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CoreSymbol } from './core';
-import { documentKey, type DefinitionProvider, type DocumentAnalysis } from './navigation';
+import { documentKey, documentRange, type DocumentStore, type DocumentAnalysis } from './documents';
 import { workspaceThriftFiles } from './workspace';
 
-const kinds: Partial<Record<CoreSymbol['kind'], SymbolKind>> = {
+const symbolKinds: Record<CoreSymbol['kind'], SymbolKind> = {
+  include: SymbolKind.File,
+  namespace: SymbolKind.Namespace,
   typedef: SymbolKind.TypeParameter,
   const: SymbolKind.Constant,
   enum: SymbolKind.Enum,
+  'enum-member': SymbolKind.EnumMember,
   struct: SymbolKind.Struct,
   union: SymbolKind.Struct,
   exception: SymbolKind.Class,
   service: SymbolKind.Interface,
+  method: SymbolKind.Method,
+  field: SymbolKind.Field,
+  parameter: SymbolKind.Variable,
+  throw: SymbolKind.Variable,
 };
+
+function documentSymbol(document: TextDocument, symbol: CoreSymbol): DocumentSymbol {
+  return {
+    name: symbol.name,
+    detail: symbol.detail,
+    kind: symbolKinds[symbol.kind],
+    range: documentRange(document, symbol.span),
+    selectionRange: documentRange(document, symbol.selection),
+    children: symbol.children.map((child) => documentSymbol(document, child)),
+  };
+}
+
+export function documentSymbols({ document, analysis }: DocumentAnalysis): DocumentSymbol[] {
+  return analysis.symbols.map((symbol) => documentSymbol(document, symbol));
+}
 
 function indexing({ document, analysis }: DocumentAnalysis): SymbolInformation[] {
   return analysis.symbols.flatMap((symbol) => {
-    const kind = kinds[symbol.kind];
-    if (kind === undefined || symbol.name === '<missing>') return [];
-    const start = document.positionAt(symbol.selection.start);
-    const end = document.positionAt(symbol.selection.end);
-    return [{ name: symbol.name, kind, location: { uri: document.uri, range: { start, end } } }];
+    if (symbol.kind === 'include' || symbol.kind === 'namespace' || symbol.name === '<missing>') return [];
+    return [{ name: symbol.name, kind: symbolKinds[symbol.kind], location: { uri: document.uri, range: documentRange(document, symbol.selection) } }];
   });
 }
 
@@ -42,7 +62,7 @@ export class WorkspaceSymbols {
     query: string,
     folders: readonly string[],
     opened: Iterable<string>,
-    definitions: DefinitionProvider,
+    store: DocumentStore,
     cancellation: CancellationToken,
   ): Promise<SymbolInformation[]> {
     const open = new Set([...opened].map(documentKey));
@@ -55,7 +75,7 @@ export class WorkspaceSymbols {
       const key = documentKey(uri);
       let symbols: SymbolInformation[];
       if (open.has(key)) {
-        const loaded = await definitions.load(uri);
+        const loaded = await store.load(uri);
         symbols = loaded ? indexing(loaded) : [];
       } else {
         const info = await stat(fileURLToPath(uri)).catch(() => null);
@@ -65,7 +85,7 @@ export class WorkspaceSymbols {
         if (cached?.stamp === stamp) {
           symbols = cached.symbols;
         } else {
-          const loaded = await definitions.load(uri);
+          const loaded = await store.load(uri);
           if (!loaded || cancellation.isCancellationRequested) continue;
           symbols = indexing(loaded);
           this.index.set(key, { stamp, symbols });

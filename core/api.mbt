@@ -18,6 +18,7 @@ pub(all) struct Diagnostic {
 pub(all) struct Symbol {
   name : String
   kind : String
+  reference_kind : String?
   detail : String
   span : Span
   selection : Span

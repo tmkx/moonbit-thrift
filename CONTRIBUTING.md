@@ -29,7 +29,7 @@ The build compiles the MoonBit core to JavaScript and bundles the VS Code extens
 | `npm test` | Formatting and types, MoonBit core tests, compiled JavaScript tests, TextMate grammar tests, and LSP integration tests |
 | `npm run test:extension` | Automatic activation, outline, diagnostics, navigation, documentation hover, and completion in VS Code |
 
-The LSP tests start the actual language server over stdio. They cover document synchronization, diagnostics, document symbols, definition and hover requests, include search paths, unsaved target buffers, changed or deleted disk files, cyclic includes, and cleanup when documents close. Hover tests also cover documentation ownership, Unicode positions, and Markdown/plaintext negotiation.
+The LSP tests start the actual language server over stdio. They focus on request and response behavior, document versions and cleanup, configuration, and cross-file changes. The MoonBit tests cover grammar, error recovery, and documentation ownership. The extension host smoke test checks that VS Code activates the extension and wires up the editor providers.
 
 The extension host tests use an isolated VS Code profile and open a temporary VS Code window. On macOS, they use an installed copy of VS Code when available; otherwise, the test runner downloads VS Code. Set `VSCODE_EXECUTABLE_PATH` to use a specific executable.
 
@@ -74,7 +74,7 @@ VS Code extension (TypeScript)
 
 ### Core Interface
 
-`analyze(source: string): string` returns JSON containing `diagnostics`, `symbols`, `includes`, `references`, and `comments`. All ranges use UTF-16 offsets, with an inclusive `start` and an exclusive `end`. TypeScript converts these offsets to LSP positions using `TextDocument.positionAt`.
+`parser.mbt` owns token traversal, type and value parsing, and the parse entry point. `declarations.mbt` owns declaration and member grammar. `analyze(source: string): string` returns JSON containing `diagnostics`, `symbols`, `includes`, `references`, and `comments`; the core marks symbols that can be referenced as a type or a service. All ranges use UTF-16 offsets, with an inclusive `start` and an exclusive `end`. The TypeScript document store converts these offsets to LSP positions.
 
 `definitionQuery(analysisJson, offset)` finds the reference at the cursor and returns a local declaration or a query for an included file. `definitionTarget(symbolsJson, name, kind)` resolves that query against the target file's declarations. Both functions return a JSON object or `null`; identifier matching and include prefix resolution remain in MoonBit.
 
@@ -112,7 +112,7 @@ Custom type references use `entity.name.type.thrift` in returns, parameters, rec
 
 ### Definition Navigation
 
-Definition and hover requests share the same target-file loader. The TypeScript layer reads only the target file requested by MoonBit. It prefers open editor buffers, including unsaved changes, over disk contents. Unopened files are reread when requested, and their analysis is reused when the contents have not changed. The disk analysis cache holds at most 64 files.
+`documents.ts` owns the document caches and file loading. It prefers open editor buffers, including unsaved changes, and caches by buffer identity and version so a reopened file does not reuse the previous buffer. Unopened files are reread when requested, and their analysis is reused when the contents have not changed. The disk analysis cache holds at most 64 files. In `navigation.ts`, definition and hover use the MoonBit cursor queries; diagnostics, references, and quick fixes share a request-scoped resolver that reuses declaration lookups and include results.
 
 Include resolution first searches the including file's directory, then the directories configured in `moonbitThrift.includePaths`. Relative configured paths use the containing workspace folder. References use the included filename as their prefix, independent of `namespace` declarations.
 

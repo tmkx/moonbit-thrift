@@ -1,12 +1,13 @@
 import { basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
-import { analyzeDocument, type CoreReference, type CoreSymbol, type Span } from './core';
-import { documentKey, type DefinitionProvider, type DocumentAnalysis } from './navigation';
+import { isDeclarationName, type CoreSymbol, type Span } from './core';
+import { documentKey, documentRange, type DocumentAnalysis } from './documents';
+import type { ReferenceResolver } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
 function edit({ document }: DocumentAnalysis, span: Span, newText: string): TextEdit {
-  return { range: { start: document.positionAt(span.start), end: document.positionAt(span.end) }, newText };
+  return { range: documentRange(document, span), newText };
 }
 
 function eol(text: string): string {
@@ -27,10 +28,14 @@ function includeEdit(source: DocumentAnalysis, path: string): TextEdit {
   return edit(source, { start, end: start }, `include "${escaped}"${newline}${append ? '' : newline}`);
 }
 
-function hasName(symbol: CoreSymbol, ref: CoreReference, name: string, isThrow: boolean): boolean {
-  if (symbol.name !== name) return false;
-  if (ref.kind === 'service') return symbol.kind === 'service';
-  return isThrow ? symbol.kind === 'exception' : ['struct', 'union', 'exception', 'enum', 'typedef'].includes(symbol.kind);
+const includePrefix = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
+
+function canUse(symbol: CoreSymbol | undefined, isThrow: boolean): boolean {
+  return !!symbol && (!isThrow || symbol.kind === 'exception');
+}
+
+export function isUnresolvedDiagnostic(diagnostic: Diagnostic): boolean {
+  return diagnostic.source === 'moonbit-thrift' && (diagnostic.code === 'unresolved-type' || diagnostic.code === 'unresolved-service');
 }
 
 export async function quickFixes(
@@ -38,41 +43,42 @@ export async function quickFixes(
   selected: Diagnostic[],
   folders: readonly string[],
   opened: Iterable<string>,
-  definitions: DefinitionProvider,
-  directories: string[],
+  resolver: ReferenceResolver,
   cancellation: CancellationToken,
 ): Promise<CodeAction[]> {
   const actions: CodeAction[] = [];
-  const { analysis, document } = source;
+  const scope = resolver.scope(source);
+  const { analysis, document } = scope;
   let files: Promise<string[]> | undefined;
   for (const diagnostic of selected) {
     if (cancellation.isCancellationRequested) return [];
-    if (diagnostic.source !== 'moonbit-thrift' || !['unresolved-type', 'unresolved-service'].includes(String(diagnostic.code))) continue;
+    if (!isUnresolvedDiagnostic(diagnostic)) continue;
     const start = document.offsetAt(diagnostic.range.start);
     const end = document.offsetAt(diagnostic.range.end);
-    const ref = analysis.references.find((reference) => reference.span.start === start && reference.span.end === end && diagnostic.code === `unresolved-${reference.kind}`);
-    if (!ref || analysis.symbols.some((symbol) => hasName(symbol, ref, ref.name, false))) continue;
+    const ref = scope.referenceStartingAt(start);
+    if (!ref || ref.span.end !== end || diagnostic.code !== `unresolved-${ref.kind}` || scope.find(ref.kind, ref.name)) continue;
     const isThrow = analysis.symbols.some((symbol) => symbol.kind === 'service' && symbol.children.some((method) =>
       method.children.some((field) => field.kind === 'throw' && field.type_span?.start === start)));
     const declaration = ref.kind === 'service' ? 'service' : isThrow ? 'exception' : 'struct';
     const candidates: CodeAction[] = [];
     const createIn = ref.imported
-      ? await definitions.resolveInclude(document, ref.imported.path, directories, cancellation)
-      : source;
+      ? await resolver.include(scope, ref.imported.path)
+      : scope;
     const name = ref.imported?.name ?? ref.name;
     const action = (title: string, target: DocumentAnalysis, edits: TextEdit[]): CodeAction => ({
       title, kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], edit: { changes: { [target.document.uri]: edits } },
     });
     if (!ref.imported && document.uri.startsWith('file:')) {
+      const qualified = ref.name.includes('.');
       // Prefer an already included declaration before scanning the workspace for another file.
       for (const entry of analysis.includes) {
-        if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(entry.prefix) || ref.name.includes('.')) continue;
+        if (qualified || !includePrefix.test(entry.prefix)) continue;
         if (analysis.includes.some((other) => other.prefix === entry.prefix && other.path !== entry.path)) continue;
-        const target = await definitions.resolveInclude(document, entry.path, directories, cancellation);
-        if (target?.analysis.symbols.some((symbol) => hasName(symbol, ref, ref.name, isThrow))) {
-          const qualified = `${entry.prefix}.${ref.name}`;
-          if (!analysis.symbols.some((symbol) => hasName(symbol, ref, qualified, false)) && !candidates.some((item) => item.title === `Use '${qualified}'`)) {
-            candidates.push(action(`Use '${qualified}'`, source, [edit(source, ref.span, qualified)]));
+        const target = await resolver.include(scope, entry.path);
+        if (canUse(target?.find(ref.kind, ref.name), isThrow)) {
+          const qualifiedName = `${entry.prefix}.${ref.name}`;
+          if (!scope.find(ref.kind, qualifiedName) && !candidates.some((item) => item.title === `Use '${qualifiedName}'`)) {
+            candidates.push(action(`Use '${qualifiedName}'`, source, [edit(source, ref.span, qualifiedName)]));
           }
         }
       }
@@ -83,14 +89,13 @@ export async function quickFixes(
         if (!uri.startsWith('file:') || documentKey(uri) === documentKey(document.uri)) continue;
         const path = fileURLToPath(uri);
         const prefix = basename(path, '.thrift');
-        if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(prefix) || analysis.includes.some((entry) => entry.prefix === prefix)) continue;
-        const qualified = ref.name.includes('.');
+        if (!includePrefix.test(prefix) || analysis.includes.some((entry) => entry.prefix === prefix)) continue;
         if (qualified && !ref.name.startsWith(`${prefix}.`)) continue;
         const member = qualified ? ref.name.slice(prefix.length + 1) : ref.name;
         const replacement = `${prefix}.${member}`;
-        if (analysis.symbols.some((symbol) => hasName(symbol, ref, replacement, false))) continue;
-        const target = await definitions.load(uri);
-        if (!target?.analysis.symbols.some((symbol) => hasName(symbol, ref, member, isThrow))) continue;
+        if (scope.find(ref.kind, replacement)) continue;
+        const target = await resolver.load(uri);
+        if (!canUse(target?.find(ref.kind, member), isThrow)) continue;
         const include = relative(from, path).split(sep).join('/');
         const edits = [includeEdit(source, include)];
         if (!qualified) edits.push(edit(source, ref.span, replacement));
@@ -99,8 +104,7 @@ export async function quickFixes(
     }
     if (candidates.length === 1) candidates[0].isPreferred = true;
     actions.push(...candidates);
-    if (createIn && /^[A-Za-z_]\w*$/.test(name) && !createIn.analysis.symbols.some((symbol) => symbol.kind !== 'namespace' && symbol.kind !== 'include' && symbol.name === name) &&
-        !analyzeDocument(`${declaration} ${name} {}`).diagnostics.length) {
+    if (createIn && isDeclarationName(name) && !createIn.analysis.symbols.some((symbol) => symbol.kind !== 'namespace' && symbol.kind !== 'include' && symbol.name === name)) {
       const text = createIn.document.getText();
       const newline = eol(text);
       const separator = text.length ? (/[\r\n]$/.test(text) ? newline : newline + newline) : '';

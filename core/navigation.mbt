@@ -91,20 +91,7 @@ fn definition_symbol(
   kind : String,
 ) -> Symbol? {
   for symbol in symbols {
-    if symbol.name != name {
-      continue
-    }
-    let matches = if kind == "service" {
-      symbol.kind == "service"
-    } else if kind == "type" {
-      match symbol.kind {
-        "struct" | "union" | "exception" | "enum" | "typedef" => true
-        _ => false
-      }
-    } else {
-      false
-    }
-    if matches {
+    if symbol.name == name && symbol.reference_kind == Some(kind) {
       return Some(symbol)
     }
   }
