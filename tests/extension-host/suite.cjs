@@ -36,9 +36,9 @@ exports.run = async () => {
 
   const directory = await mkdtemp(join(vscode.workspace.workspaceFolders[0].uri.fsPath, 'mbt-nav-'));
   try {
-    const source = 'include "types.thrift"\nservice Api { types.Resp execute(1: types.Req req) }\nconst i32 BATCH = types.LIMIT\nservice Child extends Api {}';
+    const source = 'include "types.thrift"\nservice Api extends types.Base { types.Resp execute(1: types.Req req) }\nconst i32 BATCH = types.LIMIT\nservice Child extends Api {}';
     await writeFile(join(directory, 'service.thrift'), source);
-    const types = '// 中文 😀\r\ninclude "base.thrift"\r\nstruct Req { 1: base.Id id }\r\nstruct Resp {} // Response documentation.\r\nconst i32 LIMIT = 50';
+    const types = '// 中文 😀\r\ninclude "base.thrift"\r\nstruct Req { 1: base.Id id }\r\nstruct Resp {} // Response documentation.\r\nconst i32 LIMIT = 50\r\nservice Base {}';
     await writeFile(join(directory, 'base.thrift'), 'typedef i64 Id');
     await writeFile(join(directory, 'types.thrift'), types);
     const service = await vscode.workspace.openTextDocument(vscode.Uri.file(join(directory, 'service.thrift')));
@@ -71,11 +71,18 @@ exports.run = async () => {
     const replacement = request.range.replacing ?? request.range;
     assert.equal(service.getText(replacement), 'types.Req');
     const target = await vscode.workspace.openTextDocument(targetUri);
-    const rename = new vscode.WorkspaceEdit();
-    const response = target.getText().indexOf('struct Resp') + 'struct '.length;
-    rename.replace(target.uri, new vscode.Range(target.positionAt(response), target.positionAt(response + 'Resp'.length)), 'Renamed');
-    assert.ok(await vscode.workspace.applyEdit(rename));
+    const edit = new vscode.WorkspaceEdit();
+    const response = types.indexOf('struct Resp') + 'struct '.length;
+    edit.replace(target.uri, new vscode.Range(target.positionAt(response), target.positionAt(response + 'Resp'.length)), 'Renamed');
+    edit.insert(target.uri, target.positionAt(types.length - 1), ' void execute() ');
+    assert.ok(await vscode.workspace.applyEdit(edit));
     await waitUntil(() => vscode.languages.getDiagnostics(service.uri).some((item) => item.code === 'unresolved-type' && service.getText(item.range) === 'types.Resp'), 'An unsaved include edit did not update the dependent file diagnostics.');
+    const conflict = vscode.languages.getDiagnostics(service.uri).find((item) => item.code === 'duplicate-inherited-method-name');
+    assert.ok(conflict, 'An unsaved parent service edit did not produce an RPC conflict.');
+    assert.equal(service.getText(conflict.range), 'execute');
+    const related = conflict.relatedInformation?.[0];
+    assert.equal(related?.location.uri.toString(), targetUri.toString());
+    assert.equal(target.getText(related.location.range), 'execute');
     await vscode.window.showTextDocument(target);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     await waitUntil(() => vscode.languages.getDiagnostics(service.uri).length === 0, 'The dependent file diagnostic did not clear after reverting the include.');

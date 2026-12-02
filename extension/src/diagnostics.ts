@@ -1,21 +1,37 @@
 import { unwatchFile, watchFile, type StatsListener } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { CancellationToken } from 'vscode-languageserver/node';
+import type { CancellationToken, DiagnosticRelatedInformation } from 'vscode-languageserver/node';
 import type { CoreDiagnostic, CoreReference, CoreSymbol } from './core';
-import { documentKey, type DocumentAnalysis } from './documents';
+import { documentKey, documentRange, type DocumentAnalysis } from './documents';
 import type { ReferenceResolver, ReferenceScope } from './navigation';
 import { typedefCycles } from './typedef-diagnostics';
 import { ValueDiagnostics } from './value-diagnostics';
 
-async function inheritanceCycles(root: ReferenceScope, resolver: ReferenceResolver, cancellation: CancellationToken): Promise<CoreDiagnostic[]> {
-  const diagnostics: CoreDiagnostic[] = [];
+export interface SemanticDiagnostic extends CoreDiagnostic {
+  relatedInformation?: DiagnosticRelatedInformation[];
+}
+
+interface ServiceDeclaration {
+  scope: ReferenceScope;
+  symbol: CoreSymbol;
+}
+
+interface MethodDeclaration {
+  service: ServiceDeclaration;
+  method: CoreSymbol;
+}
+
+async function serviceInheritance(root: ReferenceScope, resolver: ReferenceResolver, cancellation: CancellationToken): Promise<SemanticDiagnostic[]> {
+  const diagnostics: SemanticDiagnostic[] = [];
   const checked = new Set<CoreSymbol>();
+  const bases: ServiceDeclaration[] = [];
+  const derived = new Map<CoreSymbol, ServiceDeclaration[]>();
   for (const service of root.analysis.symbols) {
     if (cancellation.isCancellationRequested) return [];
-    if (service.kind !== 'service' || !service.type_span || checked.has(service)) continue;
+    if (service.kind !== 'service' || checked.has(service)) continue;
     let scope = root;
     let symbol = service;
-    const path: { scope: ReferenceScope; symbol: CoreSymbol; parent: CoreReference }[] = [];
+    const path: (ServiceDeclaration & { parent: CoreReference })[] = [];
     const positions = new Map<CoreSymbol, number>();
     while (!cancellation.isCancellationRequested && !checked.has(symbol)) {
       const cycleStart = positions.get(symbol);
@@ -36,14 +52,61 @@ async function inheritanceCycles(root: ReferenceScope, resolver: ReferenceResolv
         break;
       }
       const parent = scope.serviceParent(symbol);
-      if (!parent) break;
+      if (!parent) {
+        // An incomplete extends clause has no reference, but still has a base name in detail.
+        if (!symbol.type_span && symbol.detail === 'service') bases.push({ scope, symbol });
+        checked.add(symbol);
+        break;
+      }
       positions.set(symbol, path.length);
       path.push({ scope, symbol, parent });
       const resolved = await resolver.resolve(scope, parent);
       if (typeof resolved === 'string') break;
+      let children = derived.get(resolved.symbol);
+      if (!children) derived.set(resolved.symbol, children = []);
+      children.push({ scope, symbol });
       ({ scope, symbol } = resolved);
     }
     for (const { symbol } of path) checked.add(symbol);
+  }
+
+  // Walk from services without an extends clause, so cyclic or unresolved chains are skipped.
+  // Keep only the nearest declaration of each method on the current branch.
+  const methods = new Map<string, MethodDeclaration>();
+  const pending: ({ service: ServiceDeclaration } | { restore: Map<string, MethodDeclaration | undefined> })[] = bases.map((service) => ({ service }));
+  while (pending.length) {
+    if (cancellation.isCancellationRequested) return [];
+    const next = pending.pop()!;
+    if ('restore' in next) {
+      for (const [name, previous] of next.restore) {
+        if (previous) methods.set(name, previous);
+        else methods.delete(name);
+      }
+      continue;
+    }
+    const { service } = next;
+    const restore = new Map<string, MethodDeclaration | undefined>();
+    for (const method of service.symbol.children) {
+      const { name } = method;
+      if (restore.has(name)) continue; // The core already reports duplicates within this service.
+      const inherited = methods.get(name);
+      restore.set(name, inherited);
+      methods.set(name, { service, method });
+      if (!inherited || service.scope !== root) continue;
+      const ancestor = inherited.service.symbol.name;
+      const document = inherited.service.scope.document;
+      diagnostics.push({
+        code: 'duplicate-inherited-method-name',
+        message: `RPC method '${name}' conflicts with an inherited method from service '${ancestor}'.`,
+        span: method.selection,
+        relatedInformation: [{
+          location: { uri: document.uri, range: documentRange(document, inherited.method.selection) },
+          message: `Inherited RPC method '${ancestor}.${name}' declared here.`,
+        }],
+      });
+    }
+    pending.push({ restore });
+    for (const child of derived.get(service.symbol) ?? []) pending.push({ service: child });
   }
   return diagnostics.sort((a, b) => a.span.start - b.span.start);
 }
@@ -52,7 +115,7 @@ export async function validateReferences(
   source: DocumentAnalysis,
   resolver: ReferenceResolver,
   cancellation: CancellationToken,
-): Promise<CoreDiagnostic[]> {
+): Promise<SemanticDiagnostic[]> {
   async function isException(scope: ReferenceScope, symbol: CoreSymbol): Promise<boolean | undefined> {
     if (!symbol.type_span) return undefined;
     const target = await resolver.underlyingType(scope, scope.referenceStartingAt(symbol.type_span.start));
@@ -62,7 +125,7 @@ export async function validateReferences(
 
   const root = resolver.scope(source);
   const values = new ValueDiagnostics(resolver, cancellation);
-  const diagnostics: CoreDiagnostic[] = [];
+  const diagnostics: SemanticDiagnostic[] = [];
   if (source.document.uri.startsWith('file:')) {
     for (const entry of root.analysis.includes) {
       if (cancellation.isCancellationRequested) return [];
@@ -107,7 +170,7 @@ export async function validateReferences(
       }
     }
   }
-  diagnostics.push(...await inheritanceCycles(root, resolver, cancellation));
+  diagnostics.push(...await serviceInheritance(root, resolver, cancellation));
   diagnostics.push(...await typedefCycles(root, resolver, cancellation));
   return diagnostics;
 }

@@ -20,7 +20,7 @@ import {
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { complete, completeImports } from './completion';
 import { foldingFor, queryCompletion } from './core';
-import { IncludeDependencies, validateReferences } from './diagnostics';
+import { IncludeDependencies, validateReferences, type SemanticDiagnostic } from './diagnostics';
 import { DocumentStore, documentKey, documentRange, includeDirectories } from './documents';
 import { planFileRename } from './file-rename';
 import { formatDocument, formatSelection } from './formatting';
@@ -42,6 +42,7 @@ let initialIncludePaths: string[] = [];
 let supportsConfiguration = false;
 let supportsConfigurationChanges = false;
 let supportsDefinitionLinks = false;
+let supportsDiagnosticRelatedInformation = false;
 let supportsVersionedEdits = false;
 let supportsWorkspaceFolders = false;
 let lineFoldingOnly = false;
@@ -58,6 +59,7 @@ connection.onInitialize((params) => {
   supportsConfiguration = params.capabilities.workspace?.configuration === true;
   supportsConfigurationChanges = params.capabilities.workspace?.didChangeConfiguration?.dynamicRegistration === true;
   supportsDefinitionLinks = params.capabilities.textDocument?.definition?.linkSupport === true;
+  supportsDiagnosticRelatedInformation = params.capabilities.textDocument?.publishDiagnostics?.relatedInformation === true;
   supportsVersionedEdits = params.capabilities.workspace?.workspaceEdit?.documentChanges === true;
   supportsWorkspaceFolders = params.capabilities.workspace?.workspaceFolders === true;
   lineFoldingOnly = params.capabilities.textDocument?.foldingRange?.lineFoldingOnly === true;
@@ -156,12 +158,13 @@ async function publishDiagnostics(document: TextDocument, cancellation: Cancella
     void connection.sendDiagnostics({
       uri: document.uri,
       version,
-      diagnostics: [...analysis.diagnostics, ...semantic].map((diagnostic) => ({
+      diagnostics: [...analysis.diagnostics, ...semantic].map((diagnostic: SemanticDiagnostic) => ({
         range: documentRange(document, diagnostic.span),
         message: diagnostic.message,
         severity: diagnostic.severity === 'warning' ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error,
         code: diagnostic.code,
         source: 'moonbit-thrift',
+        relatedInformation: supportsDiagnosticRelatedInformation ? diagnostic.relatedInformation : undefined,
       })),
     });
   } catch (error) {

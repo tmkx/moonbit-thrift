@@ -1106,6 +1106,73 @@ test('LSP reports service inheritance cycles at extends references and refreshes
   assert.deepEqual((await restored).diagnostics, found);
 });
 
+test('LSP reports inherited RPC name conflicts and refreshes transitive declarations', { timeout: 15000 }, async (t) => {
+  const source = [
+    'include "shared/middle.thrift"',
+    'include "missing.thrift"',
+    'service Direct extends Local { i32 direct() }',
+    'service Local { void direct() }',
+    'service ThroughLocal extends Direct { void direct() }',
+    'service Api extends middle.Middle { /* 中文 😀 */ i32 ping(); void ping() }',
+    'service Sibling extends middle.Middle { void unique() }',
+    'service OtherSibling extends middle.Middle { void unique() }',
+    'service LoopA extends LoopB { void blocked() }',
+    'service LoopB extends LoopA { void blocked() }',
+    'service LoopTail extends LoopA { void blocked() }',
+    'service Broken extends Unknown { void blocked() }',
+    'service UnresolvedTail extends Broken { void blocked() }',
+    'service Missing extends missing.Base { void blocked() }',
+    'service MissingTail extends Missing { void blocked() }',
+    'service Incomplete extends middle. { void blocked() }',
+    'service IncompleteTail extends Incomplete { void blocked() }',
+  ].join('\r\n');
+  const middle = 'include "base.thrift"\nservice Middle extends base.Base {}';
+  const base = 'service Base { /* 中文 😀 */ void ping() }';
+  const root = await fixture(t, { 'api.thrift': source, 'shared/middle.thrift': middle, 'shared/base.thrift': base });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const baseUri = pathToFileURL(join(root, 'shared/base.thrift')).href;
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t, {
+    capabilities: { textDocument: { publishDiagnostics: { relatedInformation: true } } },
+  });
+  const rangeOf = (text, needle, prefix, name) => {
+    const start = position(text, needle);
+    start.character += prefix.length;
+    return { start, end: { ...start, character: start.character + name.length } };
+  };
+  const current = (event) => event.uri === uri && event.version === 1;
+  const code = 'duplicate-inherited-method-name';
+  const conflicts = (event) => event.diagnostics.filter((item) => item.code === code);
+  const expected = (name, range, ancestor, location) => ({
+    code, range, severity: 1, source: 'moonbit-thrift',
+    message: `RPC method '${name}' conflicts with an inherited method from service '${ancestor}'.`,
+    relatedInformation: [{ location, message: `Inherited RPC method '${ancestor}.${name}' declared here.` }],
+  });
+  const direct = (text, needle, prefix) => rangeOf(text, needle, prefix, 'direct');
+  const baseMethod = (text) => rangeOf(text, 'ping()', '', 'ping');
+  const local = [
+    expected('direct', direct(source, 'i32 direct()', 'i32 '), 'Local', { uri, range: direct(source, 'void direct()', 'void ') }),
+    expected('direct', direct(source, 'Direct { void direct()', 'Direct { void '), 'Direct', { uri, range: direct(source, 'i32 direct()', 'i32 ') }),
+  ];
+  const crossFile = (text) => expected('ping', rangeOf(source, 'ping()', '', 'ping'), 'Base', { uri: baseUri, range: baseMethod(text) });
+  await open(connection, uri, source);
+  const found = await diagnostics(current);
+  assert.deepEqual(conflicts(found), [...local, crossFile(base)]);
+  assert.equal(found.diagnostics.filter((item) => item.code === 'duplicate-method-name').length, 1);
+
+  const cleared = nextDiagnostics((event) => current(event) && conflicts(event).length === local.length);
+  await open(connection, baseUri, 'service Base { void pong() }');
+  assert.deepEqual(conflicts(await cleared), local);
+  const edited = `// Unsaved line\n${base}`;
+  const refreshed = nextDiagnostics((event) => current(event) && conflicts(event).length === local.length + 1);
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri: baseUri, version: 2 }, contentChanges: [{ text: edited }],
+  });
+  assert.deepEqual(conflicts(await refreshed), [...local, crossFile(edited)]);
+  const restored = nextDiagnostics(current);
+  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: baseUri } });
+  assert.deepEqual(conflicts(await restored), conflicts(found));
+});
+
 test('LSP detects only typedef references that participate in an alias cycle', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "shared/aliases.thrift"',
