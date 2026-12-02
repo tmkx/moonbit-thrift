@@ -46,6 +46,7 @@ fn Parser::check_name(
       code,
       message: "Duplicate \{subject} '\{name}'.",
       span,
+      severity: None,
     })
   }
 }
@@ -64,6 +65,7 @@ fn Parser::check_number(
       code,
       message: "Duplicate \{subject} \{value}.",
       span,
+      severity: None,
     })
   }
 }

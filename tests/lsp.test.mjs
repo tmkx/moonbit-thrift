@@ -137,6 +137,31 @@ test('LSP highlights duplicate fields and clears diagnostics after an incrementa
   assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics, []);
 });
 
+test('LSP warns on out-of-range explicit field IDs without changing existing errors', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'exception Failure { -0x8001: string reason }',
+    'struct Request {',
+    '  /* 中文 😀 */ +0X8000: i32 wide,',
+    '  65537: i32 wraps, 1: i32 valid,',
+    '  -32768: i32 low, 32767: i32 high, -1: i32 legacy,',
+    '  i32 implicit,',
+    '}',
+    'union Choice { 65536: i32 count }',
+    'service Api {',
+    '  oneway void send(+32768: Request req) throws (9223372036854775809: Failure issue)',
+    '}',
+  ];
+  const uri = 'untitled:field-id-bounds.thrift';
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, lines.join('\r\n'));
+  const { diagnostics: found } = await diagnostics((item) => item.uri === uri && item.version === 1);
+  assert.deepEqual(found.filter(({ code }) => code === 'field-id-out-of-range').map(({ range: { start, end }, severity }) =>
+    [lines[start.line].slice(start.character, end.character), severity]), [
+    ['-0x8001', 2], ['+0X8000', 2], ['65537', 2], ['65536', 2], ['+32768', 2], ['9223372036854775809', 2],
+  ]);
+  assert.deepEqual(found.filter(({ code }) => code !== 'field-id-out-of-range').map(({ code, severity }) => [code, severity]), [['oneway-throws', 1]]);
+});
+
 async function fixture(t, files) {
   const directory = await mkdtemp(join(tmpdir(), 'mbt-nav-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

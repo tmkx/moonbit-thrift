@@ -52,7 +52,12 @@ fn Parser::take(self : Parser, text : String) -> Bool {
 ///|
 fn Parser::error(self : Parser, code : String, message : String) -> Unit {
   self.complete(Blocked)
-  self.diagnostics.push({ code, message, span: self.current().span, })
+  self.diagnostics.push({
+    code,
+    message,
+    span: self.current().span,
+    severity: None,
+  })
 }
 
 ///|
@@ -271,6 +276,7 @@ fn Parser::integer(self : Parser) -> IntegerLiteral? {
       code: "expected-integer",
       message: "Expected an integer literal.",
       span: token.span,
+      severity: None,
     })
     return None
   }

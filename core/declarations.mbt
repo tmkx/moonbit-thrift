@@ -119,6 +119,14 @@ fn Parser::fields(
             "duplicate-field-id",
             "field ID",
           )
+          if value < -32768N || value > 32767N {
+            self.diagnostics.push({
+              code: "field-id-out-of-range",
+              message: "Field IDs must fit in the signed 16-bit range (-32768..32767).",
+              span: id.span,
+              severity: Some("warning"),
+            })
+          }
         }
         self.check_name(
           names,
@@ -161,7 +169,9 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
     let exceptions = self.fields(")", Throw)
     if is_oneway &&
       !exceptions.is_empty() &&
-      self.diagnostics.length() == before {
+      !self.diagnostics[before:].any(fn(diagnostic) {
+        diagnostic.severity != Some("warning")
+      }) {
       throws_clause = Some({ start: throws_start, end: self.last_end, })
     }
     for exception_ in exceptions {
@@ -196,6 +206,7 @@ fn Parser::check_enum_value(
       code: "enum-value-out-of-range",
       message: "Enum values must fit in the signed 32-bit range (-2147483648..2147483647).",
       span,
+      severity: None,
     })
     None
   } else {
@@ -449,6 +460,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
         code: "unexpected-token",
         message: "Expected a Thrift declaration; found '\{keyword.text}'.",
         span: keyword.span,
+        severity: None,
       })
       None
     }

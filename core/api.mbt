@@ -11,6 +11,7 @@ pub(all) struct Diagnostic {
   code : String
   message : String
   span : Span
+  severity : String?
 }
 
 ///|

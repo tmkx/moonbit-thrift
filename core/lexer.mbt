@@ -86,6 +86,7 @@ fn lex(source : String) -> (Array[Token], Array[Diagnostic], Array[Comment]) {
           code: "unterminated-comment",
           message: "Unterminated block comment; expected '*/'.",
           span: { start, end: i, },
+          severity: None,
         })
       }
       comments.push({
@@ -121,6 +122,7 @@ fn lex(source : String) -> (Array[Token], Array[Diagnostic], Array[Comment]) {
             code: "invalid-number",
             message: "Expected hexadecimal digits after '0x'.",
             span: { start, end: i, },
+            severity: None,
           })
         }
       } else {
@@ -149,6 +151,7 @@ fn lex(source : String) -> (Array[Token], Array[Diagnostic], Array[Comment]) {
               code: "invalid-number",
               message: "Expected digits in the exponent.",
               span: { start, end: i, },
+              severity: None,
             })
           }
         }
@@ -182,6 +185,7 @@ fn lex(source : String) -> (Array[Token], Array[Diagnostic], Array[Comment]) {
           code: "unterminated-string",
           message: "Unterminated string literal.",
           span: { start, end: i, },
+          severity: None,
         })
       }
       TokenKind::Quoted
