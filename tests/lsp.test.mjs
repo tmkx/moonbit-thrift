@@ -372,10 +372,15 @@ test('LSP checks the actual value of referenced constants across includes', { ti
   assert.deepEqual(observed((await updated).diagnostics), [['value-type-mismatch', 'bridge.TEXT']]);
 });
 
-test('LSP checks and completes record keys without treating map keys as fields', { timeout: 15000 }, async (t) => {
+test('LSP checks, completes, and navigates record keys without treating map keys as fields', { timeout: 15000 }, async (t) => {
   const types = [
     'enum Mode { READY = 1 }',
-    'struct Config { 1: i32 retries; 2: Mode mode; 3: required string name }',
+    'struct Config {',
+    '  // Retry count.',
+    '  1: i32 retries;',
+    '  2: Mode mode;',
+    '  3: required string name',
+    '}',
     'typedef Config Alias',
   ].join('\n');
   const lines = [
@@ -386,6 +391,8 @@ test('LSP checks and completes record keys without treating map keys as fields',
     'struct Job { 1: types.Alias defaults = {"retries": "bad default"} }',
     'const Unknown UNRESOLVED = {"typo": "unknown type"}',
     'const types.Alias EMPTY = {}',
+    'const string MAP_KEY = "slug"',
+    'const map<string, i32> MAP = {MAP_KEY: 1}',
   ];
   const text = lines.join('\n');
   const root = await fixture(t, { 'api.thrift': text, 'shared/types.thrift': types });
@@ -403,6 +410,20 @@ test('LSP checks and completes record keys without treating map keys as fields',
     ['value-type-mismatch', '"bad default"'],
   ]);
   assertTarget(await definition(connection, uri, text, 'READY'), typesUri, types, 'READY');
+  const fieldLinks = await definition(connection, uri, text, '"retries": 1', 2);
+  assertTarget(fieldLinks, typesUri, types, 'retries');
+  const [target] = fieldLinks;
+  const keyStart = position(text, 'retries": 1');
+  const keyRange = { start: keyStart, end: { ...keyStart, character: keyStart.character + 'retries'.length } };
+  assert.deepEqual(target.originSelectionRange, keyRange);
+  const help = await hover(connection, uri, text, '"retries": 1', 2);
+  assert.deepEqual(help.range, keyRange);
+  assert.equal(help.contents.value, '```thrift\ni32 retries\n```\n\nRetry count.');
+  assertTarget(await definition(connection, uri, text, 'retries: 2'), typesUri, types, 'retries');
+  assert.deepEqual(await definition(connection, uri, text, '"retreis": 3', 2), []);
+  const mapKey = 'ORDINARY = {"retreis": 3, "retries"';
+  assert.deepEqual(await definition(connection, uri, text, mapKey, mapKey.lastIndexOf('retries')), []);
+  assertTarget(await definition(connection, uri, text, '{MAP_KEY: 1}', 1), uri, text, 'MAP_KEY');
   const field = await completion(connection, uri, text, '"mode": READY', '"mo'.length);
   assert.deepEqual(field.map(({ label, kind, detail, textEdit: { newText, range } }) => [label, kind, detail, newText, lines[range.start.line].slice(range.start.character, range.end.character)]), [
     ['mode', 5, 'Mode', 'mode', 'mode'],

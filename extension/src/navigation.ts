@@ -1,10 +1,18 @@
 import type { CancellationToken, LocationLink, Position, Range } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import { findDefinition, findHover, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span, type ValueContext, type ValueType } from './core';
+import { findDefinition, findHover, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span, type ValueContext, type ValueLiteral, type ValueType } from './core';
 import { documentKey, documentRange, type DocumentAnalysis, type DocumentStore } from './documents';
 
 function contains(span: Span, offset: number): boolean {
   return span.start < span.end && span.start <= offset && offset <= span.end;
+}
+
+function fieldKeyAt(literals: ValueLiteral[], offset: number) {
+  for (const literal of literals) {
+    if (!contains(literal.span, offset)) continue;
+    const key = literal.fields?.find((field) => contains(field.span, offset));
+    if (key) return { key, context: literal.context };
+  }
 }
 
 interface ValueTarget {
@@ -27,10 +35,25 @@ export class Navigation {
     source: TextDocument, offset: number, directories: readonly string[], cancellation: CancellationToken, splitPrefix: boolean,
   ): Promise<ValueTarget | null | undefined> {
     const analysis = this.store.analyze(source);
+    const fieldKey = fieldKeyAt(analysis.value_literals, offset);
     const ref = analysis.references.find((item) => item.kind === 'value' && contains(item.span, offset));
-    if (!ref) return undefined;
+    if (!fieldKey && !ref) return undefined;
     const resolver = new ReferenceResolver(this.store, (uri) => uri === source.uri ? Promise.resolve(directories) : this.configuredDirectories(uri), cancellation);
     const scope = resolver.scope({ document: source, analysis });
+    if (fieldKey) {
+      const parent = await resolver.expectedType(scope, fieldKey.context);
+      const record = parent?.declaration;
+      if (record && isRecord(record.symbol)) {
+        const { key } = fieldKey;
+        const symbol = record.symbol.children.find((field) => field.name === key.name);
+        if (!symbol) return null;
+        const { start, end } = key.span;
+        const quote = source.getText()[start];
+        const origin = quote === '"' || quote === "'" ? { start: start + 1, end: end - 1 } : key.span;
+        return { document: record.scope.document, origin, span: symbol.span, selection: symbol.selection, symbol };
+      }
+    }
+    if (!ref) return undefined;
     const target = await resolver.resolve(scope, ref);
     const imported = ref.imported;
     if (splitPrefix && imported && (typeof target === 'string' || target.span === imported.name_span)) {
@@ -95,7 +118,8 @@ export class Navigation {
     if (value !== undefined) {
       if (!value?.symbol || !this.store.isCurrent(source, version, cancellation)) return null;
       const { symbol } = value;
-      const signature = symbol.kind === 'const' ? `const ${symbol.detail} ${symbol.name}` : symbol.name;
+      const signature = symbol.kind === 'const' ? `const ${symbol.detail} ${symbol.name}`
+        : symbol.kind === 'field' ? `${symbol.detail} ${symbol.name}` : symbol.name;
       return { content: { signature, documentation: symbol.documentation }, range: documentRange(source, value.origin) };
     }
     const query = queryHover(this.store.analyze(source), offset);

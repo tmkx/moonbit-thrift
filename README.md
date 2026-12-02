@@ -81,7 +81,7 @@ Thrift value expressions support navigation, hover, completion, and unresolved-r
 
 The extension leaves unknown bare names unverified where it cannot infer a value's context. It follows `typedef` aliases to infer enum members in list and set elements and map keys and values, including across files.
 
-Record literals for structs, unions, and exceptions also suggest declared field names, including for included types and typedef aliases. Completion works both at a new key and inside an existing quoted key.
+Record literals for structs, unions, and exceptions also suggest declared field names, including for included types and typedef aliases. Completion works both at a new key and inside an existing quoted key. Use Go to Definition on a key to jump to its field declaration, or hover to see the field's type and documentation.
 
 ## Diagnostics
 
