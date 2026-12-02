@@ -23,6 +23,7 @@ pub(all) struct Symbol {
   span : Span
   selection : Span
   type_span : Span?
+  value_span : Span?
   alias_type : ValueType?
   children : Array[Symbol]
   documentation : String

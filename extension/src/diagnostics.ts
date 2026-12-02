@@ -1,44 +1,10 @@
 import { unwatchFile, watchFile, type StatsListener } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CancellationToken } from 'vscode-languageserver/node';
-import type { CoreDiagnostic, CoreSymbol, ValueLiteral, ValueType } from './core';
+import type { CoreDiagnostic, CoreSymbol } from './core';
 import { documentKey, type DocumentAnalysis } from './documents';
 import type { ReferenceResolver, ReferenceScope } from './navigation';
-
-const integerBits = new Map([['i8', 8n], ['byte', 8n], ['i16', 16n], ['i32', 32n], ['i64', 64n]]);
-
-function displayType(type: ValueType): string {
-  return type.args.length ? `${type.name}<${type.args.map(displayType).join(', ')}>` : type.name;
-}
-
-function checkLiteral(literal: ValueLiteral, type: ValueType): CoreDiagnostic | undefined {
-  const { kind, span } = literal;
-  let matches: boolean;
-  const bits = integerBits.get(type.name);
-  if (bits !== undefined && kind === 'integer') {
-    const number = /^([+-]?)(0[xX][0-9a-fA-F]+|\d+)$/.exec(literal.text);
-    if (!number) return;
-    const magnitude = BigInt(number[2]);
-    const limit = 1n << (bits - 1n);
-    if (number[1] === '-' ? magnitude > limit : magnitude >= limit) {
-      return { code: 'integer-out-of-range', message: `Integer literal is out of range for ${type.name}.`, span };
-    }
-    return;
-  }
-  switch (type.name) {
-    case 'byte': case 'i8': case 'i16': case 'i32': case 'i64': case 'bool':
-      matches = kind === 'integer'; break;
-    case 'double': matches = kind === 'integer' || kind === 'double'; break;
-    case 'string': case 'binary': case 'uuid':
-      matches = kind === 'string'; break;
-    case 'list': case 'set': matches = kind === 'list'; break;
-    case 'map': matches = kind === 'map'; break;
-    default: return;
-  }
-  if (!matches) {
-    return { code: 'value-type-mismatch', message: `Expected a ${displayType(type)} value, got a ${kind} literal.`, span };
-  }
-}
+import { ValueDiagnostics } from './value-diagnostics';
 
 export async function validateReferences(
   source: DocumentAnalysis,
@@ -53,6 +19,7 @@ export async function validateReferences(
   }
 
   const root = resolver.scope(source);
+  const values = new ValueDiagnostics(resolver, cancellation);
   const diagnostics: CoreDiagnostic[] = [];
   if (source.document.uri.startsWith('file:')) {
     for (const entry of root.analysis.includes) {
@@ -64,20 +31,21 @@ export async function validateReferences(
   }
   for (const reference of root.analysis.references) {
     if (cancellation.isCancellationRequested) return [];
-    if (await resolver.resolve(root, reference) === 'unresolved') {
+    const resolved = await resolver.resolve(root, reference);
+    if (resolved === 'unresolved') {
       diagnostics.push({
         code: `unresolved-${reference.kind}`,
         message: `Cannot resolve ${reference.kind} '${reference.name}'.`,
         span: reference.span,
       });
+    } else if (typeof resolved !== 'string' && reference.kind === 'value') {
+      const diagnostic = await values.reference(root, reference, resolved);
+      if (diagnostic) diagnostics.push(diagnostic);
     }
   }
   for (const literal of root.analysis.value_literals) {
     if (cancellation.isCancellationRequested) return [];
-    if (root.analysis.diagnostics.some(({ span }) => span.start < literal.span.end && span.end > literal.span.start)) continue;
-    const expected = await resolver.expectedType(root, literal.context);
-    if (!expected || expected.declaration) continue;
-    const diagnostic = checkLiteral(literal, expected.type);
+    const diagnostic = await values.literal(root, literal);
     if (diagnostic) diagnostics.push(diagnostic);
   }
   for (const service of root.analysis.symbols) {

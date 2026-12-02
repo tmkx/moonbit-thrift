@@ -8,12 +8,14 @@ fn Parser::node(
   children : Array[SyntaxNode],
   documentation~ : String = "",
   type_span~ : Span? = None,
+  value_span~ : Span? = None,
 ) -> SyntaxNode {
   {
     kind,
     name: name.text,
     type_,
     type_span,
+    value_span,
     span: { start, end: self.last_end.max(name.span.end).max(start), },
     selection: name.span,
     children,
@@ -193,11 +195,30 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
     "const" => {
       let type_ = self.type_expr(0)
       let name = self.identifier()
-      ignore(self.expect("="))
+      let has_initializer = self.expect("=")
+      let value_start = self.current().span.start
+      let before = self.diagnostics.length()
       self.const_value(0, expected=value_context(type_))
+      let value_span = if has_initializer &&
+        self.last_end > value_start &&
+        self.diagnostics.length() == before {
+        Some({ start: value_start, end: self.last_end, })
+      } else {
+        None
+      }
       self.annotations()
       let documentation = self.documented_separator(documentation)
-      Some(self.node(Const, start, name, Some(type_), [], documentation~))
+      Some(
+        self.node(
+          Const,
+          start,
+          name,
+          Some(type_),
+          [],
+          documentation~,
+          value_span~,
+        ),
+      )
     }
     "enum" | "senum" => {
       let string_enum = keyword.text == "senum"

@@ -327,6 +327,50 @@ test('LSP checks literals and resolves enum members inside cross-file container 
   assert.equal((await refreshed).diagnostics.some((item) => item.range.start.line === 2), false);
 });
 
+test('LSP checks the actual value of referenced constants across includes', { timeout: 15000 }, async (t) => {
+  const raw = [
+    'const string TEXT = "abc"',
+    'const i32 WIDE = 128',
+    'const list<i32> NUMBERS = [42, WIDE]',
+  ].join('\n');
+  const bridge = [
+    'include "deps/raw.thrift"',
+    'const string TEXT = raw.TEXT',
+    'const i32 CHAIN = raw.WIDE',
+    'const list<i32> VALUES = raw.NUMBERS',
+  ].join('\n');
+  const lines = [
+    'include "bridge.thrift"',
+    'const i32 LIMIT = bridge.TEXT',
+    'const i8 NO_REPEAT = LIMIT',
+    'const i32 SAFE = 42',
+    'const i8 SMALL = SAFE',
+    'struct Req { 1: i8 limit = bridge.CHAIN }',
+    'const list<i8> IDS = bridge.VALUES',
+    'const list<list<i8>> NESTED = [bridge.VALUES]',
+    'const string CYCLIC = CYCLIC',
+    'const i32 NOT_VERIFIED = CYCLIC',
+  ];
+  const source = lines.join('\n');
+  const root = await fixture(t, { 'api.thrift': source, 'bridge.thrift': bridge, 'deps/raw.thrift': raw });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const rawUri = pathToFileURL(join(root, 'deps/raw.thrift')).href;
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const current = (message) => message.uri === uri && message.version === 1;
+  const found = (await diagnostics(current)).diagnostics;
+  const observed = (items) => items.map(({ code, range: { start, end } }) => [code, lines[start.line].slice(start.character, end.character)]);
+  assert.deepEqual(observed(found), [
+    ['value-type-mismatch', 'bridge.TEXT'],
+    ['integer-out-of-range', 'bridge.CHAIN'],
+    ['integer-out-of-range', 'bridge.VALUES'],
+    ['integer-out-of-range', 'bridge.VALUES'],
+  ]);
+  const updated = nextDiagnostics((message) => current(message) && message.diagnostics.length === 1);
+  await open(connection, rawUri, raw.replace('WIDE = 128', 'WIDE = 127'));
+  assert.deepEqual(observed((await updated).diagnostics), [['value-type-mismatch', 'bridge.TEXT']]);
+});
+
 test('LSP completes include paths from local and configured directories without changing quotes', { timeout: 15000 }, async (t) => {
   const source = `include "id"\ninclude 'idl/paStale.thrift'\ninclude "idl/"\n`;
   const root = await fixture(t, {

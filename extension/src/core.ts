@@ -30,6 +30,7 @@ export interface CoreSymbol {
   span: Span;
   selection: Span;
   type_span?: Span | null;
+  value_span?: Span | null;
   alias_type?: ValueType | null;
   children: CoreSymbol[];
   documentation: string;
