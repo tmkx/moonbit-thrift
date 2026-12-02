@@ -70,6 +70,8 @@ exports.run = async () => {
     assert.ok(request, 'VS Code did not receive the imported type completion.');
     const replacement = request.range.replacing ?? request.range;
     assert.equal(service.getText(replacement), 'types.Req');
+    const highlights = await vscode.commands.executeCommand('vscode.executeDocumentHighlights', service.uri, service.positionAt(typeOffset + 'types.'.length));
+    assert.deepEqual(highlights?.map(({ range }) => service.getText(range)), ['Req']);
     const target = await vscode.workspace.openTextDocument(targetUri);
     const edit = new vscode.WorkspaceEdit();
     const response = types.indexOf('struct Resp') + 'struct '.length;

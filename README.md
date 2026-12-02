@@ -103,6 +103,8 @@ Use **Go to Symbol in Workspace** to find top-level Thrift declarations, even in
 
 ## Find References and Rename
 
+With VS Code's occurrence highlighting enabled, placing the cursor on a type, service, constant, enum member, or record field highlights that symbol in the current file. In `types.State.READY`, `State` and `READY` highlight separately. The extension does not highlight unrelated symbols that happen to have the same name.
+
 Use **Find All References** on an `include` path to list direct includes of the same resolved file in workspace files and open buffers. Paths that resolve to different files are not grouped together, even when the filenames match. This search is read-only.
 
 Use **Find All References** or **Rename Symbol** on types, services, constants, enum members, and record fields. This includes bound bare enum members and typed field keys in record literals and structured annotations. The extension checks workspace files and open Thrift buffers, resolving each reference before using it. Renaming an enum also updates its qualifier in references such as `types.State.READY`, without changing the member name. Renaming does not change include prefixes, comments, strings, or references to same-named declarations in other files. An enum rename is rejected if a newly qualified member would take precedence over an existing reference to an imported value.

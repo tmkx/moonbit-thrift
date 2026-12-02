@@ -71,6 +71,7 @@ connection.onInitialize((params) => {
       textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental },
       documentSymbolProvider: { label: 'MoonBit Thrift' },
       workspaceSymbolProvider: true,
+      documentHighlightProvider: true,
       definitionProvider: true,
       implementationProvider: true,
       referencesProvider: true,
@@ -300,6 +301,14 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
 function referenceSearch(cancellation: CancellationToken): ReferenceSearch {
   return new ReferenceSearch(new ReferenceResolver(store, configuredDirectories, cancellation), cancellation);
 }
+
+connection.onDocumentHighlight(async ({ textDocument, position }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested) return [];
+  const version = document.version;
+  const highlights = await referenceSearch(cancellation).highlights({ document, analysis: store.analyze(document) }, position);
+  return store.isCurrent(document, version, cancellation) ? highlights : [];
+});
 
 connection.onImplementation(async ({ textDocument, position }, cancellation) => {
   const document = documents.get(textDocument.uri);

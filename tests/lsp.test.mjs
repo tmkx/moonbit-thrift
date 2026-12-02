@@ -616,6 +616,53 @@ test('LSP finds and renames only references bound to the selected declaration', 
   assert.deepEqual(service.map((item) => item.uri), [toUri('types.thrift'), uri]);
 });
 
+test('LSP highlights only references to the selected symbol in the current document', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'include "types.thrift"',
+    'struct Payload { 1: i32 id }',
+    'enum State { READY }',
+    'struct Request {',
+    '  1: Payload local,',
+    '  /* 中文 😀 */ 2: list<types.Payload> remote,',
+    '  3: types /* gap */ . Payload another,',
+    '}',
+    'const State LOCAL = State.READY',
+    'const types.State REMOTE = types.State.READY',
+    'const types.State BARE = READY',
+    'const types.Payload FIRST = {"id": 1}',
+    'const types.Payload SECOND = {"id": 2}',
+    'const Payload THIRD = {"id": 3}',
+    '// Payload State READY id',
+  ];
+  const source = lines.join('\r\n');
+  const types = 'struct Payload { 1: i32 id }\nenum State { READY }\nconst State OWN = READY';
+  const root = await fixture(t, { 'api.thrift': source, 'types.thrift': types });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, capabilities } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  assert.equal(capabilities.documentHighlightProvider, true);
+  await open(connection, uri, source);
+  const highlight = (line, needle) => {
+    const character = lines[line].indexOf(needle);
+    assert.notEqual(character, -1);
+    return connection.sendRequest('textDocument/documentHighlight', { textDocument: { uri }, position: { line, character } });
+  };
+  const mark = (line, text, kind = 2, last = false) => {
+    const character = last ? lines[line].lastIndexOf(text) : lines[line].indexOf(text);
+    assert.notEqual(character, -1);
+    return { kind, range: { start: { line, character }, end: { line, character: character + text.length } } };
+  };
+  assert.deepEqual(await highlight(1, 'Payload'), [mark(1, 'Payload', 3), mark(4, 'Payload'), mark(13, 'Payload')]);
+  assert.deepEqual(await highlight(5, 'Payload'), [5, 6, 11, 12].map((line) => mark(line, 'Payload')));
+  assert.deepEqual(await highlight(9, 'State.READY'), [mark(9, 'State'), mark(9, 'State', 2, true), mark(10, 'State')]);
+  assert.deepEqual(await highlight(9, 'READY'), [mark(9, 'READY'), mark(10, 'READY')]);
+  assert.deepEqual(await highlight(2, 'READY'), [mark(2, 'READY', 3), mark(8, 'READY')]);
+  assert.deepEqual(await highlight(11, 'id"'), [mark(11, 'id'), mark(12, 'id')]);
+  assert.deepEqual(await highlight(1, 'id'), [mark(1, 'id', 3), mark(13, 'id')]);
+  assert.deepEqual(await highlight(5, 'types.'), []);
+  assert.deepEqual(await highlight(9, 'types.State REMOTE'), []);
+  assert.deepEqual(await highlight(14, 'Payload'), []);
+});
+
 test('LSP renames enum qualifiers without changing include prefixes, members, or other enums', { timeout: 15000 }, async (t) => {
   const types = [
     'include "Captured.thrift"',

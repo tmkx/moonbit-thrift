@@ -1,4 +1,4 @@
-import { ErrorCodes, ResponseError, type CancellationToken, type Location, type Position, type Range } from 'vscode-languageserver/node';
+import { DocumentHighlightKind, ErrorCodes, ResponseError, type CancellationToken, type DocumentHighlight, type Location, type Position, type Range } from 'vscode-languageserver/node';
 import { isDeclarationName, type CoreSymbol, type ReferenceKind, type Span } from './core';
 import { documentKey, documentRange, type DocumentAnalysis } from './documents';
 import { enumMemberSpan, enumOwner, enumQualifier, fieldKeyAt, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
@@ -147,8 +147,28 @@ export class ReferenceSearch {
     }
   }
 
+  async highlights(source: DocumentAnalysis, position: Position): Promise<DocumentHighlight[]> {
+    const target = await this.target(source, position);
+    if (!target || this.cancellation.isCancellationRequested) return [];
+    const { document } = source;
+    const origin = { start: document.offsetAt(target.range.start), end: document.offsetAt(target.range.end) };
+    if (!contains(origin, document.offsetAt(position))) return [];
+
+    const locations = await this.occurrencesIn(target, [document.uri], false);
+    if (this.cancellation.isCancellationRequested) return [];
+    const highlights: DocumentHighlight[] = locations.map(({ range }) => ({ range, kind: DocumentHighlightKind.Read }));
+    if (target.scope === this.resolver.scope(source)) {
+      highlights.push({ range: documentRange(document, target.symbol.selection), kind: DocumentHighlightKind.Write });
+    }
+    return highlights.sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
+  }
+
   async occurrences(target: Target, folders: readonly string[], opened: Iterable<string>, includeDeclaration: boolean, newName?: string): Promise<Location[]> {
     const uris = await workspaceThriftFiles(folders, [...opened, target.scope.document.uri], this.cancellation);
+    return this.occurrencesIn(target, uris, includeDeclaration, newName);
+  }
+
+  private async occurrencesIn(target: Target, uris: readonly string[], includeDeclaration: boolean, newName?: string): Promise<Location[]> {
     const declaration = { uri: target.scope.document.uri, range: documentRange(target.scope.document, target.symbol.selection) };
     const result: Location[] = includeDeclaration ? [declaration] : [];
     const name = target.symbol.name;
@@ -164,6 +184,7 @@ export class ReferenceSearch {
       if (!scope) continue;
       if (target.kind === 'field') {
         for (const literal of scope.analysis.value_literals) {
+          if (this.cancellation.isCancellationRequested) return [];
           const keys = literal.fields?.filter((key) => key.name === name || key.name === newName);
           if (!keys?.length) continue;
           const record = await this.resolver.recordFor(scope, literal.context);
