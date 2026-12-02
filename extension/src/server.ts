@@ -5,7 +5,10 @@ import {
   DidChangeConfigurationNotification,
   DiagnosticSeverity,
   FoldingRangeKind,
+  FileOperationPatternKind,
   MarkupKind,
+  MessageType,
+  ShowMessageNotification,
   PositionEncodingKind,
   ProposedFeatures,
   TextDocuments,
@@ -19,6 +22,7 @@ import { complete, completeImports } from './completion';
 import { foldingFor, queryCompletion } from './core';
 import { IncludeDependencies, validateReferences } from './diagnostics';
 import { DocumentStore, documentKey, documentRange, includeDirectories } from './documents';
+import { planFileRename } from './file-rename';
 import { formatDocument, formatSelection } from './formatting';
 import { Navigation, ReferenceResolver } from './navigation';
 import { isUnresolvedDiagnostic, quickFixes } from './quick-fixes';
@@ -75,7 +79,12 @@ connection.onInitialize((params) => {
       codeActionProvider: { codeActionKinds: [CodeActionKind.QuickFix] },
       hoverProvider: true,
       completionProvider: { triggerCharacters: ['.', '/', '"', "'"] },
-      workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
+      workspace: {
+        workspaceFolders: { supported: true, changeNotifications: true },
+        fileOperations: params.capabilities.workspace?.fileOperations?.willRename ? {
+          willRename: { filters: [{ scheme: 'file', pattern: { glob: '**/*.thrift', matches: FileOperationPatternKind.file } }] },
+        } : undefined,
+      },
     },
     serverInfo: { name: 'MoonBit Thrift', version: '0.0.0' },
   };
@@ -322,26 +331,49 @@ connection.onPrepareRename(async ({ textDocument, position }, cancellation) => {
   return { range: target.range, placeholder: target.symbol.name };
 });
 
+function documentVersions(): Map<string, number> {
+  return new Map(documents.all().map((item) => [documentKey(item.uri), item.version]));
+}
+
+function versionsAreCurrent(versions: ReadonlyMap<string, number>): boolean {
+  return documents.all().length === versions.size && documents.all().every((item) => versions.get(documentKey(item.uri)) === item.version);
+}
+
+function workspaceEdit(edits: Map<string, TextEdit[]>, versions: ReadonlyMap<string, number>) {
+  return supportsVersionedEdits
+    ? { documentChanges: [...edits].map(([uri, edits]) => ({ textDocument: { uri, version: versions.get(documentKey(uri)) ?? null }, edits })) }
+    : { changes: Object.fromEntries(edits) };
+}
+
+connection.workspace.onWillRenameFiles(async ({ files }, cancellation) => {
+  const versions = documentVersions();
+  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
+  const plan = await planFileRename(files, workspaceFolders, documents.keys(), resolver, cancellation);
+  if (!plan || cancellation.isCancellationRequested || !versionsAreCurrent(versions)) return null;
+  if ('conflict' in plan) {
+    void connection.sendNotification(ShowMessageNotification.type, { type: MessageType.Warning, message: `Thrift references were not updated: ${plan.conflict}.` });
+    return null;
+  }
+  return plan.edits.size ? workspaceEdit(plan.edits, versions) : null;
+});
+
 connection.onRenameRequest(async ({ textDocument, position, newName }, cancellation) => {
   const document = documents.get(textDocument.uri);
   if (!document) return null;
-  const versions = new Map(documents.all().map((item) => [documentKey(item.uri), item.version]));
+  const versions = documentVersions();
   const search = referenceSearch(cancellation);
   const target = await search.target({ document, analysis: store.analyze(document) }, position);
   if (!target || cancellation.isCancellationRequested) return null;
   search.ensureRename(target, newName);
   const locations = await search.occurrences(target, workspaceFolders, documents.keys(), true, newName);
-  if (cancellation.isCancellationRequested || documents.all().length !== versions.size ||
-      documents.all().some((item) => versions.get(documentKey(item.uri)) !== item.version)) return null;
+  if (cancellation.isCancellationRequested || !versionsAreCurrent(versions)) return null;
   const edits = new Map<string, TextEdit[]>();
   for (const { uri, range } of locations) {
     let documentEdits = edits.get(uri);
     if (!documentEdits) edits.set(uri, documentEdits = []);
     documentEdits.push({ range, newText: newName });
   }
-  return supportsVersionedEdits
-    ? { documentChanges: [...edits].map(([uri, edits]) => ({ textDocument: { uri, version: versions.get(documentKey(uri)) ?? null }, edits })) }
-    : { changes: Object.fromEntries(edits) };
+  return workspaceEdit(edits, versions);
 });
 
 connection.onCodeAction(async ({ textDocument, context }, cancellation) => {

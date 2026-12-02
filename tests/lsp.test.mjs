@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -886,6 +886,65 @@ test('LSP diagnoses oneway RPCs at the correct severity and span', { timeout: 15
   const type = position(source, 'list<i32>');
   assert.deepEqual(found[1].range, { start: type, end: { ...type, character: type.character + 'list<i32>'.length } });
   assert.deepEqual(found[2].range, { start: position(source, 'throws ('), end: { line: 6, character: lines[6].length } });
+});
+
+test('LSP safely updates bound references before a same-directory Thrift file rename', { timeout: 15000 }, async (t) => {
+  const disk = '// Unsaved buffer supplies the includes and declarations.';
+  const source = [
+    "include 'types.thrift'",
+    'include "other/occupied.thrift"',
+    'struct Request { 1: types /* keep */ . User input }',
+    'const i32 LIMIT = types.LIMIT',
+    'const string TEXT = "types.User"',
+  ].join('\n');
+  const nested = 'include "../shared/./types.thrift"\nstruct Peer { 1: types.User user }';
+  const root = await fixture(t, {
+    'api.thrift': disk, 'nested/peer.thrift': nested,
+    'shared/types.thrift': 'struct User {}\nconst i32 LIMIT = 1',
+    'models.thrift': 'struct User {}',
+    'fallback/capture.thrift': 'struct Fallback {}',
+    'nested/capture-use.thrift': 'include "capture.thrift"',
+    'other/occupied.thrift': 'struct Unrelated {}',
+    'other/types.thrift': 'struct User {}',
+    'other/peer.thrift': 'include "types.thrift"\nstruct Other { 1: types.User sameName }',
+  });
+  const toUri = (path) => pathToFileURL(join(root, path)).href;
+  const uri = toUri('api.thrift');
+  const peerUri = toUri('nested/peer.thrift');
+  const oldUri = toUri('shared/types.thrift');
+  const newUri = toUri('shared/models.thrift');
+  const { connection, capabilities, diagnostics } = await startServer(t, {
+    rootUri: pathToFileURL(root).href, initializationOptions: { includePaths: ['shared', 'fallback'] },
+    capabilities: { workspace: { fileOperations: { willRename: true }, workspaceEdit: { documentChanges: true } } },
+  });
+  assert.deepEqual(capabilities.workspace.fileOperations.willRename.filters, [{ scheme: 'file', pattern: { glob: '**/*.thrift', matches: 'file' } }]);
+  await open(connection, uri, source, 4);
+  const request = (newUri) => connection.sendRequest('workspace/willRenameFiles', { files: [{ oldUri, newUri }] });
+  const messages = [];
+  connection.onNotification('window/showMessage', (message) => messages.push(message));
+  assert.equal(await request(toUri('shared/occupied.thrift')), null);
+  assert.ok(messages.some(({ type, message }) => type === 2 && message.includes("include prefix 'occupied'")));
+  assert.equal(await request(toUri('nested/models.thrift')), null);
+  assert.equal(await request(toUri('shared/capture.thrift')), null);
+  assert.ok(messages.some(({ message }) => message.includes("'capture.thrift' would resolve to a different file")));
+
+  const { documentChanges } = await request(newUri);
+  assert.deepEqual(documentChanges.map(({ textDocument }) => textDocument).sort((a, b) => a.uri.localeCompare(b.uri)), [
+    { uri, version: 4 }, { uri: peerUri, version: null },
+  ]);
+  const files = new Map(documentChanges.map(({ textDocument, edits }) => {
+    const old = textDocument.uri === uri ? source : nested;
+    const doc = TextDocument.create(textDocument.uri, 'thrift', textDocument.version ?? 0, old);
+    return [textDocument.uri, TextDocument.applyEdits(doc, edits)];
+  }));
+  const rewritten = source.replace("'types.thrift'", "'shared/models.thrift'").replace('types /* keep */', 'models /* keep */').replace('types.LIMIT', 'models.LIMIT');
+  assert.equal(files.get(uri), rewritten);
+  assert.equal(files.get(peerUri), nested.replace('../shared/./types.thrift', '../shared/./models.thrift').replace('types.User', 'models.User'));
+  await rename(join(root, 'shared/types.thrift'), join(root, 'shared/models.thrift'));
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 5 }, contentChanges: [{ text: rewritten }] });
+  assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 5)).diagnostics, []);
+  const result = await definition(connection, uri, rewritten, 'User input');
+  assert.equal(result[0].uri, newUri);
 });
 
 test('LSP finds includes by resolved file without counting indirect or C++ includes', { timeout: 15000 }, async (t) => {

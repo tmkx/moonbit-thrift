@@ -30,6 +30,21 @@ export function includeDirectories(uri: string, folders: readonly string[], path
   return paths.map((path) => resolve(root, path));
 }
 
+export function includeCandidateUris(uri: string, path: string, directories: readonly string[]): string[] {
+  if (!uri.startsWith('file:') || !path || path.includes('\0')) return [];
+  const includePath = path.replaceAll('\\', sep).replaceAll('/', sep);
+  const candidates = isAbsolute(includePath) ? [includePath] : [
+    resolve(dirname(fileURLToPath(uri)), includePath),
+    ...directories.map((directory) => resolve(directory, includePath)),
+  ];
+  return [...new Set(candidates.map((candidate) => documentKey(pathToFileURL(candidate).href)))];
+}
+
+export function escapeIncludePath(path: string, quote: string): string {
+  return path.replaceAll('\\', '\\\\').replaceAll(quote, `\\${quote}`)
+    .replaceAll('\n', '\\n').replaceAll('\r', '\\r').replaceAll('\t', '\\t');
+}
+
 export interface DocumentAnalysis {
   document: TextDocument;
   analysis: Analysis;
@@ -49,7 +64,7 @@ export function includeEdit(source: DocumentAnalysis, path: string): TextEdit {
   const after = end ? document.offsetAt({ line: end.line + 1, character: 0 }) : 0;
   const append = after > 0 && (!header || after <= header.span.start);
   const start = append ? after : text.charCodeAt(0) === 0xfeff ? 1 : 0;
-  const escaped = path.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\r', '\\r').replaceAll('\n', '\\n').replaceAll('\t', '\\t');
+  const escaped = escapeIncludePath(path, '"');
   return { range: documentRange(document, { start, end: start }), newText: `include "${escaped}"${newline}${append ? '' : newline}` };
 }
 
@@ -104,14 +119,8 @@ export class DocumentStore {
     cancellation: CancellationToken,
     onCandidate?: (uri: string) => void,
   ): Promise<DocumentAnalysis | null> {
-    if (cancellation.isCancellationRequested || !source.uri.startsWith('file:') || !path || path.includes('\0')) return null;
-    const includePath = path.replaceAll('\\', sep).replaceAll('/', sep);
-    const candidates = isAbsolute(includePath) ? [includePath] : [
-      resolve(dirname(fileURLToPath(source.uri)), includePath),
-      ...directories.map((directory) => resolve(directory, includePath)),
-    ];
-    for (const candidate of new Set(candidates)) {
-      const uri = documentKey(pathToFileURL(candidate).href);
+    if (cancellation.isCancellationRequested) return null;
+    for (const uri of includeCandidateUris(source.uri, path, directories)) {
       onCandidate?.(uri);
       const loaded = await this.load(uri);
       if (cancellation.isCancellationRequested) return null;

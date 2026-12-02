@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,11 +15,14 @@ if (!executable && process.platform === 'darwin') {
   }
 }
 try {
+  const workspace = join(profile, 'workspace');
+  await mkdir(workspace);
   await runTests({
     vscodeExecutablePath: executable,
     extensionDevelopmentPath: root,
     extensionTestsPath: join(root, 'tests/extension-host/suite.cjs'),
     launchArgs: [
+      workspace,
       '--user-data-dir', join(profile, 'user-data'),
       '--extensions-dir', join(profile, 'extensions'),
       '--disable-extensions',

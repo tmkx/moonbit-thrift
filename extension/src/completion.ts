@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { CompletionItemKind, SymbolKind, type CancellationToken, type CompletionItem } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
-import { documentKey, documentRange, includeEdit, includePrefix, type DocumentAnalysis, type DocumentStore } from './documents';
+import { documentKey, documentRange, escapeIncludePath, includeEdit, includePrefix, type DocumentAnalysis, type DocumentStore } from './documents';
 import { isRecord, referenceEntries, type ReferenceResolver } from './navigation';
 import type { WorkspaceSymbols } from './workspace-symbols';
 
@@ -18,11 +18,6 @@ const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   exception: CompletionItemKind.Class,
   service: CompletionItemKind.Interface,
 };
-
-function escapePath(path: string, quote: string): string {
-  return path.replaceAll('\\', '\\\\').replaceAll(quote, `\\${quote}`)
-    .replaceAll('\n', '\\n').replaceAll('\r', '\\r').replaceAll('\t', '\\t');
-}
 
 async function includePaths(
   source: TextDocument,
@@ -55,8 +50,8 @@ async function includePaths(
       items.set(label, {
         label,
         kind: folder ? CompletionItemKind.Folder : CompletionItemKind.File,
-        textEdit: { range, newText: escapePath(label, query.quote) },
-        filterText: rawPrefix + escapePath(label.slice(prefix.length), query.quote),
+        textEdit: { range, newText: escapeIncludePath(label, query.quote) },
+        filterText: rawPrefix + escapeIncludePath(label.slice(prefix.length), query.quote),
         command: folder ? { command: 'editor.action.triggerSuggest', title: 'Complete Include Path' } : undefined,
       });
     }

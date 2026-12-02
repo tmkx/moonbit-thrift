@@ -1,7 +1,6 @@
 const assert = require('node:assert/strict');
 const vscode = require('vscode');
 const { mkdtemp, rm, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 
 async function waitUntil(check, message) {
@@ -35,7 +34,7 @@ exports.run = async () => {
   assert.deepEqual(symbols[0].children.map((field) => field.name), ['name', 'namespace']);
   await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 
-  const directory = await mkdtemp(join(tmpdir(), 'mbt-nav-'));
+  const directory = await mkdtemp(join(vscode.workspace.workspaceFolders[0].uri.fsPath, 'mbt-nav-'));
   try {
     const source = 'include "types.thrift"\nservice Api { types.Resp execute(1: types.Req req) }\nconst i32 BATCH = types.LIMIT\nservice Child extends Api {}';
     await writeFile(join(directory, 'service.thrift'), source);
@@ -78,6 +77,11 @@ exports.run = async () => {
     await vscode.window.showTextDocument(target);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     await waitUntil(() => vscode.languages.getDiagnostics(service.uri).length === 0, 'The dependent file diagnostic did not clear after reverting the include.');
+    const movedUri = vscode.Uri.file(join(directory, 'definitions.thrift'));
+    const move = new vscode.WorkspaceEdit();
+    move.renameFile(targetUri, movedUri);
+    assert.ok(await vscode.workspace.applyEdit(move));
+    assert.equal(service.getText(), source.replace('types.thrift', 'definitions.thrift').replaceAll('types.', 'definitions.'));
     await vscode.window.showTextDocument(service);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     console.log('Extension host smoke test passed: activation, outline, definition, hover, completion, and dependent diagnostics.');

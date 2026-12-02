@@ -246,11 +246,14 @@ export class ReferenceResolver {
     return loaded ? this.scope(loaded) : undefined;
   }
 
+  includePathsFor(scope: ReferenceScope): Promise<readonly string[]> {
+    return scope.directories ??= this.directoriesFor(scope.document.uri);
+  }
+
   include(scope: ReferenceScope, path: string): Promise<ReferenceScope | undefined> {
     let pending = scope.includes.get(path);
     if (!pending) {
-      scope.directories ??= this.directoriesFor(scope.document.uri);
-      pending = scope.directories.then(async (directories) => {
+      pending = this.includePathsFor(scope).then(async (directories) => {
         const loaded = await this.store.resolveInclude(scope.document, path, directories, this.cancellation, this.onCandidate);
         return loaded ? this.scope(loaded) : undefined;
       });
