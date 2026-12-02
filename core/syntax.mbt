@@ -96,7 +96,8 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     selection: self.selection,
     type_span: self.type_span,
     value_span: self.value_span,
-    alias_type: if self.kind == Typedef && self.type_span is Some(_) {
+    declared_type: if (self.kind == Typedef && self.type_span is Some(_)) ||
+      self.kind == Field {
       self.type_.bind(value_type)
     } else {
       None

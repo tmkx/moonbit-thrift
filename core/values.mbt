@@ -46,6 +46,7 @@ fn Parser::value_literal(
   kind : String,
   start : Int32,
   text~ : String = "",
+  fields~ : Array[ValueField]? = None,
 ) -> Unit {
   if context is Some(context) {
     self.value_literals.push({
@@ -53,8 +54,25 @@ fn Parser::value_literal(
       kind,
       span: { start, end: self.last_end, },
       text,
+      fields,
     })
   }
+}
+
+///|
+fn value_field(token : Token) -> ValueField? {
+  let text = token.text
+  let length = text.length()
+  let name = if token.kind == Ident {
+    text
+  } else if token.kind == Quoted &&
+    length >= 2 &&
+    text.code_unit_at(0) == text.code_unit_at(length - 1) {
+    decode_string_content(text[1:length - 1].to_owned())
+  } else {
+    return None
+  }
+  Some({ name, span: token.span, })
 }
 
 ///|
@@ -98,6 +116,7 @@ fn Parser::const_value(
     let value = value_child(expected, "value")
     // The resolver confirms the map type before treating a key as a value reference.
     let bind_key = bind && key is Some(_)
+    let fields : Array[ValueField] = []
     while !self.eof() &&
           !self.at("}") &&
           (
@@ -105,12 +124,29 @@ fn Parser::const_value(
             (structured && self.structured_key())
           ) {
       let before = self.cursor
-      if structured && self.structured_key() {
+      let token = self.current()
+      let field = if structured && self.structured_key() {
         ignore(self.bump())
         ignore(self.bump())
+        None
       } else {
         self.const_value(depth + 1, structured~, expected=key, bind=bind_key)
-        ignore(self.expect(":"))
+        let field = if self.cursor == before + 1 {
+          value_field(token)
+        } else {
+          None
+        }
+        if self.expect(":") {
+          field
+        } else {
+          None
+        }
+      }
+      let value = if field is Some(field) {
+        fields.push(field)
+        value_child(expected, "field:" + field.name)
+      } else {
+        value
       }
       self.const_value(depth + 1, structured~, expected=value, bind~)
       self.separator()
@@ -118,11 +154,11 @@ fn Parser::const_value(
         ignore(self.bump())
       }
     }
-    if bind_key {
-      self.complete(Value(key))
+    if bind && key is Some(key) {
+      self.complete(MapKey(key, fields))
     }
     if self.expect("}") {
-      self.value_literal(expected, "map", start)
+      self.value_literal(expected, "map", start, fields=Some(fields))
     }
   } else if token.kind == Quoted {
     ignore(self.bump())

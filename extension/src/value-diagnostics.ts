@@ -1,6 +1,6 @@
 import type { CancellationToken } from 'vscode-languageserver/node';
 import type { CoreDiagnostic, CoreReference, CoreSymbol, Span, ValueContext, ValueLiteral, ValueType } from './core';
-import type { ReferenceResolver, ReferenceScope, ResolvedReference } from './navigation';
+import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 
 const integerBits = new Map([['i8', 8n], ['byte', 8n], ['i16', 16n], ['i32', 32n], ['i64', 64n]]);
 
@@ -71,10 +71,28 @@ export class ValueDiagnostics {
     return entries;
   }
 
-  async literal(scope: ReferenceScope, literal: ValueLiteral): Promise<CoreDiagnostic | undefined> {
-    if (hasSyntaxError(scope, literal.span)) return;
+  async literal(scope: ReferenceScope, literal: ValueLiteral): Promise<CoreDiagnostic[]> {
+    if (hasSyntaxError(scope, literal.span)) return [];
     const expected = await this.resolver.expectedType(scope, literal.context);
-    if (expected && !expected.declaration) return checkLiteral(literal, expected.type);
+    if (!expected) return [];
+    if (!expected.declaration) {
+      const diagnostic = checkLiteral(literal, expected.type);
+      return diagnostic ? [diagnostic] : [];
+    }
+    const record = expected.declaration.symbol;
+    if (!isRecord(record) || !literal.fields) return [];
+    const known = new Set(record.children.map((field) => field.name));
+    const seen = new Set<string>();
+    const diagnostics: CoreDiagnostic[] = [];
+    for (const { name, span } of literal.fields) {
+      if (seen.has(name)) {
+        diagnostics.push({ code: 'duplicate-record-field', message: `Duplicate field '${name}' in ${record.name} literal.`, span });
+      } else if (!known.has(name)) {
+        diagnostics.push({ code: 'unknown-record-field', message: `${record.name} has no field '${name}'.`, span });
+      }
+      seen.add(name);
+    }
+    return diagnostics;
   }
 
   async reference(scope: ReferenceScope, ref: CoreReference, value: ResolvedReference): Promise<CoreDiagnostic | undefined> {

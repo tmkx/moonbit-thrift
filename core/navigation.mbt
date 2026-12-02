@@ -22,7 +22,7 @@ fn Span::contains(self : Span, offset : Int32) -> Bool {
 }
 
 ///|
-fn decode_include_path(text : String) -> String {
+fn decode_string_content(text : String) -> String {
   let length = text.length()
   let buffer = StringBuilder()
   let mut start = 0
@@ -64,7 +64,7 @@ fn include_from_token(token : Token) -> Include? {
   if (length - 2 - before_quote) % 2 != 0 {
     return None
   }
-  let path = decode_include_path(text[1:length - 1].to_owned())
+  let path = decode_string_content(text[1:length - 1].to_owned())
   let mut basename_start = 0
   for j in 0..<path.length() {
     if path.code_unit_at(j) == '/' || path.code_unit_at(j) == '\\' {

@@ -31,7 +31,7 @@ export interface CoreSymbol {
   selection: Span;
   type_span?: Span | null;
   value_span?: Span | null;
-  alias_type?: ValueType | null;
+  declared_type?: ValueType | null;
   children: CoreSymbol[];
   documentation: string;
 }
@@ -52,7 +52,7 @@ export interface ValueType {
 
 export interface ValueContext {
   root: ValueType;
-  path: ('item' | 'key' | 'value')[];
+  path: ('item' | 'key' | 'value' | `field:${string}`)[];
 }
 
 export interface ValueLiteral {
@@ -60,6 +60,7 @@ export interface ValueLiteral {
   kind: 'integer' | 'double' | 'string' | 'list' | 'map';
   span: Span;
   text: string;
+  fields?: { name: string; span: Span }[] | null;
 }
 
 export interface Analysis {
@@ -98,13 +99,14 @@ export interface HoverQuery {
 }
 
 export interface CompletionQuery {
-  kind: 'keyword' | ReferenceKind | 'include';
+  kind: 'keyword' | ReferenceKind | 'include' | 'map-key';
   keywords: string[];
   prefix: string;
   span: Span;
   quote: string;
   exclude: string;
   value_context?: ValueContext | null;
+  used_fields?: string[] | null;
 }
 
 export function analyzeDocument(source: string): Analysis {

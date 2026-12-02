@@ -11,6 +11,7 @@ priv enum CompletionSite {
   ParentService(String)
   IncludePath
   Value(ValueContext?)
+  MapKey(ValueContext, Array[ValueField])
 }
 
 ///|
@@ -28,6 +29,7 @@ priv struct CompletionQuery {
   quote : String
   exclude : String
   value_context : ValueContext?
+  used_fields : Array[String]?
 }
 
 ///|
@@ -114,16 +116,33 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
   ignore(parser.document())
   let span = { start, end, }
   let prefix = source[start:offset].to_owned()
+  if probe.site is Some(MapKey(value_context, fields)) {
+    return Some({
+      kind: "map-key",
+      keywords: ["true", "false"],
+      prefix: if quote == "" {
+        prefix
+      } else {
+        decode_string_content(prefix)
+      },
+      span,
+      quote,
+      exclude: "",
+      value_context: Some(value_context),
+      used_fields: Some(fields.map(fn(field) { field.name })),
+    })
+  }
   if quote != "" {
     return if probe.site is Some(IncludePath) {
       Some({
         kind: "include",
         keywords: [],
-        prefix: decode_include_path(prefix),
+        prefix: decode_string_content(prefix),
         span,
         quote,
         exclude: "",
         value_context: None,
+        used_fields: None,
       })
     } else {
       None
@@ -138,6 +157,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       quote,
       exclude: "",
       value_context,
+      used_fields: None,
     })
   }
   let (kind, extra, exclude) = match probe.site {
@@ -156,7 +176,16 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
   } else {
     extra
   }
-  Some({ kind, keywords, prefix, span, quote, exclude, value_context: None, })
+  Some({
+    kind,
+    keywords,
+    prefix,
+    span,
+    quote,
+    exclude,
+    value_context: None,
+    used_fields: None,
+  })
 }
 
 ///|

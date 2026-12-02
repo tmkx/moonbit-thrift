@@ -24,7 +24,7 @@ pub(all) struct Symbol {
   selection : Span
   type_span : Span?
   value_span : Span?
-  alias_type : ValueType?
+  declared_type : ValueType?
   children : Array[Symbol]
   documentation : String
 }
@@ -81,11 +81,19 @@ pub(all) struct ValueContext {
 
 ///|
 #derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct ValueField {
+  name : String
+  span : Span
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct ValueLiteral {
   context : ValueContext
   kind : String
   span : Span
   text : String
+  fields : Array[ValueField]?
 }
 
 ///|

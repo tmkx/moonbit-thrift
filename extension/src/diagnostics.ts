@@ -45,8 +45,7 @@ export async function validateReferences(
   }
   for (const literal of root.analysis.value_literals) {
     if (cancellation.isCancellationRequested) return [];
-    const diagnostic = await values.literal(root, literal);
-    if (diagnostic) diagnostics.push(diagnostic);
+    diagnostics.push(...await values.literal(root, literal));
   }
   for (const service of root.analysis.symbols) {
     if (service.kind !== 'service') continue;

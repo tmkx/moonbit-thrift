@@ -5,7 +5,7 @@ import { CompletionItemKind, type CancellationToken, type CompletionItem } from 
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
 import { documentRange, type DocumentAnalysis } from './documents';
-import { referenceEntries, type ReferenceResolver } from './navigation';
+import { isRecord, referenceEntries, type ReferenceResolver } from './navigation';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   typedef: CompletionItemKind.TypeParameter,
@@ -75,23 +75,43 @@ export async function complete(
   if (query.kind === 'include') return includePaths(document, offset, query, directories, cancellation);
   const range = documentRange(document, query.span);
   const prefix = query.prefix.toLowerCase();
+  const scope = resolver.scope(source);
+  if (query.kind === 'map-key' && query.value_context) {
+    const { root, path } = query.value_context;
+    const parent = await resolver.expectedType(scope, { root, path: path.slice(0, -1) });
+    const record = parent?.declaration?.symbol;
+    if (isRecord(record)) {
+      const used = new Set(query.used_fields);
+      const rest = document.getText().slice(query.span.end);
+      return record.children.filter((field) => field.name !== '<missing>' && !used.has(field.name) && field.name.toLowerCase().startsWith(prefix)).map((field) => ({
+        label: field.name,
+        kind: CompletionItemKind.Field,
+        detail: field.detail,
+        documentation: field.documentation || undefined,
+        textEdit: { range, newText: query.quote
+          ? field.name + (rest.startsWith(query.quote) ? '' : `${query.quote}: `)
+          : JSON.stringify(field.name) + (/^\s*:/.test(rest) ? '' : ': ') },
+      }));
+    }
+    if (query.quote) return [];
+  }
+  const queryKind = query.kind === 'map-key' ? 'value' : query.kind;
   const items = new Map<string, CompletionItem>();
   function add(label: string, kind: CompletionItemKind, documentation?: string): void {
     if (!label.toLowerCase().startsWith(prefix) || items.has(label)) return;
     items.set(label, { label, kind, documentation, textEdit: { range, newText: label } });
   }
   for (const keyword of query.keywords) add(keyword, CompletionItemKind.Keyword);
-  if (query.kind === 'keyword') return [...items.values()];
+  if (queryKind === 'keyword') return [...items.values()];
 
   function addSymbols(symbols: CoreSymbol[], qualifier = ''): void {
     for (const entry of referenceEntries(symbols)) {
       const kind = symbolKinds[entry.symbol.kind];
-      if (kind === undefined || entry.kind !== query.kind || (!qualifier && entry.name === query.exclude)) continue;
+      if (kind === undefined || entry.kind !== queryKind || (!qualifier && entry.name === query.exclude)) continue;
       add(qualifier + entry.name, kind, entry.symbol.documentation || undefined);
     }
   }
-  const scope = resolver.scope(source);
-  if (query.kind === 'value' && (!prefix.includes('.') || query.value_context?.path.includes('key'))) {
+  if (queryKind === 'value' && (!prefix.includes('.') || query.value_context?.path.includes('key'))) {
     const expected = await resolver.expectedType(scope, query.value_context);
     if (!expected && query.value_context?.path.includes('key')) return [];
     const symbol = expected?.declaration?.symbol;

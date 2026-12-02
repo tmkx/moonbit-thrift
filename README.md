@@ -81,11 +81,13 @@ Thrift value expressions support navigation, hover, completion, and unresolved-r
 
 The extension leaves unknown bare names unverified where it cannot infer a value's context. It follows `typedef` aliases to infer enum members in list and set elements and map keys and values, including across files.
 
+Record literals for structs, unions, and exceptions also suggest declared field names, including for included types and typedef aliases. Completion works both at a new key and inside an existing quoted key.
+
 ## Diagnostics
 
 The Problems panel reports duplicate declarations, field IDs and names, enum member names and explicit values, and RPC method names. It also flags missing includes, unknown types and base services, and `throws` entries whose type does not resolve to an `exception`. Typedef aliases to exceptions are accepted.
 
-Constant initializers and field defaults are checked for primitive literal types, signed integer bounds, and the shapes and contents of `list`, `set`, and `map` literals. When a value comes from a constant reference, the extension checks the underlying value, including across files and through chains of constants. Diagnostics point at the incompatible literal or reference. Unresolved types and cyclic values are not checked further.
+Constant initializers and field defaults are checked for primitive literal types, signed integer bounds, and the shapes and contents of `list`, `set`, and `map` literals. When a value comes from a constant reference, the extension checks the underlying value, including across files and through chains of constants. Diagnostics point at the incompatible literal or reference. Unresolved types and cyclic values are not checked further. Record literals report unknown and duplicate keys and check each known field value against its declared type; omitted fields are not diagnosed.
 
 Include diagnostics use the same search paths as navigation and refresh when an included file changes on disk or in an unsaved editor. If an include cannot be found, its path is flagged without repeating the error on every reference through that include.
 
@@ -111,7 +113,7 @@ On an unresolved type or service, open **Quick Fix** to create the declaration o
 
 ## Roadmap
 
-Validation of record and annotation fields and more complete type checking are planned.
+Validation of structured annotation fields and more complete type checking are planned.
 
 ## Contributing
 

@@ -153,6 +153,10 @@ export interface ResolvedReference {
   span: Span;
 }
 
+export function isRecord(symbol: CoreSymbol | undefined): symbol is CoreSymbol & { kind: 'struct' | 'union' | 'exception' } {
+  return symbol?.kind === 'struct' || symbol?.kind === 'union' || symbol?.kind === 'exception';
+}
+
 interface ScopedType {
   scope: ReferenceScope;
   type: ValueType;
@@ -209,10 +213,10 @@ export class ReferenceResolver {
       if (typeof target === 'string') return;
       const { symbol } = target;
       if (symbol.kind !== 'typedef') return { scope: target.scope, type, declaration: target };
-      if (!symbol.alias_type || seen.has(symbol)) return;
+      if (!symbol.declared_type || seen.has(symbol)) return;
       seen.add(symbol);
       scope = target.scope;
-      type = symbol.alias_type;
+      type = symbol.declared_type;
     }
   }
 
@@ -231,9 +235,16 @@ export class ReferenceResolver {
       if (!found) return;
       scope = found.scope;
       const { name, args } = found.type;
-      const inner = step === 'item'
-        ? (name === 'list' || name === 'set' ? args[0] : undefined)
-        : (name === 'map' ? args[step === 'key' ? 0 : 1] : undefined);
+      const record = found.declaration?.symbol;
+      let inner: ValueType | null | undefined;
+      if (step === 'item' && (name === 'list' || name === 'set')) {
+        inner = args[0];
+      } else if (name === 'map' && step !== 'item') {
+        inner = args[step === 'key' ? 0 : 1];
+      } else if (step.startsWith('field:') && isRecord(record)) {
+        const fieldName = step.slice('field:'.length);
+        inner = record.children.find((field) => field.name === fieldName)?.declared_type;
+      }
       if (!inner) return;
       type = inner;
     }

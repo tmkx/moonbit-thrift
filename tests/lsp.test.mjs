@@ -320,7 +320,8 @@ test('LSP checks literals and resolves enum members inside cross-file container 
   assertTarget(target, typesUri, types, 'READY');
   const completionItems = await completion(connection, uri, text, 'ALIAS = [READY]', 'ALIAS = ['.length);
   assert.ok(completionItems.some(({ label }) => label === 'READY'));
-  assert.deepEqual(await completion(connection, uri, text, 'ids: [1]'), []);
+  const fields = await completion(connection, uri, text, 'ids: [1]', 'i'.length);
+  assert.deepEqual(fields.map(({ label, textEdit }) => [label, textEdit.newText]), [['ids', '"ids"']]);
 
   const refreshed = nextDiagnostics((message) => current(message) && message.diagnostics.length === found.length - 1);
   await open(connection, typesUri, types.replace('typedef i8 Tiny', 'typedef i16 Tiny'));
@@ -369,6 +370,50 @@ test('LSP checks the actual value of referenced constants across includes', { ti
   const updated = nextDiagnostics((message) => current(message) && message.diagnostics.length === 1);
   await open(connection, rawUri, raw.replace('WIDE = 128', 'WIDE = 127'));
   assert.deepEqual(observed((await updated).diagnostics), [['value-type-mismatch', 'bridge.TEXT']]);
+});
+
+test('LSP checks and completes record keys without treating map keys as fields', { timeout: 15000 }, async (t) => {
+  const types = [
+    'enum Mode { READY = 1 }',
+    'struct Config { 1: i32 retries; 2: Mode mode; 3: required string name }',
+    'typedef Config Alias',
+  ].join('\n');
+  const lines = [
+    'include "shared/types.thrift"',
+    'const types.Alias INVALID = {"retreis": 3, "retries": "three", retries: 2}',
+    'const list<types.Alias> NESTED = [{"retries": 1, "mode": READY}, {"retries": 2}]',
+    'const map<string, i32> ORDINARY = {"retreis": 3, "retries": "three"}',
+    'struct Job { 1: types.Alias defaults = {"retries": "bad default"} }',
+    'const Unknown UNRESOLVED = {"typo": "unknown type"}',
+    'const types.Alias EMPTY = {}',
+  ];
+  const text = lines.join('\n');
+  const root = await fixture(t, { 'api.thrift': text, 'shared/types.thrift': types });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const typesUri = pathToFileURL(join(root, 'shared/types.thrift')).href;
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, text);
+  const { diagnostics: found } = await diagnostics((entry) => entry.uri === uri && entry.version === 1);
+  assert.deepEqual(found.map(({ code, range: { start, end } }) => [code, lines[start.line].slice(start.character, end.character)]), [
+    ['unresolved-type', 'Unknown'],
+    ['value-type-mismatch', '"three"'],
+    ['unknown-record-field', '"retreis"'],
+    ['duplicate-record-field', 'retries'],
+    ['value-type-mismatch', '"three"'],
+    ['value-type-mismatch', '"bad default"'],
+  ]);
+  assertTarget(await definition(connection, uri, text, 'READY'), typesUri, types, 'READY');
+  const field = await completion(connection, uri, text, '"mode": READY', '"mo'.length);
+  assert.deepEqual(field.map(({ label, kind, detail, textEdit: { newText, range } }) => [label, kind, detail, newText, lines[range.start.line].slice(range.start.character, range.end.character)]), [
+    ['mode', 5, 'Mode', 'mode', 'mode'],
+  ]);
+  const remaining = await completion(connection, uri, text, '"mode": READY', 1);
+  assert.ok(remaining.some((item) => item.label === 'name'));
+  assert.ok(!remaining.some((item) => item.label === 'retries'));
+  const empty = await completion(connection, uri, text, 'EMPTY = {}', 'EMPTY = {'.length);
+  assert.equal(empty.find((item) => item.label === 'retries').textEdit.newText, '"retries": ');
+  const map = await completion(connection, uri, text, 'ORDINARY = {"retreis"', 'ORDINARY = {"ret'.length);
+  assert.deepEqual(map, []);
 });
 
 test('LSP completes include paths from local and configured directories without changing quotes', { timeout: 15000 }, async (t) => {
