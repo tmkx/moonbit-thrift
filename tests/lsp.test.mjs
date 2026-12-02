@@ -374,9 +374,13 @@ test('LSP finds and renames only references bound to the selected declaration', 
 
 test('LSP renames enum qualifiers without changing include prefixes, members, or other enums', { timeout: 15000 }, async (t) => {
   const types = [
+    'include "Captured.thrift"',
+    'include "RunState.thrift"',
     'enum State { READY = 1 }',
     'const State DEFAULT = State.READY',
     'const State BARE = READY',
+    'const i32 EXTERNAL = Captured.READY',
+    'const i32 UNRELATED = RunState.OTHER',
   ].join('\n');
   const api = [
     'include "types.thrift"',
@@ -387,7 +391,10 @@ test('LSP renames enum qualifiers without changing include prefixes, members, or
     'const i32 NUMERIC = types.State.READY',
     'const string TEXT = "types.State.READY"',
   ].join('\n');
-  const root = await fixture(t, { 'types.thrift': types, 'api.thrift': api, 'types.Blocked.thrift': 'const i32 READY = 3' });
+  const root = await fixture(t, {
+    'types.thrift': types, 'api.thrift': api, 'types.Blocked.thrift': 'const i32 READY = 3',
+    'Captured.thrift': 'const i32 READY = 99', 'RunState.thrift': 'const i32 OTHER = 100',
+  });
   const toUri = (file) => pathToFileURL(join(root, file)).href;
   const sources = new Map([[toUri('types.thrift'), types], [toUri('api.thrift'), api]]);
   const { connection, diagnostics } = await startServer(t, {
@@ -409,12 +416,13 @@ test('LSP renames enum qualifiers without changing include prefixes, members, or
   }
   const found = await connection.sendRequest('textDocument/references', { ...point, context: { includeDeclaration: false } });
   assert.deepEqual(found.map((item) => [item.uri, item.range.start.line]).sort(), [
-    [uri, 4], [uri, 4], [uri, 5], [toUri('types.thrift'), 1], [toUri('types.thrift'), 1], [toUri('types.thrift'), 2],
+    [uri, 4], [uri, 4], [uri, 5], [toUri('types.thrift'), 3], [toUri('types.thrift'), 3], [toUri('types.thrift'), 4],
   ].sort());
   await assert.rejects(connection.sendRequest('textDocument/rename', { ...point, newName: 'Blocked' }), /shadow a reference/);
+  await assert.rejects(connection.sendRequest('textDocument/rename', { ...point, newName: 'Captured' }), /change 'Captured\.READY' from an imported value/);
   const { documentChanges } = await connection.sendRequest('textDocument/rename', { ...point, newName: 'RunState' });
   const expected = new Map([
-    [toUri('types.thrift'), 'enum RunState { READY = 1 }\nconst RunState DEFAULT = RunState.READY\nconst RunState BARE = READY'],
+    [toUri('types.thrift'), types.replaceAll(/\bState\b/g, 'RunState')],
     [uri, api.replace('const types.State REMOTE = types /* include */ . State', 'const types.RunState REMOTE = types /* include */ . RunState')
       .replace('NUMERIC = types.State.READY', 'NUMERIC = types.RunState.READY')],
   ]);
@@ -436,6 +444,9 @@ test('LSP renames enum qualifiers without changing include prefixes, members, or
   for (const uri of expected.keys()) {
     assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics, []);
   }
+  const typesUri = toUri('types.thrift');
+  const [unrelated] = await definition(connection, typesUri, expected.get(typesUri), 'RunState.OTHER', 'RunState.'.length);
+  assert.equal(unrelated.uri, toUri('RunState.thrift'));
 });
 
 test('LSP folds syntax blocks and comments without interpreting quoted delimiters', { timeout: 15000 }, async (t) => {

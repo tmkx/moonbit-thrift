@@ -58,12 +58,22 @@ export class ReferenceSearch {
     const result: Location[] = includeDeclaration ? [declaration] : [];
     const name = target.symbol.name;
     const enumPrefix = target.symbol.kind === 'enum' ? `${name}.` : undefined;
+    const newEnumValues = enumPrefix && target.symbol.detail !== 'senum' && newName !== undefined && newName !== name
+      ? new Set(target.symbol.children.map((member) => `${newName}.${member.name}`))
+      : undefined;
     for (const uri of uris) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);
       if (!scope) continue;
       for (const ref of scope.analysis.references) {
         const imported = ref.imported;
+        if (scope === target.scope && ref.kind === 'value' && imported && newEnumValues?.has(ref.name)) {
+          const existing = await this.resolver.resolve(scope, ref);
+          // A newly named local member would take precedence over this existing import.
+          if (typeof existing !== 'string' && existing.span === imported.name_span) {
+            throw new ResponseError(ErrorCodes.InvalidParams, `Renaming would change '${ref.name}' from an imported value to a local enum member.`);
+          }
+        }
         const qualifier = enumPrefix && ref.kind === 'value' &&
           (ref.name.startsWith(enumPrefix) || imported?.name.startsWith(enumPrefix));
         if (!qualifier && (ref.kind !== target.kind || (ref.name !== name && imported?.name !== name))) continue;
