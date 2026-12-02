@@ -8,8 +8,14 @@ function displayType(type: ValueType): string {
   return type.args.length ? `${type.name}<${type.args.map(displayType).join(', ')}>` : type.name;
 }
 
-function checkLiteral(literal: ValueLiteral, type: ValueType): CoreDiagnostic | undefined {
+function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: CoreSymbol): CoreDiagnostic | undefined {
   const { kind, span } = literal;
+  if (declaration) {
+    if (isRecord(declaration) && kind !== 'map') {
+      return { code: 'value-type-mismatch', message: `Expected a record literal for '${declaration.name}', got a ${kind} literal.`, span };
+    }
+    return;
+  }
   let matches: boolean;
   const bits = integerBits.get(type.name);
   if (bits !== undefined && kind === 'integer') {
@@ -75,11 +81,9 @@ export class ValueDiagnostics {
     if (hasSyntaxError(scope, literal.span)) return [];
     const expected = await this.resolver.expectedType(scope, literal.context);
     if (!expected) return [];
-    if (!expected.declaration) {
-      const diagnostic = checkLiteral(literal, expected.type);
-      return diagnostic ? [diagnostic] : [];
-    }
-    const record = expected.declaration.symbol;
+    const record = expected.declaration?.symbol;
+    const diagnostic = checkLiteral(literal, expected.type, record);
+    if (diagnostic) return [diagnostic];
     if (!isRecord(record) || !literal.fields) return [];
     const known = new Set(record.children.map((field) => field.name));
     const seen = new Set<string>();
@@ -121,7 +125,8 @@ export class ValueDiagnostics {
           const path = entry.context.path;
           const target = atPath(destination, path);
           const expected = await this.resolver.expectedType(target.scope, target.context);
-          if (!expected || expected.declaration) continue;
+          const declaration = expected?.declaration?.symbol;
+          if (!expected || (declaration && !isRecord(declaration))) continue;
           const origins = [...producers.map((producer) => atPath(producer, path)), { scope, context: entry.context }];
           if ('reference' in entry) {
             const resolved = await this.resolver.resolve(scope, entry.reference);
@@ -131,13 +136,14 @@ export class ValueDiagnostics {
             }
             continue;
           }
-          const problem = checkLiteral(entry.literal, expected.type);
+          const problem = checkLiteral(entry.literal, expected.type, declaration);
           if (!problem) continue;
           // Do not echo a mismatch already present in the source or an intermediate assignment.
           let valid = true;
           for (const origin of origins) {
             const original = await this.resolver.expectedType(origin.scope, origin.context);
-            if (!original || original.declaration || checkLiteral(entry.literal, original.type)) {
+            const originalDeclaration = original?.declaration?.symbol;
+            if (!original || (originalDeclaration && !isRecord(originalDeclaration)) || checkLiteral(entry.literal, original.type, originalDeclaration)) {
               valid = false;
               break;
             }

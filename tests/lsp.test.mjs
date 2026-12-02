@@ -452,6 +452,47 @@ test('LSP checks, completes, and navigates record keys without treating map keys
   assert.deepEqual(map, []);
 });
 
+test('LSP requires record-shaped values through aliases, containers, and constant references', { timeout: 15000 }, async (t) => {
+  const types = [
+    'struct Payload { 1: required i32 id }',
+    'typedef Payload Alias',
+    'exception Failure {}',
+    'union Choice { 1: i32 id }',
+    'const list<i32> EMPTY_LIST = []',
+    'const list<list<i32>> LAYERS = [[8]]',
+  ].join('\n');
+  const lines = [
+    'include "shared/types.thrift"',
+    'const types.Alias FROM_CONST = types.EMPTY_LIST',
+    'const list<types.Alias> FROM_CONTAINER = types.LAYERS',
+    'const types.Alias WRONG = []',
+    'const list<types.Alias> NESTED = [{"id": 1}, 3]',
+    'struct Call { 1: types.Failure failure = "nope" }',
+    'const types.Choice WRONG_CHOICE = 8',
+    'const types.Alias NO_REPEAT = WRONG',
+    'const types.Alias GOOD = {"id": 2}',
+    'const types.Alias EMPTY = {}',
+    'const types.Alias COPY = GOOD',
+    'const Missing BROKEN = []',
+  ];
+  const source = lines.join('\r\n');
+  const root = await fixture(t, { 'api.thrift': source, 'shared/types.thrift': types });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const { diagnostics: found } = await diagnostics((entry) => entry.uri === uri && entry.version === 1);
+  assert.deepEqual(found.map(({ code, range: { start, end } }) => [code, lines[start.line].slice(start.character, end.character)]), [
+    ['value-type-mismatch', 'types.EMPTY_LIST'],
+    ['value-type-mismatch', 'types.LAYERS'],
+    ['unresolved-type', 'Missing'],
+    ['value-type-mismatch', '[]'],
+    ['value-type-mismatch', '3'],
+    ['value-type-mismatch', '"nope"'],
+    ['value-type-mismatch', '8'],
+  ]);
+  assert.match(found[0].message, /Expected a record literal for 'Payload'/);
+});
+
 test('LSP resolves structured annotations and validates their known fields', { timeout: 15000 }, async (t) => {
   const meta = [
     'enum Mode { READY = 1 }',
