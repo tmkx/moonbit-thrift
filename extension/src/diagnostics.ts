@@ -34,8 +34,8 @@ async function inheritanceCycles(root: ReferenceScope, resolver: ReferenceResolv
         }
         break;
       }
-      const parent = symbol.type_span && scope.referenceStartingAt(symbol.type_span.start);
-      if (parent?.kind !== 'service') break;
+      const parent = scope.serviceParent(symbol);
+      if (!parent) break;
       positions.set(symbol, path.length);
       path.push({ scope, symbol, parent });
       const resolved = await resolver.resolve(scope, parent);

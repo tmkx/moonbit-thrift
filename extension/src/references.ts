@@ -54,6 +54,54 @@ export class ReferenceSearch {
     return { scope: resolved.scope, symbol: resolved.symbol, kind: ref.kind, owner, range: documentRange(scope.document, span) };
   }
 
+  async derivedServices(loaded: DocumentAnalysis, position: Position, folders: readonly string[], opened: Iterable<string>): Promise<Location[]> {
+    const target = await this.target(loaded, position);
+    if (target?.kind !== 'service' || this.cancellation.isCancellationRequested) return [];
+    const { document } = loaded;
+    const origin = { start: document.offsetAt(target.range.start), end: document.offsetAt(target.range.end) };
+    if (!contains(origin, document.offsetAt(position))) return [];
+
+    // A service has at most one parent. Cache its distance to the selected base,
+    // using -1 for chains that terminate elsewhere or enter an unrelated cycle.
+    const distances = new Map<CoreSymbol, number>([[target.symbol, 0]]);
+    const distanceToBase = async (scope: ReferenceScope, symbol: CoreSymbol): Promise<number> => {
+      const trail = new Set<CoreSymbol>();
+      let distance = -1;
+      while (!this.cancellation.isCancellationRequested) {
+        const known = distances.get(symbol);
+        if (known !== undefined) {
+          distance = known;
+          break;
+        }
+        if (trail.has(symbol)) break;
+        trail.add(symbol);
+        const parent = scope.serviceParent(symbol);
+        if (!parent) break;
+        const resolved = await this.resolver.resolve(scope, parent);
+        if (typeof resolved === 'string') break;
+        ({ scope, symbol } = resolved);
+      }
+      for (const item of [...trail].reverse()) distances.set(item, distance < 0 ? -1 : ++distance);
+      return distance;
+    };
+
+    const result: { location: Location; distance: number }[] = [];
+    const uris = await workspaceThriftFiles(folders, [...opened, target.scope.document.uri], this.cancellation);
+    for (const uri of uris) {
+      if (this.cancellation.isCancellationRequested) return [];
+      const scope = await this.resolver.load(uri);
+      if (!scope) continue;
+      for (const symbol of scope.analysis.symbols) {
+        if (symbol.kind !== 'service' || symbol.name === '<missing>' || !symbol.type_span || symbol === target.symbol) continue;
+        const distance = await distanceToBase(scope, symbol);
+        if (distance > 0) result.push({ location: { uri: scope.document.uri, range: documentRange(scope.document, symbol.selection) }, distance });
+      }
+    }
+    return this.cancellation.isCancellationRequested ? [] : result.sort((a, b) => a.distance - b.distance ||
+      a.location.uri.localeCompare(b.location.uri) || a.location.range.start.line - b.location.range.start.line ||
+      a.location.range.start.character - b.location.range.start.character).map(({ location }) => location);
+  }
+
   ensureRename(target: Target, name?: string): void {
     const simple = target.kind === 'field' ? /^[A-Za-z_]\w*$/.test(target.symbol.name) : isDeclarationName(target.symbol.name);
     if (!simple) throw new ResponseError(ErrorCodes.InvalidParams, 'Only simple Thrift declaration names can be renamed.');

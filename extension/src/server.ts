@@ -66,6 +66,7 @@ connection.onInitialize((params) => {
       documentSymbolProvider: { label: 'MoonBit Thrift' },
       workspaceSymbolProvider: true,
       definitionProvider: true,
+      implementationProvider: true,
       referencesProvider: true,
       renameProvider: { prepareProvider: true },
       foldingRangeProvider: true,
@@ -287,6 +288,14 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
 function referenceSearch(cancellation: CancellationToken): ReferenceSearch {
   return new ReferenceSearch(new ReferenceResolver(store, configuredDirectories, cancellation), cancellation);
 }
+
+connection.onImplementation(async ({ textDocument, position }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested) return [];
+  const version = document.version;
+  const locations = await referenceSearch(cancellation).derivedServices({ document, analysis: store.analyze(document) }, position, workspaceFolders, documents.keys());
+  return store.isCurrent(document, version, cancellation) ? locations : [];
+});
 
 connection.onReferences(async ({ textDocument, position, context }, cancellation) => {
   const document = documents.get(textDocument.uri);

@@ -888,6 +888,47 @@ test('LSP diagnoses oneway RPCs at the correct severity and span', { timeout: 15
   assert.deepEqual(found[2].range, { start: position(source, 'throws ('), end: { line: 6, character: lines[6].length } });
 });
 
+test('LSP finds direct and indirect service implementations by resolved inheritance', { timeout: 15000 }, async (t) => {
+  const base = 'service Base {}\nstruct Data {}';
+  const api = [
+    'include "shared/base.thrift"',
+    'include "other/different.thrift"',
+    'service Direct extends base.Base {}',
+    'service Indirect extends Direct {}',
+    'service Unrelated extends different.Base {}',
+    'service Broken extends Missing {}',
+    'service LoopA extends LoopB {}',
+    'service LoopB extends LoopA {}',
+  ].join('\n');
+  const nested = 'include "api.thrift"\nservice Nested extends api.Direct {}';
+  const root = await fixture(t, { 'api.thrift': api, 'shared/base.thrift': base, 'other/different.thrift': 'service Base {}', 'nested.thrift': nested });
+  const toUri = (path) => pathToFileURL(join(root, path)).href;
+  const uri = toUri('api.thrift');
+  const baseUri = toUri('shared/base.thrift');
+  const { connection, capabilities } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  assert.equal(capabilities.implementationProvider, true);
+  await open(connection, baseUri, base);
+  await open(connection, uri, api);
+  const implementations = (uri, source, needle, shift = 0) => {
+    const start = position(source, needle);
+    return connection.sendRequest('textDocument/implementation', { textDocument: { uri }, position: { ...start, character: start.character + shift } });
+  };
+  const location = (uri, source, name) => {
+    const start = position(source, `${name} extends`);
+    return { uri, range: { start, end: { ...start, character: start.character + name.length } } };
+  };
+  const expected = [location(uri, api, 'Direct'), location(uri, api, 'Indirect'), location(toUri('nested.thrift'), nested, 'Nested')];
+  assert.deepEqual(await implementations(baseUri, base, 'Base'), expected);
+  assert.deepEqual(await implementations(uri, api, 'base.Base', 'base.'.length), expected);
+  assert.deepEqual(await implementations(uri, api, 'base.Base'), []);
+  assert.deepEqual(await implementations(uri, api, 'LoopA extends'), [location(uri, api, 'LoopB')]);
+  assert.deepEqual(await implementations(baseUri, base, 'Data'), []);
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri, version: 2 }, contentChanges: [{ text: api.replace(' extends base.Base', '') }],
+  });
+  assert.deepEqual(await implementations(baseUri, base, 'Base'), []);
+});
+
 test('LSP reports service inheritance cycles at extends references and refreshes transitive edits', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "shared/b.thrift"',

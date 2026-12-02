@@ -37,7 +37,7 @@ exports.run = async () => {
 
   const directory = await mkdtemp(join(tmpdir(), 'mbt-nav-'));
   try {
-    const source = 'include "types.thrift"\nservice Api { types.Resp execute(1: types.Req req) }\nconst i32 BATCH = types.LIMIT';
+    const source = 'include "types.thrift"\nservice Api { types.Resp execute(1: types.Req req) }\nconst i32 BATCH = types.LIMIT\nservice Child extends Api {}';
     await writeFile(join(directory, 'service.thrift'), source);
     await writeFile(join(directory, 'types.thrift'), '// 中文 😀\r\nstruct Req {}\r\nstruct Resp {} // Response documentation.\r\nconst i32 LIMIT = 50');
     const service = await vscode.workspace.openTextDocument(vscode.Uri.file(join(directory, 'service.thrift')));
@@ -54,6 +54,10 @@ exports.run = async () => {
       assert.equal(selection.start.line, line);
       assert.equal(selection.start.character, character);
     }
+    const implementations = await vscode.commands.executeCommand('vscode.executeImplementationProvider', service.uri, service.positionAt(source.indexOf('Api')));
+    assert.equal(implementations.length, 1);
+    assert.equal(implementations[0].uri.toString(), service.uri.toString());
+    assert.equal(service.getText(implementations[0].range), 'Child');
     await waitUntil(async () => (await hoverText(service, source.indexOf('types.Resp'))).includes('Response documentation.'), 'Imported response documentation did not appear on hover.');
     const typeOffset = source.indexOf('types.Req');
     const suggestions = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', service.uri, service.positionAt(typeOffset + 'types.'.length), '.');

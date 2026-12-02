@@ -178,6 +178,12 @@ export class ReferenceScope implements DocumentAnalysis {
     return this.typeReferences.get(name);
   }
 
+  serviceParent(symbol: CoreSymbol): CoreReference | undefined {
+    if (symbol.kind !== 'service' || !symbol.type_span) return;
+    const parent = this.referenceStartingAt(symbol.type_span.start);
+    return parent?.kind === 'service' ? parent : undefined;
+  }
+
   referenceStartingAt(offset: number): CoreReference | undefined {
     this.references ??= new Map(this.analysis.references.map((ref) => [ref.span.start, ref]));
     return this.references.get(offset);
