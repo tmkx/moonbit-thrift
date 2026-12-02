@@ -2,33 +2,13 @@ import { basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
 import { isDeclarationName, type CoreSymbol, type Span } from './core';
-import { documentKey, documentRange, type DocumentAnalysis } from './documents';
+import { documentEol, documentKey, documentRange, includeEdit, includePrefix, type DocumentAnalysis } from './documents';
 import type { ReferenceResolver } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
 function edit({ document }: DocumentAnalysis, span: Span, newText: string): TextEdit {
   return { range: documentRange(document, span), newText };
 }
-
-function eol(text: string): string {
-  return text.match(/\r\n|\r|\n/)?.[0] ?? '\n';
-}
-
-function includeEdit(source: DocumentAnalysis, path: string): TextEdit {
-  const { document, analysis } = source;
-  const text = document.getText();
-  const newline = eol(text);
-  const header = analysis.symbols.find((symbol) => symbol.kind !== 'namespace' && symbol.kind !== 'include');
-  const last = analysis.symbols.filter((symbol) => symbol.kind === 'include' && (!header || symbol.span.start < header.span.start)).at(-1);
-  const end = last ? document.positionAt(last.span.end) : null;
-  const after = end ? document.offsetAt({ line: end.line + 1, character: 0 }) : 0;
-  const append = after > 0 && (!header || after <= header.span.start);
-  const start = append ? after : text.charCodeAt(0) === 0xfeff ? 1 : 0;
-  const escaped = path.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\r', '\\r').replaceAll('\n', '\\n').replaceAll('\t', '\\t');
-  return edit(source, { start, end: start }, `include "${escaped}"${newline}${append ? '' : newline}`);
-}
-
-const includePrefix = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
 
 function canUse(symbol: CoreSymbol | undefined, isThrow: boolean): boolean {
   return !!symbol && (!isThrow || symbol.kind === 'exception');
@@ -106,7 +86,7 @@ export async function quickFixes(
     actions.push(...candidates);
     if (createIn && isDeclarationName(name) && !createIn.analysis.symbols.some((symbol) => symbol.kind !== 'namespace' && symbol.kind !== 'include' && symbol.name === name)) {
       const text = createIn.document.getText();
-      const newline = eol(text);
+      const newline = documentEol(text);
       const separator = text.length ? (/[\r\n]$/.test(text) ? newline : newline + newline) : '';
       const create = action(`Create ${declaration} '${name}'`, createIn, [edit(createIn, { start: text.length, end: text.length }, `${separator}${declaration} ${name} {}${newline}`)]);
       create.isPreferred = candidates.length === 0;

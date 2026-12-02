@@ -10,6 +10,7 @@ priv struct FormatToken {
 priv struct FormatPlan {
   tokens : Array[FormatToken]
   breaks : Array[Int32]
+  units : Array[Span]
   bodies : Array[Span]
   method_names : Array[Int32]
 }
@@ -25,6 +26,7 @@ pub fn format_plan_json(source : String) -> String {
   let plan : FormatPlan = {
     tokens: [],
     breaks: [],
+    units: [],
     bodies: [],
     method_names: [],
   }
@@ -38,11 +40,13 @@ pub fn format_plan_json(source : String) -> String {
   }
   for node in nodes {
     plan.breaks.push(node.span.start)
+    plan.units.push(node.span)
     match node.kind {
       Struct | Union | Exception | Enum | StringEnum | Service => {
         plan.bodies.push({ start: node.selection.end, end: node.span.end, })
         for child in node.children {
           plan.breaks.push(child.span.start)
+          plan.units.push(child.span)
           if child.kind == Method {
             plan.method_names.push(child.selection.end)
           }

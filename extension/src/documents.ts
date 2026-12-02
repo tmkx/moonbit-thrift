@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CancellationToken, Range } from 'vscode-languageserver/node';
+import type { CancellationToken, Range, TextEdit } from 'vscode-languageserver/node';
 import { analyzeDocument, type Analysis, type Span } from './core';
 
 export function documentRange(document: TextDocument, span: Span): Range {
@@ -34,6 +34,26 @@ export interface DocumentAnalysis {
   document: TextDocument;
   analysis: Analysis;
 }
+
+export function documentEol(text: string): string {
+  return text.match(/\r\n|\r|\n/)?.[0] ?? '\n';
+}
+
+export function includeEdit(source: DocumentAnalysis, path: string): TextEdit {
+  const { document, analysis } = source;
+  const text = document.getText();
+  const newline = documentEol(text);
+  const header = analysis.symbols.find((symbol) => symbol.kind !== 'namespace' && symbol.kind !== 'include');
+  const last = analysis.symbols.filter((symbol) => symbol.kind === 'include' && (!header || symbol.span.start < header.span.start)).at(-1);
+  const end = last ? document.positionAt(last.span.end) : null;
+  const after = end ? document.offsetAt({ line: end.line + 1, character: 0 }) : 0;
+  const append = after > 0 && (!header || after <= header.span.start);
+  const start = append ? after : text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const escaped = path.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\r', '\\r').replaceAll('\n', '\\n').replaceAll('\t', '\\t');
+  return { range: documentRange(document, { start, end: start }), newText: `include "${escaped}"${newline}${append ? '' : newline}` };
+}
+
+export const includePrefix = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
 
 export class DocumentStore {
   private readonly open = new WeakMap<TextDocument, { version: number; analysis: Analysis }>();

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { TextDocument } from 'vscode-languageserver-textdocument';
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from 'vscode-jsonrpc/node';
 
 async function startServer(t, initialize = {}, configuration) {
@@ -512,6 +513,30 @@ test('LSP completes include paths from local and configured directories without 
   assert.deepEqual(all.map((item) => item.label).sort(), ['idl/other.thrift', "idl/path'quoted.thrift", 'idl/path.thrift']);
 });
 
+test('LSP completes unimported types and parent services with include edits', { timeout: 15000 }, async (t) => {
+  const text = 'include "existing.thrift"\nstruct Api { 1: GetUserRequest request }\nservice Derived extends BaseApi {}';
+  const root = await fixture(t, {
+    'api.thrift': text, 'existing.thrift': 'struct Existing {}',
+    'models/user.thrift': 'struct GetUserRequest {}', 'other/user.thrift': 'struct GetUserRequest {}',
+    'services/base.thrift': 'service BaseApi {} struct BaseApiOptions {}',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  await open(connection, uri, text);
+  const imports = (await completion(connection, uri, text, 'GetUserRequest', 'GetUser'.length)).filter((item) => item.additionalTextEdits);
+  assert.deepEqual(imports.map(({ label, detail }) => [label, detail]), [
+    ['user.GetUserRequest', 'Add include "models/user.thrift"'], ['user.GetUserRequest', 'Add include "other/user.thrift"'],
+  ]);
+  const service = (await completion(connection, uri, text, 'BaseApi', 'Base'.length)).filter((item) => item.additionalTextEdits);
+  assert.deepEqual(service.map((item) => item.label), ['base.BaseApi']);
+  const updated = TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, text), [...imports[0].additionalTextEdits, imports[0].textEdit]);
+  assert.equal(updated, 'include "existing.thrift"\ninclude "models/user.thrift"\nstruct Api { 1: user.GetUserRequest request }\nservice Derived extends BaseApi {}');
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: updated }] });
+  assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics.map((item) => item.code), ['unresolved-service']);
+  const reused = await completion(connection, uri, updated, 'user.GetUserRequest', 'user.Get'.length);
+  assert.deepEqual(reused.map(({ label, additionalTextEdits }) => [label, additionalTextEdits]), [['user.GetUserRequest', undefined]]);
+});
+
 test('LSP workspace symbols search unopened files and refresh disk and editor changes', { timeout: 15000 }, async (t) => {
   const root = await fixture(t, {
     'one/first.thrift': 'namespace go example\nstruct CustomerProfile {}',
@@ -616,9 +641,9 @@ test('LSP renames enum qualifiers without changing include prefixes, members, or
   assert.deepEqual(await connection.sendRequest('textDocument/prepareRename', point), {
     placeholder: 'State', range: { start, end: { ...start, character: start.character + 'State'.length } },
   });
-  for (const needle of ['types /* include */', 'READY\nconst i32 NUMERIC']) {
-    assert.equal(await connection.sendRequest('textDocument/prepareRename', { ...point, position: position(api, needle) }), null);
-  }
+  assert.equal(await connection.sendRequest('textDocument/prepareRename', { ...point, position: position(api, 'types /* include */') }), null);
+  const member = await connection.sendRequest('textDocument/prepareRename', { ...point, position: position(api, 'READY\nconst i32 NUMERIC') });
+  assert.equal(member.placeholder, 'READY');
   const found = await connection.sendRequest('textDocument/references', { ...point, context: { includeDeclaration: false } });
   assert.deepEqual(found.map((item) => [item.uri, item.range.start.line]).sort(), [
     [uri, 4], [uri, 4], [uri, 5], [toUri('types.thrift'), 3], [toUri('types.thrift'), 3], [toUri('types.thrift'), 4],
@@ -654,6 +679,63 @@ test('LSP renames enum qualifiers without changing include prefixes, members, or
   assert.equal(unrelated.uri, toUri('RunState.thrift'));
 });
 
+test('LSP finds and safely renames constants, enum members, and record fields', { timeout: 15000 }, async (t) => {
+  const types = [
+    'enum State { READY = 1, IDLE = 2 }',
+    'const string TOKEN = "x"',
+    'struct Config { 1: string name; 2: State mode; 3: string kept }',
+    'const State DEFAULT = State.READY',
+  ].join('\n');
+  const api = [
+    'include "types.thrift"',
+    'enum State { READY = 0 }',
+    'struct Config { 1: string name }',
+    'const State LOCAL = State.READY',
+    'const types.State FULL = types.State /* keep */ . READY',
+    'const types.State BARE = READY',
+    'const string TEXT = types.TOKEN',
+    'const types.Config OBJECT = {"name": types.TOKEN, "mode": READY}',
+    'const Config OTHER = {"name": "local"}',
+    'const map<string, string> MAP = {"name": "ordinary"}',
+    'const i32 CAPTURE = 3',
+    'const types.State EXISTING = CAPTURE',
+    '@types.Config{name = types.TOKEN} struct Marker {}',
+  ].join('\n');
+  const root = await fixture(t, { 'api.thrift': api, 'types.thrift': types });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const typesUri = pathToFileURL(join(root, 'types.thrift')).href;
+  const texts = new Map([[uri, api], [typesUri, types]]);
+  const { connection } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  await open(connection, uri, api);
+  function point(needle, shift = 0) {
+    const start = position(api, needle);
+    return { textDocument: { uri }, position: { ...start, character: start.character + shift } };
+  }
+  const member = point('READY\nconst types.State BARE');
+  const field = point('"name": types.TOKEN', 2);
+  const constant = point('types.TOKEN', 'types.'.length);
+  const references = (point) => connection.sendRequest('textDocument/references', { ...point, context: { includeDeclaration: false } });
+  const rename = (point, newName) => connection.sendRequest('textDocument/rename', { ...point, newName });
+  assert.equal((await references(member)).length, 4);
+  assert.equal((await references(field)).length, 2);
+  assert.equal((await references(constant)).length, 3);
+  await assert.rejects(rename(member, 'CAPTURE'), /shadow a reference/);
+  await assert.rejects(rename(point('CAPTURE = 3'), 'READY'), /shadow a reference/);
+  await assert.rejects(rename(field, 'kept'), /already exists/);
+
+  const apply = ({ changes }, uri) => TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, texts.get(uri)), changes[uri]);
+  const memberEdits = await rename(member, 'AVAILABLE');
+  assert.equal(apply(memberEdits, typesUri), types.replaceAll('READY', 'AVAILABLE'));
+  assert.equal(apply(memberEdits, uri), api.replace('/* keep */ . READY', '/* keep */ . AVAILABLE')
+    .replace('BARE = READY', 'BARE = AVAILABLE').replace('"mode": READY', '"mode": AVAILABLE'));
+  const fieldEdits = await rename(field, 'title');
+  assert.equal(apply(fieldEdits, typesUri), types.replace('string name', 'string title'));
+  assert.equal(apply(fieldEdits, uri), api.replace('"name": types.TOKEN', '"title": types.TOKEN').replace('{name = types.TOKEN}', '{title = types.TOKEN}'));
+  const constantEdits = await rename(constant, 'KEY');
+  assert.equal(apply(constantEdits, typesUri), types.replace('TOKEN', 'KEY'));
+  assert.equal(apply(constantEdits, uri), api.replaceAll('types.TOKEN', 'types.KEY'));
+});
+
 test('LSP folds syntax blocks and comments without interpreting quoted delimiters', { timeout: 15000 }, async (t) => {
   const source = [
     '/* 中文 😀 {', ' * comment ]', ' */',
@@ -674,6 +756,21 @@ test('LSP folds syntax blocks and comments without interpreting quoted delimiter
   ]);
   assert.equal(folds[3].startCharacter, '  void read'.length);
   assert.equal(folds[3].endCharacter, '  )'.length);
+});
+
+test('LSP formats complete selected members without editing surrounding text', { timeout: 15000 }, async (t) => {
+  const text = 'struct Untouched{1:i32 x}\r\nservice Api {\r\n  void fetch (1:string arg)\r\n  void other(1 : i32 x)\r\n}\r\n';
+  const uri = 'untitled:range.thrift';
+  const { connection } = await startServer(t);
+  await open(connection, uri, text);
+  const format = (start, end) => connection.sendRequest('textDocument/rangeFormatting', {
+    textDocument: { uri }, range: { start, end }, options: { tabSize: 4, insertSpaces: true },
+  });
+  const edits = await format({ line: 2, character: 0 }, { line: 3, character: 0 });
+  assert.equal(edits.length, 1);
+  assert.equal(TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, text), edits),
+    text.replace('  void fetch (1:string arg)', '    void fetch(1: string arg)'));
+  assert.deepEqual(await format({ line: 2, character: 4 }, { line: 2, character: 15 }), []);
 });
 
 test('LSP formats whole documents with stable indentation and preserves literals, comments and separators', { timeout: 15000 }, async (t) => {

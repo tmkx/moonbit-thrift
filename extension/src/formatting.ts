@@ -11,6 +11,7 @@ interface Lexeme {
 interface FormatPlan {
   tokens: Omit<Lexeme, 'text'>[];
   breaks: number[];
+  units: Span[];
   bodies: Span[];
   method_names: number[];
 }
@@ -26,7 +27,7 @@ function needsSpace(left: Lexeme, right: Lexeme, methodNames: ReadonlySet<number
   return !tightBefore.has(right.text) && !tightAfter.has(left.text);
 }
 
-export function formatDocument(source: string, options: FormattingOptions): string | null {
+function render(source: string, options: FormattingOptions) {
   const plan = JSON.parse(planJson(source)) as FormatPlan | null;
   if (!plan) return null;
   const tokens = plan.tokens.map((item) => ({ ...item, text: source.slice(item.span.start, item.span.end) }))
@@ -70,6 +71,12 @@ export function formatDocument(source: string, options: FormattingOptions): stri
   const tabSize = Math.max(1, Math.min(32, options.tabSize));
   const indent = options.insertSpaces ? ' '.repeat(tabSize) : '\t';
   const output: string[] = source.charCodeAt(0) === 0xfeff ? ['\uFEFF'] : [];
+  const tokenRanges = new Map<number, Span>();
+  let length = output[0]?.length ?? 0;
+  function emit(text: string): void {
+    output.push(text);
+    length += text.length;
+  }
   let depth = 0;
   for (const [index, token] of tokens.entries()) {
     if (dedentBefore.has(index)) depth--;
@@ -78,13 +85,46 @@ export function formatDocument(source: string, options: FormattingOptions): stri
       const gap = source.slice(left.span.end, token.span.start);
       const newlines = gap.match(/\r\n|\r|\n/g)?.length ?? 0;
       const wrap = breaks.has(token.span.start) || bodyClose.has(index) || (bodyOpen.has(index - 1) && !token.comment);
-      if (newlines !== 0 || wrap) output.push(eol.repeat(Math.min(2, Math.max(1, newlines))), indent.repeat(depth));
-      else if (needsSpace(left, token, methodNames)) output.push(' ');
+      if (newlines !== 0 || wrap) emit(eol.repeat(Math.min(2, Math.max(1, newlines))) + indent.repeat(depth));
+      else if (needsSpace(left, token, methodNames)) emit(' ');
     }
-    output.push(token.text);
+    tokenRanges.set(token.span.start, { start: length, end: length + token.text.length });
+    emit(token.text);
     if (indentAfter.has(index)) depth++;
   }
   if (tokens.length && (options.insertFinalNewline !== false || /[\r\n][ \t]*$/.test(source))) output.push(eol);
   const result = output.join('');
-  return result !== source && planJson(result) !== 'null' ? result : null;
+  return result !== source && planJson(result) !== 'null' ? { result, tokens, tokenRanges, units: plan.units } : null;
+}
+
+export function formatDocument(source: string, options: FormattingOptions): string | null {
+  return render(source, options)?.result ?? null;
+}
+
+function lineIndentStart(source: string, offset: number): number {
+  let start = offset;
+  while (start > 0 && (source[start - 1] === ' ' || source[start - 1] === '\t')) start--;
+  return start === 0 || source[start - 1] === '\n' || source[start - 1] === '\r' ? start : offset;
+}
+
+export function formatSelection(source: string, selection: Span, options: FormattingOptions): { span: Span; newText: string }[] {
+  const formatted = render(source, options);
+  if (!formatted) return [];
+  const tokenEnds = new Map(formatted.tokens.map((token) => [token.span.end, token.span.start]));
+  const edits: { span: Span; newText: string }[] = [];
+  let covered = selection.start;
+  for (const unit of formatted.units) {
+    if (unit.start < covered || unit.end > selection.end) continue;
+    const first = formatted.tokenRanges.get(unit.start);
+    const last = formatted.tokenRanges.get(tokenEnds.get(unit.end) ?? -1);
+    if (!first || !last) continue;
+    const originalLine = lineIndentStart(source, unit.start);
+    const formattedLine = lineIndentStart(formatted.result, first.start);
+    const includeIndent = originalLine >= selection.start && (originalLine === 0 || /[\r\n]/.test(source[originalLine - 1]));
+    const span = { start: includeIndent ? originalLine : unit.start, end: unit.end };
+    const newText = formatted.result.slice(includeIndent ? formattedLine : first.start, last.end);
+    if (source.slice(span.start, span.end) !== newText) edits.push({ span, newText });
+    covered = unit.end;
+  }
+  return edits;
 }

@@ -73,7 +73,7 @@ Relative search paths are resolved against the workspace folder containing the c
 
 Use **Trigger Suggest** to see keywords and types valid at the cursor. For example, in `list<...>` the extension suggests types, and after `extends` it suggests only services. Type `types.` to see declarations from an included `types.thrift`, including unsaved edits.
 
-Inside an `include` string, the opening quote or `/` triggers folder and `.thrift` file suggestions. Completion searches relative to the current file and in `moonbitThrift.includePaths`. It does not automatically add includes for unimported types.
+Inside an `include` string, the opening quote or `/` triggers folder and `.thrift` file suggestions. Completion searches relative to the current file and in `moonbitThrift.includePaths`. For a type or parent service not yet imported, workspace suggestions show the source path. Accepting one inserts the qualified name and adds the corresponding `include`. Existing includes take precedence; conflicting include prefixes are not suggested.
 
 ## Constants and Enum Members
 
@@ -97,7 +97,7 @@ Use **Go to Symbol in Workspace** to find top-level Thrift declarations, even in
 
 ## Find References and Rename
 
-Use **Find All References** or **Rename Symbol** on a type or service declaration or reference. The extension checks workspace files and open Thrift buffers, resolving each reference before using it. Renaming an enum also updates its qualifier in references such as `types.State.READY`, without changing the member name. Renaming does not change include prefixes, comments, strings, or references to same-named declarations in other files. An enum rename is rejected if a newly qualified member would take precedence over an existing reference to an imported value.
+Use **Find All References** or **Rename Symbol** on types, services, constants, enum members, and record fields. This includes bound bare enum members and typed field keys in record literals and structured annotations. The extension checks workspace files and open Thrift buffers, resolving each reference before using it. Renaming an enum also updates its qualifier in references such as `types.State.READY`, without changing the member name. Renaming does not change include prefixes, comments, strings, or references to same-named declarations in other files. An enum rename is rejected if a newly qualified member would take precedence over an existing reference to an imported value.
 
 ## Code Folding
 
@@ -105,7 +105,7 @@ Fold multiline declarations, RPC parameters, `throws` lists, annotations, consta
 
 ## Formatting
 
-Use **Format Document** to normalize indentation, spacing, and declaration and member line breaks. The formatter respects VS Code’s tabs or spaces setting, preserves comments, string literals, and existing commas and semicolons, and leaves documents with syntax errors unchanged.
+Use **Format Document** to normalize indentation, spacing, and declaration and member line breaks. **Format Selection** formats complete declarations or members wholly inside the selection without changing other text. The formatter respects VS Code’s tabs or spaces setting, preserves comments, string literals, and existing commas and semicolons, and leaves documents with syntax errors unchanged.
 
 ## Quick Fixes
 

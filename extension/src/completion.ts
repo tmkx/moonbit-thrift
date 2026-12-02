@@ -1,11 +1,12 @@
 import { readdir, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CompletionItemKind, type CancellationToken, type CompletionItem } from 'vscode-languageserver/node';
+import { CompletionItemKind, SymbolKind, type CancellationToken, type CompletionItem } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
-import { documentRange, type DocumentAnalysis } from './documents';
+import { documentKey, documentRange, includeEdit, includePrefix, type DocumentAnalysis, type DocumentStore } from './documents';
 import { isRecord, referenceEntries, type ReferenceResolver } from './navigation';
+import type { WorkspaceSymbols } from './workspace-symbols';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   typedef: CompletionItemKind.TypeParameter,
@@ -139,4 +140,56 @@ export async function complete(
     if (target) addSymbols(target.analysis.symbols, qualifier);
   }
   return [...items.values()];
+}
+
+const importable = new Map<SymbolKind, CompletionItemKind>([
+  [SymbolKind.Struct, CompletionItemKind.Struct], [SymbolKind.Enum, CompletionItemKind.Enum],
+  [SymbolKind.Class, CompletionItemKind.Class], [SymbolKind.TypeParameter, CompletionItemKind.TypeParameter],
+  [SymbolKind.Interface, CompletionItemKind.Interface],
+]);
+
+export async function completeImports(
+  source: DocumentAnalysis,
+  query: CompletionQuery,
+  workspace: WorkspaceSymbols,
+  folders: readonly string[],
+  opened: Iterable<string>,
+  store: DocumentStore,
+  cancellation: CancellationToken,
+): Promise<CompletionItem[]> {
+  const { document, analysis } = source;
+  if ((query.kind !== 'type' && query.kind !== 'service') || !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
+  const prefix = query.prefix.toLowerCase();
+  const dot = prefix.lastIndexOf('.');
+  const needle = prefix.slice(dot + 1);
+  const symbols = await workspace.find(needle, folders, opened, store, cancellation);
+  const range = documentRange(document, query.span);
+  const from = dirname(fileURLToPath(document.uri));
+  const candidates: CompletionItem[] = [];
+  const seen = new Set<string>();
+  for (const symbol of symbols) {
+    if (cancellation.isCancellationRequested) return [];
+    const kind = importable.get(symbol.kind);
+    const uri = symbol.location.uri;
+    if (kind === undefined || (query.kind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
+        documentKey(uri) === documentKey(document.uri) || !symbol.name.toLowerCase().startsWith(needle)) continue;
+    const path = fileURLToPath(uri);
+    const alias = basename(path, '.thrift');
+    if (!includePrefix.test(alias) || analysis.includes.some(({ prefix }) => prefix === alias || prefix.startsWith(`${alias}.`) || alias.startsWith(`${prefix}.`))) continue;
+    const label = `${alias}.${symbol.name}`;
+    if (dot >= 0 && !label.toLowerCase().startsWith(prefix)) continue;
+    if (analysis.symbols.some((item) => item.reference_kind === query.kind && item.name === label)) continue;
+    const include = relative(from, path).split(sep).join('/');
+    const key = `${include}:${label}`;
+    if (seen.has(key)) continue;
+    const includeChange = includeEdit(source, include);
+    if (document.offsetAt(includeChange.range.start) >= query.span.start) continue;
+    seen.add(key);
+    candidates.push({
+      label, kind, detail: `Add include "${include}"`, filterText: dot < 0 ? symbol.name : label,
+      sortText: `~${symbol.name}:${include}`, textEdit: { range, newText: label }, additionalTextEdits: [includeChange],
+    });
+    if (candidates.length === 40) break;
+  }
+  return candidates;
 }

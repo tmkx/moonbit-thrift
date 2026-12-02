@@ -15,11 +15,11 @@ import {
   type TextEdit,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { complete } from './completion';
+import { complete, completeImports } from './completion';
 import { foldingFor, queryCompletion } from './core';
 import { IncludeDependencies, validateReferences } from './diagnostics';
 import { DocumentStore, documentKey, documentRange, includeDirectories } from './documents';
-import { formatDocument } from './formatting';
+import { formatDocument, formatSelection } from './formatting';
 import { Navigation, ReferenceResolver } from './navigation';
 import { isUnresolvedDiagnostic, quickFixes } from './quick-fixes';
 import { ReferenceSearch } from './references';
@@ -70,6 +70,7 @@ connection.onInitialize((params) => {
       renameProvider: { prepareProvider: true },
       foldingRangeProvider: true,
       documentFormattingProvider: true,
+      documentRangeFormattingProvider: true,
       codeActionProvider: { codeActionKinds: [CodeActionKind.QuickFix] },
       hoverProvider: true,
       completionProvider: { triggerCharacters: ['.', '/', '"', "'"] },
@@ -218,6 +219,13 @@ connection.onDocumentFormatting(({ textDocument, options }, cancellation) => {
   }];
 });
 
+connection.onDocumentRangeFormatting(({ textDocument, range, options }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested) return [];
+  const selection = { start: document.offsetAt(range.start), end: document.offsetAt(range.end) };
+  return formatSelection(document.getText(), selection, options).map(({ span, newText }) => ({ range: documentRange(document, span), newText }));
+});
+
 connection.onDocumentSymbol(({ textDocument }) => {
   const document = documents.get(textDocument.uri);
   if (!document) return [];
@@ -269,8 +277,11 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   const directories = query.kind === 'include' ? await directoriesFor(document, cancellation) : [];
   if (!directories) return [];
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
-  const items = await complete({ document, analysis: store.analyze(document) }, offset, query, resolver, directories, cancellation);
-  return store.isCurrent(document, version, cancellation) ? items : [];
+  const source = { document, analysis: store.analyze(document) };
+  const items = await complete(source, offset, query, resolver, directories, cancellation);
+  if (!store.isCurrent(document, version, cancellation)) return [];
+  const imported = await completeImports(source, query, workspaceSymbols, workspaceFolders, documents.keys(), store, cancellation);
+  return store.isCurrent(document, version, cancellation) ? [...items, ...imported] : [];
 });
 
 function referenceSearch(cancellation: CancellationToken): ReferenceSearch {

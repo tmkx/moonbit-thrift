@@ -7,12 +7,17 @@ function contains(span: Span, offset: number): boolean {
   return span.start < span.end && span.start <= offset && offset <= span.end;
 }
 
-function fieldKeyAt(literals: ValueLiteral[], offset: number) {
+export function fieldKeyAt(literals: ValueLiteral[], offset: number) {
   for (const literal of literals) {
     if (!contains(literal.span, offset)) continue;
     const key = literal.fields?.find((field) => contains(field.span, offset));
     if (key) return { key, context: literal.context };
   }
+}
+
+export function fieldKeyNameSpan(document: TextDocument, span: Span): Span {
+  const quote = document.getText()[span.start];
+  return quote === '"' || quote === "'" ? { start: span.start + 1, end: span.end - 1 } : span;
 }
 
 interface ValueTarget {
@@ -41,16 +46,12 @@ export class Navigation {
     const resolver = new ReferenceResolver(this.store, (uri) => uri === source.uri ? Promise.resolve(directories) : this.configuredDirectories(uri), cancellation);
     const scope = resolver.scope({ document: source, analysis });
     if (fieldKey) {
-      const parent = await resolver.expectedType(scope, fieldKey.context);
-      const record = parent?.declaration;
-      if (record && isRecord(record.symbol)) {
+      const record = await resolver.recordFor(scope, fieldKey.context);
+      if (record) {
         const { key } = fieldKey;
         const symbol = record.symbol.children.find((field) => field.name === key.name);
         if (!symbol) return null;
-        const { start, end } = key.span;
-        const quote = source.getText()[start];
-        const origin = quote === '"' || quote === "'" ? { start: start + 1, end: end - 1 } : key.span;
-        return { document: record.scope.document, origin, span: symbol.span, selection: symbol.selection, symbol };
+        return { document: record.scope.document, origin: fieldKeyNameSpan(source, key.span), span: symbol.span, selection: symbol.selection, symbol };
       }
     }
     if (!ref) return undefined;
@@ -272,6 +273,11 @@ export class ReferenceResolver {
       if (!found) return;
     }
     return found;
+  }
+
+  async recordFor(scope: ReferenceScope, context: ValueContext): Promise<ResolvedReference | undefined> {
+    const record = (await this.expectedType(scope, context))?.declaration;
+    return isRecord(record?.symbol) ? record : undefined;
   }
 
   async resolve(scope: ReferenceScope, ref: CoreReference): Promise<ResolvedReference | 'unresolved' | 'missing-include' | 'unverified'> {
