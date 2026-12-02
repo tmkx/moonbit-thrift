@@ -45,7 +45,7 @@ interface ScopedContext {
 type ValueEntry = { span: Span; context: ValueContext } & ({ literal: ValueLiteral } | { reference: CoreReference });
 
 function atPath({ scope, context }: ScopedContext, path: ValueContext['path']): ScopedContext {
-  return path.length ? { scope, context: { root: context.root, path: [...context.path, ...path] } } : { scope, context };
+  return path.length ? { scope, context: { ...context, path: [...context.path, ...path] } } : { scope, context };
 }
 
 function hasSyntaxError(scope: ReferenceScope, range: Span): boolean {

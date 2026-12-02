@@ -314,6 +314,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             imported: None,
             value_context: None,
             value_qualifier: None,
+            annotation: None,
           })
         }
         Some(Named(base.text))

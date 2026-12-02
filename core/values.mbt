@@ -18,14 +18,12 @@ fn value_type(type_ : TypeExpr) -> ValueType? {
 
 ///|
 fn value_context(type_ : TypeExpr) -> ValueContext? {
-  value_type(type_).map(fn(root) { { root, path: [], } })
+  value_type(type_).map(fn(root) { { root, path: [], annotation: None, } })
 }
 
 ///|
 fn value_child(context : ValueContext?, step : String) -> ValueContext? {
-  context.map(fn(context) {
-    { root: context.root, path: [..context.path, step], }
-  })
+  context.map(fn(context) { { ..context, path: [..context.path, step], } })
 }
 
 ///|
@@ -126,9 +124,9 @@ fn Parser::const_value(
       let before = self.cursor
       let token = self.current()
       let field = if structured && self.structured_key() {
+        let field = value_field(self.bump())
         ignore(self.bump())
-        ignore(self.bump())
-        None
+        field
       } else {
         self.const_value(depth + 1, structured~, expected=key, bind=bind_key)
         let field = if self.cursor == before + 1 {
@@ -201,6 +199,7 @@ fn Parser::const_value(
         imported: None,
         value_context: expected,
         value_qualifier: None,
+        annotation: None,
       })
     }
   } else {

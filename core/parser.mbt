@@ -338,6 +338,7 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
             imported: None,
             value_context: None,
             value_qualifier: None,
+            annotation: None,
           })
         }
         self.annotations()
@@ -409,22 +410,51 @@ fn Parser::structured_key(self : Parser) -> Bool {
 ///|
 fn Parser::structured_annotations(self : Parser) -> Unit {
   while self.take("@") {
-    ignore(self.qualified())
+    let name = self.qualified()
+    let context = if name.text != "<missing>" && !name.text.has_suffix(".") {
+      self.references.push({
+        name: name.text,
+        kind: "type",
+        span: name.span,
+        imported: None,
+        value_context: None,
+        value_qualifier: None,
+        annotation: Some(true),
+      })
+      value_context(Named(name.text)).map(fn(context) {
+        { ..context, annotation: Some(true), }
+      })
+    } else {
+      None
+    }
+    let start = self.current().span.start
     if self.take("{") {
+      let key = value_child(context, "key")
+      let fields : Array[ValueField] = []
       while !self.eof() &&
             !self.at("}") &&
             !self.at("@") &&
             (!is_definition(self.current().text) || self.structured_key()) {
         let before = self.cursor
-        ignore(self.field_name())
-        ignore(self.expect("="))
-        self.const_value(0, structured=true)
+        let field = self.field_name()
+        let value = if self.expect("=") && field.text != "<missing>" {
+          fields.push({ name: field.text, span: field.span, })
+          value_child(context, "field:" + field.text)
+        } else {
+          None
+        }
+        self.const_value(0, structured=true, expected=value)
         self.separator()
         if self.cursor == before {
           ignore(self.bump())
         }
       }
-      ignore(self.expect("}"))
+      if key is Some(key) {
+        self.complete(MapKey(key, fields))
+      }
+      if self.expect("}") {
+        self.value_literal(context, "map", start, fields=Some(fields))
+      }
     }
   }
 }

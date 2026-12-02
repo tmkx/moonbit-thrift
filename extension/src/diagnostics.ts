@@ -32,7 +32,7 @@ export async function validateReferences(
   for (const reference of root.analysis.references) {
     if (cancellation.isCancellationRequested) return [];
     const resolved = await resolver.resolve(root, reference);
-    if (resolved === 'unresolved') {
+    if (resolved === 'unresolved' && !reference.annotation) {
       diagnostics.push({
         code: `unresolved-${reference.kind}`,
         message: `Cannot resolve ${reference.kind} '${reference.name}'.`,

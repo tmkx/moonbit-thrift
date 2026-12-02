@@ -437,6 +437,49 @@ test('LSP checks, completes, and navigates record keys without treating map keys
   assert.deepEqual(map, []);
 });
 
+test('LSP resolves structured annotations and validates their known fields', { timeout: 15000 }, async (t) => {
+  const meta = [
+    'enum Mode { READY = 1 }',
+    'struct Options { 1: i32 attempts }',
+    'struct Config { 1: i32 retries; 2: Mode mode; 3: Options nested }',
+    'typedef i32 Opaque',
+  ].join('\n');
+  const lines = [
+    'include "shared/meta.thrift"',
+    '@meta.Config{retreis = 3, retries = "three", retries = 2, mode = READY, nested = {attempts = "wrong"}}',
+    'struct Feature {} (legacy.name = "untouched")',
+    '@meta.Config{} struct Empty {}',
+    '@vendor.External{unknown = "allowed", unknown = 42} struct Foreign {}',
+    '@meta.Opaque{untyped = "allowed"} struct Untyped {}',
+  ];
+  const text = lines.join('\n');
+  const root = await fixture(t, { 'api.thrift': text, 'shared/meta.thrift': meta });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const metaUri = pathToFileURL(join(root, 'shared/meta.thrift')).href;
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, text);
+  const { diagnostics: found } = await diagnostics((entry) => entry.uri === uri && entry.version === 1);
+  assert.deepEqual(found.map(({ code, range: { start, end } }) => [code, lines[start.line].slice(start.character, end.character)]), [
+    ['value-type-mismatch', '"three"'],
+    ['value-type-mismatch', '"wrong"'],
+    ['unknown-record-field', 'retreis'],
+    ['duplicate-record-field', 'retries'],
+  ]);
+  assertTarget(await definition(connection, uri, text, '@meta.Config', '@meta.'.length), metaUri, meta, 'Config');
+  const [prefix] = await definition(connection, uri, text, '@meta.Config', 1);
+  assert.equal(prefix.targetUri, metaUri);
+  assert.deepEqual(prefix.targetSelectionRange.start, { line: 0, character: 0 });
+  assertTarget(await definition(connection, uri, text, 'retries = "three"'), metaUri, meta, 'retries');
+  assertTarget(await definition(connection, uri, text, 'READY'), metaUri, meta, 'READY');
+  assert.deepEqual(await definition(connection, uri, text, '@vendor.External', '@vendor.'.length), []);
+
+  const typed = await completion(connection, uri, text, 'mode = READY', 2);
+  assert.deepEqual(typed.map(({ label, textEdit }) => [label, textEdit.newText]), [['mode', 'mode']]);
+  const empty = await completion(connection, uri, text, '@meta.Config{}', '@meta.Config{'.length);
+  assert.equal(empty.find((item) => item.label === 'retries').textEdit.newText, 'retries = ');
+  assert.deepEqual(await completion(connection, uri, text, '@vendor.External{unknown', '@vendor.External{'.length), []);
+});
+
 test('LSP completes include paths from local and configured directories without changing quotes', { timeout: 15000 }, async (t) => {
   const source = `include "id"\ninclude 'idl/paStale.thrift'\ninclude "idl/"\n`;
   const root = await fixture(t, {

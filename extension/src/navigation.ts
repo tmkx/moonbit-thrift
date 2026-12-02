@@ -253,11 +253,9 @@ export class ReferenceResolver {
 
   async expectedType(scope: ReferenceScope, context: ValueContext | null | undefined): Promise<ScopedType | undefined> {
     if (!context) return;
-    let type = context.root;
+    let found = await this.resolveType(scope, context.root);
+    if (!found || (context.annotation && !isRecord(found.declaration?.symbol))) return;
     for (const step of context.path) {
-      const found = await this.resolveType(scope, type);
-      if (!found) return;
-      scope = found.scope;
       const { name, args } = found.type;
       const record = found.declaration?.symbol;
       let inner: ValueType | null | undefined;
@@ -270,9 +268,10 @@ export class ReferenceResolver {
         inner = record.children.find((field) => field.name === fieldName)?.declared_type;
       }
       if (!inner) return;
-      type = inner;
+      found = await this.resolveType(found.scope, inner);
+      if (!found) return;
     }
-    return this.resolveType(scope, type);
+    return found;
   }
 
   async resolve(scope: ReferenceScope, ref: CoreReference): Promise<ResolvedReference | 'unresolved' | 'missing-include' | 'unverified'> {

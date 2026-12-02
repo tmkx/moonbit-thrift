@@ -142,6 +142,7 @@ pub(all) struct Reference {
   imported : ImportedReference?
   value_context : ValueContext?
   value_qualifier : Span?
+  annotation : Bool?
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
@@ -197,6 +198,7 @@ pub(all) enum TypeExpr {
 pub(all) struct ValueContext {
   root : ValueType
   path : Array[String]
+  annotation : Bool?
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)

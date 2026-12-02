@@ -77,20 +77,24 @@ export async function complete(
   const prefix = query.prefix.toLowerCase();
   const scope = resolver.scope(source);
   if (query.kind === 'map-key' && query.value_context) {
-    const { root, path } = query.value_context;
-    const parent = await resolver.expectedType(scope, { root, path: path.slice(0, -1) });
+    const { path, annotation } = query.value_context;
+    const parent = await resolver.expectedType(scope, { ...query.value_context, path: path.slice(0, -1) });
     const record = parent?.declaration?.symbol;
     if (isRecord(record)) {
-      const used = new Set(query.used_fields);
       const rest = document.getText().slice(query.span.end);
+      const annotationKey = annotation && (path.length === 1 || /^\s*=/.test(rest));
+      if (annotationKey && query.quote) return [];
+      const used = new Set(query.used_fields);
       return record.children.filter((field) => field.name !== '<missing>' && !used.has(field.name) && field.name.toLowerCase().startsWith(prefix)).map((field) => ({
         label: field.name,
         kind: CompletionItemKind.Field,
         detail: field.detail,
         documentation: field.documentation || undefined,
-        textEdit: { range, newText: query.quote
-          ? field.name + (rest.startsWith(query.quote) ? '' : `${query.quote}: `)
-          : JSON.stringify(field.name) + (/^\s*:/.test(rest) ? '' : ': ') },
+        textEdit: { range, newText: annotationKey
+          ? field.name + (/^\s*=/.test(rest) ? '' : ' = ')
+          : query.quote
+            ? field.name + (rest.startsWith(query.quote) ? '' : `${query.quote}: `)
+            : JSON.stringify(field.name) + (/^\s*:/.test(rest) ? '' : ': ') },
       }));
     }
     if (query.quote) return [];

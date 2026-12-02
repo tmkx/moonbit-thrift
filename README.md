@@ -19,7 +19,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Completes keywords, primitive and container types, local and included types, service base names, and include paths.
 - Resolves constants and enum members in value expressions for completion, definition jumps, hover, and diagnostics.
 
-The parser and highlighter support legacy `senum`, `slist`, `php_namespace` and `xsd_namespace`, as well as structured `@Annotation` and `@module.Annotation{key = value}` before declarations and members. Traditional parenthesized annotations are unchanged. Structured annotation values are parsed but not type-checked.
+The parser and highlighter support legacy `senum`, `slist`, `php_namespace` and `xsd_namespace`, as well as structured `@Annotation` and `@module.Annotation{key = value}` before declarations and members. Traditional parenthesized annotations are unchanged. For structured annotations, use Go to Definition on the annotation name and completion inside `{…}` for field names. When the annotation type resolves to a record, the extension checks unknown fields, duplicate fields, and field values; unknown annotation names are left unverified.
 
 ## Installation
 
@@ -113,7 +113,7 @@ On an unresolved type or service, open **Quick Fix** to create the declaration o
 
 ## Roadmap
 
-Validation of structured annotation fields and more complete type checking are planned.
+More complete type checking and service inheritance cycle diagnostics are planned.
 
 ## Contributing
 

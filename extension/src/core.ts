@@ -43,6 +43,7 @@ export interface CoreReference {
   imported?: { path: string; name: string; prefix_span: Span; name_span: Span } | null;
   value_context?: ValueContext | null;
   value_qualifier?: Span | null;
+  annotation?: boolean;
 }
 
 export interface ValueType {
@@ -53,6 +54,7 @@ export interface ValueType {
 export interface ValueContext {
   root: ValueType;
   path: ('item' | 'key' | 'value' | `field:${string}`)[];
+  annotation?: boolean;
 }
 
 export interface ValueLiteral {

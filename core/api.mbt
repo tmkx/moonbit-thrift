@@ -63,6 +63,7 @@ pub(all) struct Reference {
   imported : ImportedReference?
   value_context : ValueContext?
   value_qualifier : Span?
+  annotation : Bool?
 }
 
 ///|
@@ -77,6 +78,7 @@ pub(all) struct ValueType {
 pub(all) struct ValueContext {
   root : ValueType
   path : Array[String]
+  annotation : Bool?
 }
 
 ///|
