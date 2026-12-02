@@ -125,7 +125,7 @@ pub fn analyze_json(source : String) -> String {
 
 ///|
 pub fn analyze(source : String) -> Analysis {
-  let parsed = parse_document(source, check_duplicates=true)
+  let parsed = parse_document(source, check_semantics=true)
   {
     diagnostics: parsed.diagnostics,
     symbols: parsed.nodes.map(fn(node) { node.to_symbol() }),

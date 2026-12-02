@@ -90,7 +90,7 @@ The language server caches analysis results by document version. After an edit, 
 
 This version reparses entire files and limits recursive nesting of types, constants, and XSD fields to 128 levels to handle malformed input.
 
-`parse` returns syntax diagnostics only. `analyze` additionally checks for duplicates while parsing each declaration or member list. Field IDs and explicit enum values are compared as exact integers, but their diagnostics point to the original literal. The MoonBit analysis never loads included files or infers implicit IDs or values.
+`parse` returns syntax diagnostics only. `analyze` additionally checks duplicates and enum value bounds while parsing each declaration or member list. Field IDs and enum values are checked as exact integers. Diagnostics point to the original literal or, for an implicit enum value that overflows, to the member name. The MoonBit analysis never loads included files or assigns implicit field IDs.
 
 The language server uses the core's include prefixes and typedef and `throws` type spans to validate references. It resolves direct includes through the same loader as definition and hover, and follows typedef chains for typed values and to check whether a `throws` type is an exception. Missing includes get one diagnostic at the path rather than a second error at every dependent reference. Untitled buffers have no include search directory, so paths and their qualified references are left unverified.
 

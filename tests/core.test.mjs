@@ -45,10 +45,13 @@ test('JS FFI preserves UTF-16 spans and large integer source', () => {
 test('compiled duplicate checks compare exact integer values', () => {
   const source = 'enum E { A = 9007199254740992, B = 9007199254740993, C = +0x20000000000001 }';
   const { diagnostics } = JSON.parse(analyze(source));
-  assert.equal(diagnostics.length, 1);
-  assert.equal(diagnostics[0].code, 'duplicate-enum-value');
-  assert.equal(diagnostics[0].message, 'Duplicate enum value 9007199254740993.');
-  assert.equal(source.slice(diagnostics[0].span.start, diagnostics[0].span.end), '+0x20000000000001');
+  assert.deepEqual(diagnostics.map(({ code, span }) => [code, source.slice(span.start, span.end)]), [
+    ['enum-value-out-of-range', '9007199254740992'],
+    ['enum-value-out-of-range', '9007199254740993'],
+    ['duplicate-enum-value', '+0x20000000000001'],
+    ['enum-value-out-of-range', '+0x20000000000001'],
+  ]);
+  assert.equal(diagnostics[2].message, 'Duplicate enum value 9007199254740993.');
 });
 
 test('compiled reference metadata distinguishes complete imports and the roots of throws types', () => {

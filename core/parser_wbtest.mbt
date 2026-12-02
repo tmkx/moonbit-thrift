@@ -297,6 +297,33 @@ test "duplicate checks keep fields, methods, and enums in their own scopes" {
 }
 
 ///|
+test "analysis checks exact enum bounds and follows implicit values until overflow" {
+  let source =
+    #|enum Bounds { LOW = -0x80000000, NEXT, HIGH = +0x7FFFFFFF }
+    #|enum Explicit { ABOVE = 2147483648, BELOW = -2147483649, HUGE = 0x100000000000000000000, UNVERIFIED }
+    #|enum Steps { BEFORE = 2147483646, LIMIT, OVERFLOW, NO_REPEAT, RESET = 0, SAFE, HIGH = 0x7fffffff, OVERFLOW_AGAIN }
+    #|enum Independent { FIRST }
+    #|senum Legacy { "2147483648" }
+  assert_eq(parse(source).diagnostics.length(), 0)
+  assert_eq(
+    analyze(source).diagnostics.map(fn(d) {
+      (d.code, source[d.span.start:d.span.end].to_owned())
+    }),
+    [
+      ("enum-value-out-of-range", "2147483648"),
+      ("enum-value-out-of-range", "-2147483649"),
+      ("enum-value-out-of-range", "0x100000000000000000000"),
+      ("enum-value-out-of-range", "OVERFLOW"),
+      ("enum-value-out-of-range", "OVERFLOW_AGAIN"),
+    ],
+  )
+  let draft = analyze(
+    "enum Draft { HIGH = 2147483647, INCOMPLETE = , UNVERIFIED }",
+  )
+  assert_eq(draft.diagnostics.map(fn(d) { d.code }), ["expected-integer"])
+}
+
+///|
 test "malformed integer positions do not cause duplicate IDs during recovery" {
   let result = analyze(
     (

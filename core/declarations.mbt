@@ -111,7 +111,15 @@ fn Parser::fields(
     let (field, id) = self.field(kind, depth)
     if field.name != "<missing>" {
       if !(field.type_ is Some(Invalid)) {
-        self.check_number(ids, id, "duplicate-field-id", "field ID")
+        if self.check_semantics && id is Some(id) && id.value() is Some(value) {
+          self.check_number(
+            ids,
+            value,
+            id.span,
+            "duplicate-field-id",
+            "field ID",
+          )
+        }
         self.check_name(
           names,
           field.name,
@@ -174,6 +182,24 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
     { ..node, oneway: Some({ nonvoid_return, throws_clause, }), }
   } else {
     node
+  }
+}
+
+///|
+fn Parser::check_enum_value(
+  self : Parser,
+  value : @bigint.BigInt,
+  span : Span,
+) -> @bigint.BigInt? {
+  if value < -2147483648N || value > 2147483647N {
+    self.diagnostics.push({
+      code: "enum-value-out-of-range",
+      message: "Enum values must fit in the signed 32-bit range (-2147483648..2147483647).",
+      span,
+    })
+    None
+  } else {
+    Some(value + 1N)
   }
 }
 
@@ -263,6 +289,11 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       if self.expect("{") {
         let names = self.duplicate_scope()
         let values = self.duplicate_scope()
+        let mut next_value = if !string_enum && self.check_semantics {
+          Some(0N)
+        } else {
+          None
+        }
         while !self.eof() &&
               !self.at("}") &&
               !is_definition(self.current().text) {
@@ -279,11 +310,8 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           } else {
             self.identifier()
           }
-          let value = if !string_enum && self.take("=") {
-            self.integer()
-          } else {
-            None
-          }
+          let has_value = !string_enum && self.take("=")
+          let literal = if has_value { self.integer() } else { None }
           if entry.text != "<missing>" {
             self.check_name(
               names,
@@ -292,9 +320,27 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
               "duplicate-enum-member",
               "enum member",
             )
-            self.check_number(
-              values, value, "duplicate-enum-value", "enum value",
-            )
+            if has_value {
+              // An invalid explicit value leaves implicit successors unknown.
+              next_value = if self.check_semantics &&
+                literal is Some(literal) &&
+                literal.value() is Some(value) {
+                self.check_number(
+                  values,
+                  value,
+                  literal.span,
+                  "duplicate-enum-value",
+                  "enum value",
+                )
+                self.check_enum_value(value, literal.span)
+              } else {
+                None
+              }
+            } else if next_value is Some(value) {
+              next_value = self.check_enum_value(value, entry.span)
+            }
+          } else {
+            next_value = None
           }
           self.annotations()
           let entry_documentation = self.documented_separator(

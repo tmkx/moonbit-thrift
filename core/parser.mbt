@@ -8,7 +8,7 @@ priv struct Parser {
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]
   probe : CompletionProbe?
-  check_duplicates : Bool
+  check_semantics : Bool
   mut comment_cursor : Int32
   mut cursor : Int32
   mut last_end : Int32
@@ -483,7 +483,7 @@ fn new_parser(
   diagnostics : Array[Diagnostic],
   comments : Array[Comment],
   probe~ : CompletionProbe? = None,
-  check_duplicates~ : Bool = false,
+  check_semantics~ : Bool = false,
 ) -> Parser {
   {
     source,
@@ -494,7 +494,7 @@ fn new_parser(
     value_literals: [],
     comments,
     probe,
-    check_duplicates,
+    check_semantics,
     comment_cursor: 0,
     cursor: 0,
     last_end: 0,
@@ -528,18 +528,18 @@ fn Parser::document(parser : Parser) -> Array[SyntaxNode] {
 
 ///|
 pub fn parse(source : String) -> ParseResult {
-  parse_document(source, check_duplicates=false)
+  parse_document(source, check_semantics=false)
 }
 
 ///|
-fn parse_document(source : String, check_duplicates~ : Bool) -> ParseResult {
+fn parse_document(source : String, check_semantics~ : Bool) -> ParseResult {
   let (tokens, diagnostics, comments) = lex(source)
   let parser = new_parser(
     source,
     tokens,
     diagnostics,
     comments,
-    check_duplicates~,
+    check_semantics~,
   )
   {
     nodes: parser.document(),

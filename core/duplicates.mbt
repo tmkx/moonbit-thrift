@@ -7,10 +7,25 @@ priv struct IntegerLiteral {
 }
 
 ///|
+fn IntegerLiteral::value(self : IntegerLiteral) -> @bigint.BigInt? {
+  // Normalize spellings without losing precision in JS.
+  let value = try {
+    if self.hex {
+      @string.parse_bigint(self.text[2:], radix=16)
+    } else {
+      @string.parse_bigint(self.text[:])
+    }
+  } catch {
+    _ => return None
+  }
+  Some(if self.negative { -value } else { value })
+}
+
+///|
 fn[K : Hash + Eq] Parser::duplicate_scope(
   self : Parser,
 ) -> @hashset.HashSet[K]? {
-  if self.check_duplicates {
+  if self.check_semantics {
     Some(@hashset.from_array([]))
   } else {
     None
@@ -39,27 +54,16 @@ fn Parser::check_name(
 fn Parser::check_number(
   self : Parser,
   scope : @hashset.HashSet[@bigint.BigInt]?,
-  literal : IntegerLiteral?,
+  value : @bigint.BigInt,
+  span : Span,
   code : String,
   subject : String,
 ) -> Unit {
-  guard scope is Some(seen) && literal is Some(literal) else { return }
-  // Compare values rather than spellings, without losing precision in JS.
-  let value = try {
-    if literal.hex {
-      @string.parse_bigint(literal.text[2:], radix=16)
-    } else {
-      @string.parse_bigint(literal.text[:])
-    }
-  } catch {
-    _ => return
-  }
-  let value = if literal.negative { -value } else { value }
-  if !seen.insert_and_check(value) {
+  if scope is Some(seen) && !seen.insert_and_check(value) {
     self.diagnostics.push({
       code,
       message: "Duplicate \{subject} \{value}.",
-      span: literal.span,
+      span,
     })
   }
 }
