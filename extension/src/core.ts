@@ -18,6 +18,7 @@ export interface CoreDiagnostic {
   code: string;
   message: string;
   span: Span;
+  severity?: 'warning';
 }
 
 export type ReferenceKind = 'type' | 'service' | 'value';
@@ -32,6 +33,7 @@ export interface CoreSymbol {
   type_span?: Span | null;
   value_span?: Span | null;
   declared_type?: ValueType | null;
+  oneway?: { nonvoid_return?: Span; throws_clause?: Span };
   children: CoreSymbol[];
   documentation: string;
 }

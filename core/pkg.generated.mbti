@@ -124,6 +124,12 @@ pub(all) enum NodeKind {
   Throw
 }
 
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct OnewayMethod {
+  nonvoid_return : Span?
+  throws_clause : Span?
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct ParseResult {
   nodes : Array[SyntaxNode]
@@ -162,6 +168,7 @@ pub(all) struct Symbol {
   type_span : Span?
   value_span : Span?
   declared_type : ValueType?
+  oneway : OnewayMethod?
   children : Array[Symbol]
   documentation : String
 }
@@ -173,6 +180,7 @@ pub(all) struct SyntaxNode {
   type_ : TypeExpr?
   type_span : Span?
   value_span : Span?
+  oneway : OnewayMethod?
   span : Span
   selection : Span
   children : Array[SyntaxNode]

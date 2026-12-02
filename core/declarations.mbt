@@ -16,6 +16,7 @@ fn Parser::node(
     type_,
     type_span,
     value_span,
+    oneway: None,
     span: { start, end: self.last_end.max(name.span.end).max(start), },
     selection: name.span,
     children,
@@ -115,22 +116,47 @@ fn Parser::fields(
 ///|
 fn Parser::parse_method(self : Parser) -> SyntaxNode {
   let (start, documentation) = self.documented_start()
-  ignore(self.take("oneway"))
+  let is_oneway = self.take("oneway")
   self.complete(ReturnType)
-  let type_ = if self.take("void") { Named("void") } else { self.type_expr(0) }
+  let (type_, nonvoid_return) = if self.take("void") {
+    (Named("void"), None)
+  } else if is_oneway {
+    self.root_type()
+  } else {
+    (self.type_expr(0), None)
+  }
   let name = self.identifier()
   let children = if self.expect("(") { self.fields(")", Parameter) } else { [] }
   self.complete(AfterParameters)
-  if self.take("throws") {
-    if self.expect("(") {
-      for node in self.fields(")", Throw) {
-        children.push(node)
-      }
+  let throws_start = self.current().span.start
+  let mut throws_clause = None
+  if self.take("throws") && self.expect("(") {
+    let before = self.diagnostics.length()
+    let exceptions = self.fields(")", Throw)
+    if is_oneway &&
+      !exceptions.is_empty() &&
+      self.diagnostics.length() == before {
+      throws_clause = Some({ start: throws_start, end: self.last_end, })
+    }
+    for exception_ in exceptions {
+      children.push(exception_)
     }
   }
   self.annotations()
   let documentation = self.documented_separator(documentation)
-  self.node(Method, start, name, Some(type_), children, documentation~)
+  let node = self.node(
+    Method,
+    start,
+    name,
+    Some(type_),
+    children,
+    documentation~,
+  )
+  if is_oneway {
+    { ..node, oneway: Some({ nonvoid_return, throws_clause, }), }
+  } else {
+    node
+  }
 }
 
 ///|

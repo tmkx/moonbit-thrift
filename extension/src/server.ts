@@ -148,7 +148,7 @@ async function publishDiagnostics(document: TextDocument, cancellation: Cancella
       diagnostics: [...analysis.diagnostics, ...semantic].map((diagnostic) => ({
         range: documentRange(document, diagnostic.span),
         message: diagnostic.message,
-        severity: DiagnosticSeverity.Error,
+        severity: diagnostic.severity === 'warning' ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error,
         code: diagnostic.code,
         source: 'moonbit-thrift',
       })),

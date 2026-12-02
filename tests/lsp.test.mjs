@@ -748,6 +748,35 @@ test('LSP quick fixes add and qualify includes or create a declaration in the co
   assert.equal(forError[0].edit.changes[uri][0].newText, '\r\n\r\nexception LocalError {}\r\n');
 });
 
+test('LSP diagnoses oneway RPCs at the correct severity and span', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'exception Failure {}',
+    'struct NotException {}',
+    'service Api {',
+    '  oneway list<i32> ping()',
+    '  oneway void notify() throws (',
+    '    1: Failure failure',
+    '  )',
+    '  oneway void empty() throws ()',
+    '  oneway void valid()',
+    '  void mayThrow() throws (1: Failure failure)',
+    '  void invalidThrows() throws (1: NotException other)',
+    '  oneway void draft() throws (1: Failure failure',
+    '}',
+  ];
+  const source = lines.join('\r\n');
+  const uri = 'untitled:oneway.thrift';
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const { diagnostics: found } = await diagnostics((item) => item.uri === uri && item.version === 1);
+  assert.deepEqual(found.map(({ code, severity }) => [code, severity]), [
+    ['expected-token', 1], ['oneway-nonvoid-return', 2], ['oneway-throws', 1], ['invalid-throws-type', 1],
+  ]);
+  const type = position(source, 'list<i32>');
+  assert.deepEqual(found[1].range, { start: type, end: { ...type, character: type.character + 'list<i32>'.length } });
+  assert.deepEqual(found[2].range, { start: position(source, 'throws ('), end: { line: 6, character: lines[6].length } });
+});
+
 test('LSP reports service inheritance cycles at extends references and refreshes transitive edits', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "shared/b.thrift"',

@@ -91,6 +91,14 @@ export async function validateReferences(
   for (const service of root.analysis.symbols) {
     if (service.kind !== 'service') continue;
     for (const method of service.children) {
+      if (cancellation.isCancellationRequested) return [];
+      const oneway = method.oneway;
+      if (oneway?.nonvoid_return) {
+        diagnostics.push({ code: 'oneway-nonvoid-return', message: 'Oneway methods should return void.', span: oneway.nonvoid_return, severity: 'warning' });
+      }
+      if (oneway?.throws_clause) {
+        diagnostics.push({ code: 'oneway-throws', message: 'Oneway methods cannot throw exceptions.', span: oneway.throws_clause });
+      }
       for (const field of method.children) {
         if (cancellation.isCancellationRequested) return [];
         if (field.kind !== 'throw' || !field.type_span || await isException(root, field) !== false) continue;

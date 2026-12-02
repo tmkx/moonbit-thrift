@@ -15,6 +15,13 @@ pub(all) struct Diagnostic {
 
 ///|
 #derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct OnewayMethod {
+  nonvoid_return : Span?
+  throws_clause : Span?
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct Symbol {
   name : String
   kind : String
@@ -25,6 +32,7 @@ pub(all) struct Symbol {
   type_span : Span?
   value_span : Span?
   declared_type : ValueType?
+  oneway : OnewayMethod?
   children : Array[Symbol]
   documentation : String
 }
