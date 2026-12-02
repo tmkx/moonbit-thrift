@@ -95,7 +95,7 @@ The Problems panel reports duplicate declarations, field IDs and names, enum mem
 
 Constant initializers and field defaults are checked for primitive literal types, signed integer bounds, and the shapes and contents of `list`, `set`, and `map` literals. When a value comes from a constant reference, the extension checks the underlying value, including across files and through chains of constants. Diagnostics point at the incompatible literal or reference. Unresolved types and cyclic values are not checked further. Record literals report unknown and duplicate keys and check each known field value against its declared type; omitted fields are not diagnosed.
 
-Include diagnostics use the same search paths as navigation and refresh when an included file changes on disk or in an unsaved editor. If an include cannot be found, its path is flagged without repeating the error on every reference through that include.
+Include diagnostics use the same search paths as navigation and refresh when an included file changes on disk or in an unsaved editor. If an include cannot be found, its path is flagged. When different include paths share a prefix, such as `a/common.thrift` and `b/common.thrift`, diagnostics point to the conflicting paths and link them together. Neither issue is repeated on references using the affected prefix.
 
 ## Workspace Symbols
 

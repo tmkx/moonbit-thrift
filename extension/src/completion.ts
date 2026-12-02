@@ -120,13 +120,9 @@ export async function complete(
     }
   }
   addSymbols(analysis.symbols);
-  // Navigation cannot resolve a prefix shared by different include paths.
-  const includes = new Map<string, string | null>();
-  for (const include of analysis.includes) {
-    const previous = includes.get(include.prefix);
-    includes.set(include.prefix, previous === undefined || previous === include.path ? include.path : null);
-  }
-  for (const [name, path] of includes) {
+  for (const [name, paths] of scope.includesByPrefix) {
+    if (paths.size !== 1) continue;
+    const path = paths.keys().next().value;
     const qualifier = `${name}.`;
     const candidate = qualifier.toLowerCase();
     if (!path || (!candidate.startsWith(prefix) && !prefix.startsWith(candidate))) continue;

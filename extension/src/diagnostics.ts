@@ -134,6 +134,23 @@ export async function validateReferences(
       }
     }
   }
+  for (const [prefix, paths] of root.includesByPrefix) {
+    if (paths.size < 2) continue;
+    const [first, second] = paths.values();
+    for (const entry of paths.values()) {
+      if (cancellation.isCancellationRequested) return [];
+      const other = entry === first ? second : first;
+      diagnostics.push({
+        code: 'ambiguous-include-prefix',
+        message: `Include '${entry.path}' and '${other.path}' both use the prefix '${prefix}'.`,
+        span: entry.span,
+        relatedInformation: [{
+          location: { uri: source.document.uri, range: documentRange(source.document, other.span) },
+          message: `Conflicting include '${other.path}' is declared here.`,
+        }],
+      });
+    }
+  }
   for (const reference of root.analysis.references) {
     if (cancellation.isCancellationRequested) return [];
     const resolved = await resolver.resolve(root, reference);

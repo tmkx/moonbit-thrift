@@ -1240,6 +1240,60 @@ test('LSP diagnoses unresolved includes, type and service references, and non-ex
   ]);
 });
 
+test('LSP points ambiguous include prefixes at their paths instead of at their uses', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'include "a/common.thrift"',
+    '/* 中文 😀 */ include "b/common.thrift"',
+    'include "a/common.thrift"',
+    'include "typed/common.special.thrift"',
+    'include "absent/missing.thrift"',
+    'include "a/unused.thrift"',
+    'include "b/unused.thrift"',
+    'cpp_include "native/common.h"',
+    'struct Api {',
+    '  1: common.User ambiguous,',
+    '  2: common.special.User specific,',
+    '  3: common.special.Unknown unknown,',
+    '  4: missing.User missing,',
+    '}',
+    'service Remote extends common.Parent {}',
+    'const i32 TOTAL = common.COUNT',
+  ];
+  const source = lines.join('\r\n');
+  const common = 'struct User {} service Parent {} const i32 COUNT = 1';
+  const root = await fixture(t, {
+    'api.thrift': source, 'a/common.thrift': common, 'b/common.thrift': common,
+    'typed/common.special.thrift': 'struct User {}', 'a/unused.thrift': '', 'b/unused.thrift': '',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, {
+    capabilities: { textDocument: { publishDiagnostics: { relatedInformation: true } } },
+  });
+  const result = async (version) => (await diagnostics((event) => event.uri === uri && event.version === version)).diagnostics;
+  await open(connection, uri, source);
+  const marked = (range) => lines[range.start.line].slice(range.start.character, range.end.character);
+  const found = await result(1);
+  assert.deepEqual(found.map(({ code, range, relatedInformation }) => [code, marked(range), relatedInformation?.map(({ location }) => {
+    assert.equal(location.uri, uri);
+    return marked(location.range);
+  })]), [
+    ['unresolved-include', 'absent/missing.thrift', undefined],
+    ['ambiguous-include-prefix', 'a/common.thrift', ['b/common.thrift']],
+    ['ambiguous-include-prefix', 'b/common.thrift', ['a/common.thrift']],
+    ['ambiguous-include-prefix', 'a/unused.thrift', ['b/unused.thrift']],
+    ['ambiguous-include-prefix', 'b/unused.thrift', ['a/unused.thrift']],
+    ['unresolved-type', 'common.special.Unknown', undefined],
+  ]);
+  assert.deepEqual(await definition(connection, uri, source, 'common.User', 'common.'.length), []);
+  const edited = lines.filter((_, line) => line !== 1 && line !== 6).join('\r\n');
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri, version: 2 }, contentChanges: [{ text: edited }],
+  });
+  assert.deepEqual((await result(2)).map(({ code }) => code), ['unresolved-include', 'unresolved-type']);
+  assert.equal((await definition(connection, uri, edited, 'common.User', 'common.'.length))[0].uri,
+    pathToFileURL(join(root, 'a/common.thrift')).href);
+});
+
 test('LSP refreshes throws diagnostics when a transitive typedef target changes in an open buffer', { timeout: 15000 }, async (t) => {
   const source = 'include "types.thrift" service Api { void run() throws (1: types.Alias failure) }';
   const root = await fixture(t, {

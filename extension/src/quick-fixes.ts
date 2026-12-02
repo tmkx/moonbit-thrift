@@ -36,7 +36,7 @@ export async function quickFixes(
     const start = document.offsetAt(diagnostic.range.start);
     const end = document.offsetAt(diagnostic.range.end);
     const ref = scope.referenceStartingAt(start);
-    if (!ref || ref.span.end !== end || diagnostic.code !== `unresolved-${ref.kind}` || scope.find(ref.kind, ref.name)) continue;
+    if (!ref || ref.span.end !== end || diagnostic.code !== `unresolved-${ref.kind}` || scope.find(ref.kind, ref.name) || scope.hasAmbiguousInclude(ref.name)) continue;
     const isThrow = analysis.symbols.some((symbol) => symbol.kind === 'service' && symbol.children.some((method) =>
       method.children.some((field) => field.kind === 'throw' && field.type_span?.start === start)));
     const declaration = ref.kind === 'service' ? 'service' : isThrow ? 'exception' : 'struct';

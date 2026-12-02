@@ -155,10 +155,13 @@ export function* referenceEntries(symbols: CoreSymbol[]): Iterable<{ kind: Refer
   }
 }
 
+type IncludeEntry = DocumentAnalysis['analysis']['includes'][number];
+
 export class ReferenceScope implements DocumentAnalysis {
   private readonly declarations = new Map<string, CoreSymbol>();
   private references?: Map<number, CoreReference>;
   private typeReferences?: Map<string, CoreReference>;
+  private includeGroups?: ReadonlyMap<string, ReadonlyMap<string, IncludeEntry>>;
   readonly includes = new Map<string, Promise<ReferenceScope | undefined>>();
   directories?: Promise<readonly string[]>;
 
@@ -171,6 +174,28 @@ export class ReferenceScope implements DocumentAnalysis {
 
   find(kind: ReferenceKind, name: string): CoreSymbol | undefined {
     return this.declarations.get(`${kind}:${name}`);
+  }
+
+  get includesByPrefix(): ReadonlyMap<string, ReadonlyMap<string, IncludeEntry>> {
+    if (!this.includeGroups) {
+      const groups = new Map<string, Map<string, IncludeEntry>>();
+      for (const entry of this.analysis.includes) {
+        let paths = groups.get(entry.prefix);
+        if (!paths) groups.set(entry.prefix, paths = new Map());
+        if (!paths.has(entry.path)) paths.set(entry.path, entry);
+      }
+      this.includeGroups = groups;
+    }
+    return this.includeGroups;
+  }
+
+  hasAmbiguousInclude(name: string): boolean {
+    // Match the longest declared prefix, just like the core's import resolution.
+    for (let dot = name.lastIndexOf('.'); dot > 0; dot = name.lastIndexOf('.', dot - 1)) {
+      const paths = this.includesByPrefix.get(name.slice(0, dot));
+      if (paths) return paths.size > 1;
+    }
+    return false;
   }
 
   typeReference(name: string): CoreReference | undefined {
@@ -314,7 +339,7 @@ export class ReferenceResolver {
     return isRecord(record?.symbol) ? record : undefined;
   }
 
-  async resolve(scope: ReferenceScope, ref: CoreReference): Promise<ResolvedReference | 'unresolved' | 'missing-include' | 'unverified'> {
+  async resolve(scope: ReferenceScope, ref: CoreReference): Promise<ResolvedReference | 'unresolved' | 'missing-include' | 'ambiguous-include' | 'unverified'> {
     let unresolved: 'unresolved' | 'unverified' = 'unresolved';
     if (ref.kind === 'value') {
       const mapKey = ref.value_context?.path.includes('key');
@@ -331,7 +356,7 @@ export class ReferenceResolver {
     }
     const local = scope.find(ref.kind, ref.name);
     if (local) return { scope, symbol: local, span: ref.span };
-    if (!ref.imported) return unresolved;
+    if (!ref.imported) return scope.hasAmbiguousInclude(ref.name) ? 'ambiguous-include' : unresolved;
     const target = await this.include(scope, ref.imported.path);
     if (!target) return 'missing-include';
     const symbol = target.find(ref.kind, ref.imported.name);
