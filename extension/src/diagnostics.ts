@@ -1,10 +1,51 @@
 import { unwatchFile, watchFile, type StatsListener } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CancellationToken } from 'vscode-languageserver/node';
-import type { CoreDiagnostic, CoreSymbol } from './core';
+import type { CoreDiagnostic, CoreReference, CoreSymbol } from './core';
 import { documentKey, type DocumentAnalysis } from './documents';
 import type { ReferenceResolver, ReferenceScope } from './navigation';
 import { ValueDiagnostics } from './value-diagnostics';
+
+async function inheritanceCycles(root: ReferenceScope, resolver: ReferenceResolver, cancellation: CancellationToken): Promise<CoreDiagnostic[]> {
+  const diagnostics: CoreDiagnostic[] = [];
+  const checked = new Set<CoreSymbol>();
+  for (const service of root.analysis.symbols) {
+    if (cancellation.isCancellationRequested) return [];
+    if (service.kind !== 'service' || !service.type_span || checked.has(service)) continue;
+    let scope = root;
+    let symbol = service;
+    const path: { scope: ReferenceScope; symbol: CoreSymbol; parent: CoreReference }[] = [];
+    const positions = new Map<CoreSymbol, number>();
+    while (!cancellation.isCancellationRequested && !checked.has(symbol)) {
+      const cycleStart = positions.get(symbol);
+      if (cycleStart !== undefined) {
+        const cycle = path.slice(cycleStart);
+        for (const [index, edge] of cycle.entries()) {
+          if (edge.scope !== root) continue;
+          const names = [edge.symbol.name];
+          const shown = Math.min(cycle.length, 12);
+          for (let i = 0; i < shown; i++) names.push(cycle[(index + i) % cycle.length].parent.name);
+          if (shown < cycle.length) names.push('…', edge.symbol.name);
+          diagnostics.push({
+            code: 'cyclic-service-inheritance',
+            message: `Cyclic service inheritance: ${names.join(' → ')}.`,
+            span: edge.parent.span,
+          });
+        }
+        break;
+      }
+      const parent = symbol.type_span && scope.referenceStartingAt(symbol.type_span.start);
+      if (parent?.kind !== 'service') break;
+      positions.set(symbol, path.length);
+      path.push({ scope, symbol, parent });
+      const resolved = await resolver.resolve(scope, parent);
+      if (typeof resolved === 'string') break;
+      ({ scope, symbol } = resolved);
+    }
+    for (const { symbol } of path) checked.add(symbol);
+  }
+  return diagnostics.sort((a, b) => a.span.start - b.span.start);
+}
 
 export async function validateReferences(
   source: DocumentAnalysis,
@@ -57,6 +98,7 @@ export async function validateReferences(
       }
     }
   }
+  diagnostics.push(...await inheritanceCycles(root, resolver, cancellation));
   return diagnostics;
 }
 

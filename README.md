@@ -85,7 +85,7 @@ Record literals for structs, unions, and exceptions also suggest declared field 
 
 ## Diagnostics
 
-The Problems panel reports duplicate declarations, field IDs and names, enum member names and explicit values, and RPC method names. It also flags missing includes, unknown types and base services, and `throws` entries whose type does not resolve to an `exception`. Typedef aliases to exceptions are accepted.
+The Problems panel reports duplicate declarations, field IDs and names, enum member names and explicit values, and RPC method names. It also flags missing includes, unknown types and base services, and `throws` entries whose type does not resolve to an `exception`. Typedef aliases to exceptions are accepted. Service inheritance cycles are reported at the participating `extends` references, including across included files.
 
 Constant initializers and field defaults are checked for primitive literal types, signed integer bounds, and the shapes and contents of `list`, `set`, and `map` literals. When a value comes from a constant reference, the extension checks the underlying value, including across files and through chains of constants. Diagnostics point at the incompatible literal or reference. Unresolved types and cyclic values are not checked further. Record literals report unknown and duplicate keys and check each known field value against its declared type; omitted fields are not diagnosed.
 
@@ -113,7 +113,7 @@ On an unresolved type or service, open **Quick Fix** to create the declaration o
 
 ## Roadmap
 
-More complete type checking and service inheritance cycle diagnostics are planned.
+More complete type checking is planned.
 
 ## Contributing
 

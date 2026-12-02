@@ -748,6 +748,44 @@ test('LSP quick fixes add and qualify includes or create a declaration in the co
   assert.equal(forError[0].edit.changes[uri][0].newText, '\r\n\r\nexception LocalError {}\r\n');
 });
 
+test('LSP reports service inheritance cycles at extends references and refreshes transitive edits', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'include "shared/b.thrift"',
+    'service Tail extends A {}',
+    'service A extends b.B {}',
+    'service Self extends Self {}',
+    'service LocalA extends LocalB {}',
+    'service LocalB extends LocalA {}',
+    'service Missing extends Ghost {}',
+    'service Parent {}',
+    'service Healthy extends Parent {}',
+  ];
+  const source = lines.join('\n');
+  const b = 'include "c.thrift"\nservice B extends c.C {}';
+  const c = 'include "../api.thrift"\nservice C extends api.A {}';
+  const root = await fixture(t, { 'api.thrift': source, 'shared/b.thrift': b, 'shared/c.thrift': c });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const cUri = pathToFileURL(join(root, 'shared/c.thrift')).href;
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const current = (event) => event.uri === uri && event.version === 1;
+  const { diagnostics: found } = await diagnostics(current);
+  assert.deepEqual(found.map(({ code, range: { start, end }, message }) => [code, start.line, lines[start.line].slice(start.character, end.character), message]), [
+    ['unresolved-service', 6, 'Ghost', "Cannot resolve service 'Ghost'."],
+    ['cyclic-service-inheritance', 2, 'b.B', 'Cyclic service inheritance: A → b.B → c.C → api.A.'],
+    ['cyclic-service-inheritance', 3, 'Self', 'Cyclic service inheritance: Self → Self.'],
+    ['cyclic-service-inheritance', 4, 'LocalB', 'Cyclic service inheritance: LocalA → LocalB → LocalA.'],
+    ['cyclic-service-inheritance', 5, 'LocalA', 'Cyclic service inheritance: LocalB → LocalA → LocalB.'],
+  ]);
+  const crossFile = (item) => item.code === 'cyclic-service-inheritance' && item.range.start.line === 2;
+  const cleared = nextDiagnostics((event) => current(event) && !event.diagnostics.some(crossFile));
+  await open(connection, cUri, c.replace(' extends api.A', ''));
+  assert.deepEqual((await cleared).diagnostics, found.filter((item) => !crossFile(item)));
+  const restored = nextDiagnostics((event) => current(event) && event.diagnostics.some(crossFile));
+  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: cUri } });
+  assert.deepEqual((await restored).diagnostics, found);
+});
+
 test('LSP diagnoses unresolved includes, type and service references, and non-exception throws', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "missing.thrift"',

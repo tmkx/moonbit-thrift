@@ -303,7 +303,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
     "service" => {
       let name = self.identifier()
       self.complete(ServiceHeader)
-      let parent = if self.take("extends") {
+      let (parent, type_span) = if self.take("extends") {
         self.complete(ParentService(name.text))
         let base = self.qualified()
         if base.text != "<missing>" && !base.text.has_suffix(".") {
@@ -316,10 +316,12 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             value_qualifier: None,
             annotation: None,
           })
+          (Some(Named(base.text)), Some(base.span))
+        } else {
+          (Some(Named(base.text)), None)
         }
-        Some(Named(base.text))
       } else {
-        None
+        (None, None)
       }
       let children : Array[SyntaxNode] = []
       if self.expect("{") {
@@ -348,7 +350,17 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       }
       self.annotations()
       let documentation = self.documented_separator(documentation)
-      Some(self.node(Service, start, name, parent, children, documentation~))
+      Some(
+        self.node(
+          Service,
+          start,
+          name,
+          parent,
+          children,
+          documentation~,
+          type_span~,
+        ),
+      )
     }
     _ => {
       self.diagnostics.push({
