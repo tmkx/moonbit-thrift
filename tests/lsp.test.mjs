@@ -924,7 +924,7 @@ test('LSP safely updates bound references before a same-directory Thrift file re
   connection.onNotification('window/showMessage', (message) => messages.push(message));
   assert.equal(await request(toUri('shared/occupied.thrift')), null);
   assert.ok(messages.some(({ type, message }) => type === 2 && message.includes("include prefix 'occupied'")));
-  assert.equal(await request(toUri('nested/models.thrift')), null);
+  assert.equal(await request(toUri('../outside/models.thrift')), null);
   assert.equal(await request(toUri('shared/capture.thrift')), null);
   assert.ok(messages.some(({ message }) => message.includes("'capture.thrift' would resolve to a different file")));
 
@@ -945,6 +945,46 @@ test('LSP safely updates bound references before a same-directory Thrift file re
   assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 5)).diagnostics, []);
   const result = await definition(connection, uri, rewritten, 'User input');
   assert.equal(result[0].uri, newUri);
+});
+
+test('LSP preserves incoming and outgoing includes when moving a Thrift file', { timeout: 15000 }, async (t) => {
+  const source = 'include "shared/types.thrift"\nstruct Api { 1: types.User user }';
+  const buffer = 'include "base.thrift"\ninclude "ids.thrift"\nstruct User { 1: base.Id id; 2: ids.Id tenant }';
+  const root = await fixture(t, {
+    'api.thrift': source, 'shared/types.thrift': '// Unsaved type file', 'shared/base.thrift': 'typedef i64 Id',
+    'by-domain/base.thrift': 'typedef string Id',
+    'legacy/ids.thrift': 'typedef i32 Id', 'new-imports/ids.thrift': 'typedef string Id',
+  });
+  const toUri = (path) => pathToFileURL(join(root, path)).href;
+  const uri = toUri('api.thrift');
+  const oldUri = toUri('shared/types.thrift');
+  const newUri = toUri('by-domain/types.thrift');
+  const { connection, diagnostics } = await startServer(t, {
+    rootUri: pathToFileURL(root).href,
+    capabilities: { workspace: { configuration: true, fileOperations: { willRename: true }, workspaceEdit: { documentChanges: true } } },
+  }, ({ items }) => items.map(({ scopeUri }) => ({ includePaths: scopeUri === oldUri ? ['legacy'] : scopeUri === newUri ? ['new-imports'] : [] })));
+  await open(connection, uri, source);
+  await open(connection, oldUri, buffer, 4);
+  const { documentChanges } = await connection.sendRequest('workspace/willRenameFiles', { files: [{ oldUri, newUri }] });
+  assert.deepEqual(documentChanges.map(({ textDocument }) => textDocument).sort((a, b) => a.uri.localeCompare(b.uri)), [
+    { uri, version: 1 }, { uri: oldUri, version: 4 },
+  ]);
+  const files = new Map(documentChanges.map(({ textDocument, edits }) => {
+    const text = textDocument.uri === oldUri ? buffer : source;
+    return [textDocument.uri, TextDocument.applyEdits(TextDocument.create(textDocument.uri, 'thrift', textDocument.version, text), edits)];
+  }));
+  assert.equal(files.get(uri), source.replace('shared/types.thrift', 'by-domain/types.thrift'));
+  assert.equal(files.get(oldUri), buffer.replace('"base.thrift"', '"../shared/base.thrift"').replace('"ids.thrift"', '"../legacy/ids.thrift"'));
+
+  await rename(join(root, 'shared/types.thrift'), join(root, 'by-domain/types.thrift'));
+  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: oldUri } });
+  await open(connection, newUri, files.get(oldUri));
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: files.get(uri) }] });
+  assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics, []);
+  assert.deepEqual((await diagnostics((item) => item.uri === newUri && item.version === 1)).diagnostics, []);
+  assert.equal((await definition(connection, uri, files.get(uri), 'User user'))[0].uri, newUri);
+  assert.equal((await definition(connection, newUri, files.get(oldUri), 'Id id'))[0].uri, toUri('shared/base.thrift'));
+  assert.equal((await definition(connection, newUri, files.get(oldUri), 'Id tenant'))[0].uri, toUri('legacy/ids.thrift'));
 });
 
 test('LSP finds includes by resolved file without counting indirect or C++ includes', { timeout: 15000 }, async (t) => {

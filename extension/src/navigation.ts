@@ -246,8 +246,8 @@ export class ReferenceResolver {
     return loaded ? this.scope(loaded) : undefined;
   }
 
-  includePathsFor(scope: ReferenceScope): Promise<readonly string[]> {
-    return scope.directories ??= this.directoriesFor(scope.document.uri);
+  includePathsFor(scope: ReferenceScope, uri = scope.document.uri): Promise<readonly string[]> {
+    return uri === scope.document.uri ? (scope.directories ??= this.directoriesFor(uri)) : this.directoriesFor(uri);
   }
 
   include(scope: ReferenceScope, path: string): Promise<ReferenceScope | undefined> {

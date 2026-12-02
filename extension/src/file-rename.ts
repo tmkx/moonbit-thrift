@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken, FileRename, TextEdit } from 'vscode-languageserver/node';
 import { documentKey, documentRange, escapeIncludePath, includeCandidateUris, includePrefix } from './documents';
-import type { ReferenceResolver, ReferenceScope } from './navigation';
+import type { ReferenceResolver } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
 type RenamePlan = { edits: Map<string, TextEdit[]> } | { conflict: string };
@@ -37,20 +37,20 @@ export async function planFileRename(
   const oldName = basename(oldPath);
   const newName = basename(newPath);
   if (!oldName.endsWith('.thrift') || !newName.endsWith('.thrift') || oldKey === newKey ||
-      documentKey(pathToFileURL(dirname(oldPath)).href) !== documentKey(pathToFileURL(dirname(newPath)).href) ||
-      !insideWorkspace(oldPath, folders)) return;
+      !insideWorkspace(oldPath, folders) || !insideWorkspace(newPath, folders)) return;
+  const moving = documentKey(pathToFileURL(dirname(oldPath)).href) !== documentKey(pathToFileURL(dirname(newPath)).href);
+  const renaming = oldName !== newName;
   const oldFile = await stat(oldPath).catch(() => undefined);
   if (!oldFile?.isFile()) return;
   const newFile = await stat(newPath).catch(() => undefined);
   if (newFile && (newFile.dev !== oldFile.dev || newFile.ino !== oldFile.ino)) return { conflict: `the destination '${newName}' already exists` };
   const alias = basename(newPath, '.thrift');
-  if (!includePrefix.test(alias)) return { conflict: `'${alias}' is not a valid Thrift include prefix` };
+  if (renaming && !includePrefix.test(alias)) return { conflict: `'${alias}' is not a valid Thrift include prefix` };
 
   // Resolve prospective paths with the original search order, replacing the old
   // file with the new one without touching either file on disk.
-  async function afterRename(scope: ReferenceScope, path: string): Promise<string | undefined> {
-    const directories = await resolver.includePathsFor(scope);
-    for (const candidate of includeCandidateUris(scope.document.uri, path, directories)) {
+  async function afterRename(uri: string, path: string, directories: readonly string[]): Promise<string | undefined> {
+    for (const candidate of includeCandidateUris(uri, path, directories)) {
       if (cancellation.isCancellationRequested) return;
       if (candidate === newKey) return newKey;
       if (candidate !== oldKey && await resolver.load(candidate)) return candidate;
@@ -64,29 +64,39 @@ export async function planFileRename(
     const scope = await resolver.load(uri);
     if (!scope) continue;
     const { document, analysis } = scope;
+    const moved = moving && documentKey(document.uri) === oldKey;
+    const sourceUri = moved ? newUri : document.uri;
+    let directories: Promise<readonly string[]> | undefined;
+    const resolveAfter = async (path: string): Promise<string | undefined> => {
+      directories ??= resolver.includePathsFor(scope, sourceUri);
+      return afterRename(sourceUri, path, await directories);
+    };
     const paths = new Set<string>();
     const changes: TextEdit[] = [];
     for (const include of analysis.includes) {
       if (cancellation.isCancellationRequested) return;
       const name = pathName(include.path);
-      if (name !== oldName && name !== newName) continue;
+      if (!moved && name !== oldName && name !== newName) continue;
       const current = await resolver.include(scope, include.path);
       const destination = current && documentKey(current.document.uri);
-      if (destination === oldKey) {
-        let path = include.path.slice(0, include.path.length - name.length) + newName;
-        if (await afterRename(scope, path) !== newKey) {
-          path = relative(dirname(fileURLToPath(document.uri)), newPath).split(sep).join('/');
-          if (await afterRename(scope, path) !== newKey) return { conflict: `the new path cannot be resolved in '${document.uri}'` };
+      if (destination && (destination === oldKey || moved)) {
+        const expected = destination === oldKey ? newKey : destination;
+        let path = destination === oldKey ? include.path.slice(0, include.path.length - name.length) + newName : include.path;
+        if (await resolveAfter(path) !== expected) {
+          const target = fileURLToPath(expected);
+          path = (isAbsolute(include.path.replaceAll('\\', sep)) ? target : relative(dirname(fileURLToPath(sourceUri)), target)).split(sep).join('/');
+          if (await resolveAfter(path) !== expected) return { conflict: `the new path cannot be resolved in '${document.uri}'` };
         }
-        const quote = document.getText()[include.span.start - 1];
-        changes.push({ range: documentRange(document, include.span), newText: escapeIncludePath(path, quote) });
-        paths.add(include.path);
-      } else if (name === newName && destination && await afterRename(scope, include.path) === newKey) {
+        if (path !== include.path) {
+          const quote = document.getText()[include.span.start - 1];
+          changes.push({ range: documentRange(document, include.span), newText: escapeIncludePath(path, quote) });
+        }
+        if (renaming && destination === oldKey) paths.add(include.path);
+      } else if (name === newName && destination && await resolveAfter(include.path) === newKey) {
         return { conflict: `'${include.path}' would resolve to a different file in '${document.uri}'` };
       }
     }
-    if (!paths.size) continue;
-    if (analysis.includes.some((entry) => !paths.has(entry.path) &&
+    if (paths.size && analysis.includes.some((entry) => !paths.has(entry.path) &&
       (entry.prefix === alias || entry.prefix.startsWith(`${alias}.`) || alias.startsWith(`${entry.prefix}.`)))) {
       return { conflict: `include prefix '${alias}' conflicts with another include in '${document.uri}'` };
     }
@@ -104,7 +114,7 @@ export async function planFileRename(
       }
       changes.push({ range, newText: alias });
     }
-    edits.set(document.uri, changes);
+    if (changes.length) edits.set(document.uri, changes);
   }
   return cancellation.isCancellationRequested ? undefined : { edits };
 }

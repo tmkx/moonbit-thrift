@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const vscode = require('vscode');
-const { mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 
 async function waitUntil(check, message) {
@@ -38,11 +38,13 @@ exports.run = async () => {
   try {
     const source = 'include "types.thrift"\nservice Api { types.Resp execute(1: types.Req req) }\nconst i32 BATCH = types.LIMIT\nservice Child extends Api {}';
     await writeFile(join(directory, 'service.thrift'), source);
-    await writeFile(join(directory, 'types.thrift'), '// 中文 😀\r\nstruct Req {}\r\nstruct Resp {} // Response documentation.\r\nconst i32 LIMIT = 50');
+    const types = '// 中文 😀\r\ninclude "base.thrift"\r\nstruct Req { 1: base.Id id }\r\nstruct Resp {} // Response documentation.\r\nconst i32 LIMIT = 50';
+    await writeFile(join(directory, 'base.thrift'), 'typedef i64 Id');
+    await writeFile(join(directory, 'types.thrift'), types);
     const service = await vscode.workspace.openTextDocument(vscode.Uri.file(join(directory, 'service.thrift')));
     await vscode.window.showTextDocument(service);
     const targetUri = vscode.Uri.file(join(directory, 'types.thrift'));
-    for (const [needle, shift, line, character] of [['types.Req', 0, 0, 0], ['types.Req', 'types.'.length, 1, 7], ['types.LIMIT', 'types.'.length, 3, 10]]) {
+    for (const [needle, shift, line, character] of [['types.Req', 0, 0, 0], ['types.Req', 'types.'.length, 2, 7], ['types.LIMIT', 'types.'.length, 4, 10]]) {
       let targets;
       await waitUntil(async () => {
         targets = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', service.uri, service.positionAt(source.indexOf(needle) + shift));
@@ -77,11 +79,14 @@ exports.run = async () => {
     await vscode.window.showTextDocument(target);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     await waitUntil(() => vscode.languages.getDiagnostics(service.uri).length === 0, 'The dependent file diagnostic did not clear after reverting the include.');
-    const movedUri = vscode.Uri.file(join(directory, 'definitions.thrift'));
+    await mkdir(join(directory, 'nested'));
+    const movedUri = vscode.Uri.file(join(directory, 'nested', 'definitions.thrift'));
     const move = new vscode.WorkspaceEdit();
     move.renameFile(targetUri, movedUri);
     assert.ok(await vscode.workspace.applyEdit(move));
-    assert.equal(service.getText(), source.replace('types.thrift', 'definitions.thrift').replaceAll('types.', 'definitions.'));
+    assert.equal(service.getText(), source.replace('types.thrift', 'nested/definitions.thrift').replaceAll('types.', 'definitions.'));
+    const moved = await vscode.workspace.openTextDocument(movedUri);
+    assert.equal(moved.getText(), types.replace('"base.thrift"', '"../base.thrift"'));
     await vscode.window.showTextDocument(service);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     console.log('Extension host smoke test passed: activation, outline, definition, hover, completion, and dependent diagnostics.');
