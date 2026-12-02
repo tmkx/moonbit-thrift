@@ -66,6 +66,7 @@ pub(all) struct SyntaxNode {
   name : String
   type_ : TypeExpr?
   type_span : Span?
+  required_span : Span?
   value_span : Span?
   oneway : OnewayMethod?
   span : Span
@@ -96,6 +97,7 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     span: self.span,
     selection: self.selection,
     type_span: self.type_span,
+    required_span: self.required_span,
     value_span: self.value_span,
     oneway: self.oneway,
     declared_type: if (self.kind == Typedef && self.type_span is Some(_)) ||

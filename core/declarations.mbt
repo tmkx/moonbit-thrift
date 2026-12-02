@@ -8,6 +8,7 @@ fn Parser::node(
   children : Array[SyntaxNode],
   documentation~ : String = "",
   type_span~ : Span? = None,
+  required_span~ : Span? = None,
   value_span~ : Span? = None,
 ) -> SyntaxNode {
   {
@@ -15,6 +16,7 @@ fn Parser::node(
     name: name.text,
     type_,
     type_span,
+    required_span,
     value_span,
     oneway: None,
     span: { start, end: self.last_end.max(name.span.end).max(start), },
@@ -45,8 +47,12 @@ fn Parser::field(
     None
   }
   self.complete(FieldType)
-  if !self.take("required") {
+  let required = self.current().span
+  let required_span = if self.take("required") {
+    Some(required)
+  } else {
     ignore(self.take("optional"))
+    None
   }
   let (type_, type_span) = if kind == Throw {
     self.root_type()
@@ -54,8 +60,10 @@ fn Parser::field(
     (self.type_expr(0), None)
   }
   let name = self.field_name()
-  if self.take("=") {
-    self.const_value(0, expected=value_context(type_))
+  let value_span = if self.take("=") {
+    self.value_initializer(type_)
+  } else {
+    None
   }
   ignore(self.take("xsd_optional"))
   ignore(self.take("xsd_nillable"))
@@ -66,7 +74,17 @@ fn Parser::field(
   self.annotations()
   let documentation = self.documented_separator(documentation)
   (
-    self.node(kind, start, name, Some(type_), [], documentation~, type_span~),
+    self.node(
+      kind,
+      start,
+      name,
+      Some(type_),
+      [],
+      documentation~,
+      type_span~,
+      required_span~,
+      value_span~,
+    ),
     id,
   )
 }
@@ -222,16 +240,8 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       let type_ = self.type_expr(0)
       let name = self.identifier()
       let has_initializer = self.expect("=")
-      let value_start = self.current().span.start
-      let before = self.diagnostics.length()
-      self.const_value(0, expected=value_context(type_))
-      let value_span = if has_initializer &&
-        self.last_end > value_start &&
-        self.diagnostics.length() == before {
-        Some({ start: value_start, end: self.last_end, })
-      } else {
-        None
-      }
+      let initializer = self.value_initializer(type_)
+      let value_span = if has_initializer { initializer } else { None }
       self.annotations()
       let documentation = self.documented_separator(documentation)
       Some(

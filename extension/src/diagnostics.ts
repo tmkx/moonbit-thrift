@@ -111,6 +111,36 @@ async function serviceInheritance(root: ReferenceScope, resolver: ReferenceResol
   return diagnostics.sort((a, b) => a.span.start - b.span.start);
 }
 
+function unionFields({ document }: DocumentAnalysis, union: CoreSymbol): SemanticDiagnostic[] {
+  const diagnostics: SemanticDiagnostic[] = [];
+  let firstDefault: CoreSymbol | undefined;
+  for (const field of union.children) {
+    if (field.required_span) {
+      diagnostics.push({
+        code: 'union-required-field',
+        message: `Union members are implicitly optional; 'required' is ignored.`,
+        span: field.required_span,
+        severity: 'warning',
+      });
+    }
+    if (!field.value_span) continue;
+    if (firstDefault?.value_span) {
+      diagnostics.push({
+        code: 'union-multiple-defaults',
+        message: `Union '${union.name}' can have only one default value.`,
+        span: field.value_span,
+        relatedInformation: [{
+          location: { uri: document.uri, range: documentRange(document, firstDefault.value_span) },
+          message: `The first default value is on '${firstDefault.name}'.`,
+        }],
+      });
+    } else {
+      firstDefault = field;
+    }
+  }
+  return diagnostics;
+}
+
 export async function validateReferences(
   source: DocumentAnalysis,
   resolver: ReferenceResolver,
@@ -169,9 +199,11 @@ export async function validateReferences(
     if (cancellation.isCancellationRequested) return [];
     diagnostics.push(...await values.literal(root, literal));
   }
-  for (const service of root.analysis.symbols) {
-    if (service.kind !== 'service') continue;
-    for (const method of service.children) {
+  for (const symbol of root.analysis.symbols) {
+    if (cancellation.isCancellationRequested) return [];
+    if (symbol.kind === 'union') diagnostics.push(...unionFields(root, symbol));
+    if (symbol.kind !== 'service') continue;
+    for (const method of symbol.children) {
       if (cancellation.isCancellationRequested) return [];
       const oneway = method.oneway;
       if (oneway?.nonvoid_return) {

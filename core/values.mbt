@@ -74,6 +74,18 @@ fn value_field(token : Token) -> ValueField? {
 }
 
 ///|
+fn Parser::value_initializer(self : Parser, type_ : TypeExpr) -> Span? {
+  let start = self.current().span.start
+  let before = self.diagnostics.length()
+  self.const_value(0, expected=value_context(type_))
+  if self.last_end > start && self.diagnostics.length() == before {
+    Some({ start, end: self.last_end, })
+  } else {
+    None
+  }
+}
+
+///|
 fn Parser::const_value(
   self : Parser,
   depth : Int32,

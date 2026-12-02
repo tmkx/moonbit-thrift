@@ -31,6 +31,7 @@ export interface CoreSymbol {
   span: Span;
   selection: Span;
   type_span?: Span | null;
+  required_span?: Span | null;
   value_span?: Span | null;
   declared_type?: ValueType | null;
   oneway?: { nonvoid_return?: Span; throws_clause?: Span };

@@ -976,6 +976,43 @@ test('LSP diagnoses oneway RPCs at the correct severity and span', { timeout: 15
   assert.deepEqual(found[2].range, { start: position(source, 'throws ('), end: { line: 6, character: lines[6].length } });
 });
 
+test('LSP warns on required union members and links extra defaults to the first', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'union Choice {',
+    '  /* 中文 😀 */ 1: required i32 number = 1,',
+    '  2: optional string text = "second",',
+    '  3: list<i32> items = [3, 4],',
+    '}',
+    'union Single { 1: string text = "only", 2: optional i32 number }',
+    'struct Ordinary { 1: required i32 number = 1, 2: string text = "allowed" }',
+    'union Draft { 1: i32 incomplete = , 2: i32 complete = 3 }',
+  ];
+  const source = lines.join('\r\n');
+  const uri = 'untitled:union-fields.thrift';
+  const { connection, diagnostics } = await startServer(t, {
+    capabilities: { textDocument: { publishDiagnostics: { relatedInformation: true } } },
+  });
+  await open(connection, uri, source);
+  const forVersion = async (version) => (await diagnostics((item) => item.uri === uri && item.version === version)).diagnostics;
+  const found = await forVersion(1);
+  const marked = ({ start, end }) => lines[start.line].slice(start.character, end.character);
+  assert.deepEqual(found.map(({ code, severity }) => [code, severity]), [
+    ['expected-value', 1], ['union-required-field', 2], ['union-multiple-defaults', 1], ['union-multiple-defaults', 1],
+  ]);
+  assert.deepEqual(found.slice(1).map(({ range }) => marked(range)), ['required', '"second"', '[3, 4]']);
+  const firstDefaultStart = position(source, '1,\r\n');
+  for (const { relatedInformation } of found.slice(2)) {
+    assert.deepEqual(relatedInformation?.[0]?.location, {
+      uri, range: { start: firstDefaultStart, end: { ...firstDefaultStart, character: firstDefaultStart.character + 1 } },
+    });
+  }
+  const edited = source.replace('required i32 number', 'i32 number').replace(' = "second"', '').replace(' = [3, 4]', '');
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri, version: 2 }, contentChanges: [{ text: edited }],
+  });
+  assert.deepEqual((await forVersion(2)).map(({ code }) => code), ['expected-value']);
+});
+
 test('LSP safely updates bound references before a same-directory Thrift file rename', { timeout: 15000 }, async (t) => {
   const disk = '// Unsaved buffer supplies the includes and declarations.';
   const source = [

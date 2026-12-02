@@ -97,6 +97,8 @@ Constant initializers and field defaults are checked for primitive literal types
 
 Include diagnostics use the same search paths as navigation and refresh when an included file changes on disk or in an unsaved editor. If an include cannot be found, its path is flagged. When different include paths share a prefix, such as `a/common.thrift` and `b/common.thrift`, diagnostics point to the conflicting paths and link them together. Neither issue is repeated on references using the affected prefix.
 
+A `union` member marked `required` gets a warning because union members are implicitly optional. A `union` may give only one member a default value; diagnostics on extra defaults link back to the first one.
+
 ## Workspace Symbols
 
 Use **Go to Symbol in Workspace** to find top-level Thrift declarations, even in files you have not opened. The search includes all workspace folders and open Thrift buffers. Open buffers take precedence over disk content, and new searches pick up file additions, edits, and deletions.
