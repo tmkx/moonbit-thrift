@@ -1106,6 +1106,42 @@ test('LSP reports service inheritance cycles at extends references and refreshes
   assert.deepEqual((await restored).diagnostics, found);
 });
 
+test('LSP detects only typedef references that participate in an alias cycle', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'include "shared/aliases.thrift"',
+    'typedef Self Self',
+    'typedef list<Nested> Nested',
+    'typedef map<LocalB, list<Leaf>> LocalA',
+    'typedef LocalA LocalB',
+    'typedef LocalA Tail',
+    'typedef Node Leaf',
+    'struct Node { 1: optional list<Leaf> children }',
+    'typedef aliases.Remote Cross',
+    'typedef Missing Unresolved',
+  ];
+  const source = lines.join('\n');
+  const dependency = 'include "../api.thrift"\ntypedef set<api.Cross> Remote';
+  const root = await fixture(t, { 'api.thrift': source, 'shared/aliases.thrift': dependency });
+  const toUri = (path) => pathToFileURL(join(root, path)).href;
+  const uri = toUri('api.thrift');
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const current = (event) => event.uri === uri && event.version === 1;
+  const found = (await diagnostics(current)).diagnostics;
+  assert.deepEqual(found.map(({ code, range: { start, end } }) => [code, start.line, lines[start.line].slice(start.character, end.character)]), [
+    ['unresolved-type', 9, 'Missing'],
+    ['cyclic-typedef', 1, 'Self'],
+    ['cyclic-typedef', 2, 'Nested'],
+    ['cyclic-typedef', 3, 'LocalB'],
+    ['cyclic-typedef', 4, 'LocalA'],
+    ['cyclic-typedef', 8, 'aliases.Remote'],
+  ]);
+  const crossFile = (item) => item.code === 'cyclic-typedef' && item.range.start.line === 8;
+  const cleared = nextDiagnostics((event) => current(event) && !event.diagnostics.some(crossFile));
+  await open(connection, toUri('shared/aliases.thrift'), dependency.replace('api.Cross', 'i32'));
+  assert.deepEqual((await cleared).diagnostics, found.filter((item) => !crossFile(item)));
+});
+
 test('LSP diagnoses unresolved includes, type and service references, and non-exception throws', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "missing.thrift"',

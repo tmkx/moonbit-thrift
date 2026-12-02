@@ -4,6 +4,7 @@ import type { CancellationToken } from 'vscode-languageserver/node';
 import type { CoreDiagnostic, CoreReference, CoreSymbol } from './core';
 import { documentKey, type DocumentAnalysis } from './documents';
 import type { ReferenceResolver, ReferenceScope } from './navigation';
+import { typedefCycles } from './typedef-diagnostics';
 import { ValueDiagnostics } from './value-diagnostics';
 
 async function inheritanceCycles(root: ReferenceScope, resolver: ReferenceResolver, cancellation: CancellationToken): Promise<CoreDiagnostic[]> {
@@ -107,6 +108,7 @@ export async function validateReferences(
     }
   }
   diagnostics.push(...await inheritanceCycles(root, resolver, cancellation));
+  diagnostics.push(...await typedefCycles(root, resolver, cancellation));
   return diagnostics;
 }
 
