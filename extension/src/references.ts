@@ -1,7 +1,7 @@
 import { ErrorCodes, ResponseError, type CancellationToken, type Location, type Position, type Range } from 'vscode-languageserver/node';
-import { isDeclarationName, type CoreReference, type CoreSymbol, type ReferenceKind, type Span } from './core';
+import { isDeclarationName, type CoreSymbol, type ReferenceKind, type Span } from './core';
 import { documentRange, type DocumentAnalysis } from './documents';
-import { fieldKeyAt, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
+import { enumMemberSpan, enumOwner, enumQualifier, fieldKeyAt, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
 type Target = Omit<ResolvedReference, 'span'> & { kind: ReferenceKind | 'field'; range: Range; owner?: CoreSymbol };
@@ -10,25 +10,12 @@ function contains(span: Span, offset: number): boolean {
   return span.start < span.end && span.start <= offset && offset <= span.end;
 }
 
-function memberSpan(ref: CoreReference, symbol: CoreSymbol): Span {
-  return { start: ref.span.end - symbol.name.length, end: ref.span.end };
-}
-
 function conflict(name: string): never {
   throw new ResponseError(ErrorCodes.InvalidParams, `Renaming would shadow a reference to '${name}'.`);
 }
 
 export class ReferenceSearch {
   constructor(private readonly resolver: ReferenceResolver, private readonly cancellation: CancellationToken) {}
-
-  private enumOwner(member: ResolvedReference): CoreSymbol | undefined {
-    return member.scope.analysis.symbols.find((symbol) => symbol.kind === 'enum' && symbol.detail !== 'senum' && symbol.children.includes(member.symbol));
-  }
-
-  private enumQualifier(ref: CoreReference, member: ResolvedReference, owner: CoreSymbol | undefined): ResolvedReference | undefined {
-    if (!owner || !ref.value_qualifier) return;
-    return { scope: member.scope, symbol: owner, span: { start: member.span.start, end: ref.value_qualifier.end } };
-  }
 
   async target(loaded: DocumentAnalysis, position: Position): Promise<Target | undefined> {
     const scope = this.resolver.scope(loaded);
@@ -57,12 +44,12 @@ export class ReferenceSearch {
     if (!ref) return;
     const resolved = await this.resolver.resolve(scope, ref);
     if (typeof resolved === 'string') return;
-    const owner = resolved.symbol.kind === 'enum-member' ? this.enumOwner(resolved) : undefined;
-    const qualifier = this.enumQualifier(ref, resolved, owner);
+    const owner = resolved.symbol.kind === 'enum-member' ? enumOwner(resolved) : undefined;
+    const qualifier = enumQualifier(ref, resolved, owner);
     if (qualifier && contains(qualifier.span, offset)) {
       return { scope: qualifier.scope, symbol: qualifier.symbol, kind: 'type', range: documentRange(scope.document, qualifier.span) };
     }
-    const span = owner ? memberSpan(ref, resolved.symbol) : resolved.span;
+    const span = owner ? enumMemberSpan(ref, resolved.symbol) : resolved.span;
     if (ref.kind === 'value' && !contains(span, offset)) return;
     return { scope: resolved.scope, symbol: resolved.symbol, kind: ref.kind, owner, range: documentRange(scope.document, span) };
   }
@@ -138,8 +125,8 @@ export class ReferenceSearch {
         let resolved = await this.resolver.resolve(scope, ref);
         if (typeof resolved === 'string') continue;
         if (qualifier) {
-          const owner = resolved.symbol.kind === 'enum-member' ? this.enumOwner(resolved) : undefined;
-          const ownerRef = this.enumQualifier(ref, resolved, owner);
+          const owner = resolved.symbol.kind === 'enum-member' ? enumOwner(resolved) : undefined;
+          const ownerRef = enumQualifier(ref, resolved, owner);
           if (!ownerRef) continue;
           resolved = ownerRef;
         }
@@ -155,7 +142,7 @@ export class ReferenceSearch {
                 expected.scope.find('value', `${expected.symbol.name}.${newName}`)) conflict(newName);
           }
         }
-        const span = member ? memberSpan(ref, target.symbol) : resolved.span;
+        const span = member ? enumMemberSpan(ref, target.symbol) : resolved.span;
         result.push({ uri: scope.document.uri, range: documentRange(scope.document, span) });
       }
     }

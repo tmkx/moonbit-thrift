@@ -231,6 +231,7 @@ test('LSP resolves constants and enum members for definition, hover, diagnostics
     'typedef types.Alias Status',
     'const Status BARE = READY',
     'const types.State QUALIFIED = types.State.READY',
+    'const types.State SPACED = types /* include */ . State /* enum */ . READY',
     'const list<Status> STATES = [READY]',
     'const map<i32, Status> BY_ID = {CAP: READY}',
     'struct Model { 1: Status state = types.State.UNKNOWN; 2: i32 cap = MissingLimit }',
@@ -256,8 +257,21 @@ test('LSP resolves constants and enum members for definition, hover, diagnostics
   assertTarget(await find('types.LIMIT', 'types.'.length), importedUri, target, 'LIMIT');
   assertTarget(await find('CAP:'), uri, source, 'CAP');
   assertTarget(await find('BARE = READY', 'BARE = '.length), importedUri, target, 'READY');
+  assertTarget(await find('Local.OPEN'), uri, source, 'Local');
   assertTarget(await find('Local.OPEN', 'Local.'.length), uri, source, 'OPEN');
-  assertTarget(await find('types.State.READY', 'types.State.'.length), importedUri, target, 'READY');
+  const parts = ['types.State.READY', 'types /* include */ . State /* enum */ . READY'];
+  for (const value of parts) {
+    for (const part of ['State', 'READY']) {
+      const shift = value.indexOf(part);
+      const links = await find(value, shift);
+      assertTarget(links, importedUri, target, part);
+      const base = position(source, value);
+      assert.deepEqual(links[0].originSelectionRange, {
+        start: { ...base, character: base.character + shift },
+        end: { ...base, character: base.character + shift + part.length },
+      });
+    }
+  }
   const prefix = await find('types.State.READY');
   assert.equal(prefix[0].targetUri, importedUri);
   assert.deepEqual(prefix[0].targetSelectionRange.start, { line: 0, character: 0 });

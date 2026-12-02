@@ -77,6 +77,8 @@ Inside an `include` string, the opening quote or `/` triggers folder and `.thrif
 
 ## Constants and Enum Members
 
+In `types.State.READY`, Go to Definition on `types` opens the included file, on `State` jumps to the enum, and on `READY` jumps to the member.
+
 Thrift value expressions support navigation, hover, completion, and unresolved-reference diagnostics for constants and enum members. This applies to constant initializers, field defaults, and structured annotation values. For example, type `types.State.` to complete members of an enum in `types.thrift`, or use an unqualified member such as `READY` when the expected enum type is known, including through a typedef.
 
 The extension leaves unknown bare names unverified where it cannot infer a value's context. It follows `typedef` aliases to infer enum members in list and set elements and map keys and values, including across files.

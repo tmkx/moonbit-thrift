@@ -66,7 +66,19 @@ export class Navigation {
     }
     if (typeof target === 'string') return null;
     const { symbol } = target;
-    return { document: target.scope.document, origin: splitPrefix ? target.span : ref.span, span: symbol.span, selection: symbol.selection, symbol };
+    let origin = ref.span;
+    if (splitPrefix && symbol.kind === 'enum-member') {
+      const qualifier = enumQualifier(ref, target, enumOwner(target));
+      if (qualifier && contains(qualifier.span, offset)) {
+        const { symbol } = qualifier;
+        return { document: qualifier.scope.document, origin: qualifier.span, span: symbol.span, selection: symbol.selection, symbol };
+      }
+      origin = enumMemberSpan(ref, symbol);
+      if (!contains(origin, offset)) return null;
+    } else if (splitPrefix) {
+      origin = target.span;
+    }
+    return { document: target.scope.document, origin, span: symbol.span, selection: symbol.selection, symbol };
   }
 
   private destination(source: TextDocument, path: string | null, directories: readonly string[], cancellation: CancellationToken): Promise<DocumentAnalysis | null> {
@@ -180,6 +192,19 @@ export interface ResolvedReference {
 
 export function isRecord(symbol: CoreSymbol | undefined): symbol is CoreSymbol & { kind: 'struct' | 'union' | 'exception' } {
   return symbol?.kind === 'struct' || symbol?.kind === 'union' || symbol?.kind === 'exception';
+}
+
+export function enumOwner(member: ResolvedReference): CoreSymbol | undefined {
+  return member.scope.analysis.symbols.find((symbol) => symbol.kind === 'enum' && symbol.detail !== 'senum' && symbol.children.includes(member.symbol));
+}
+
+export function enumQualifier(ref: CoreReference, member: ResolvedReference, owner: CoreSymbol | undefined): ResolvedReference | undefined {
+  if (!owner || !ref.value_qualifier) return;
+  return { scope: member.scope, symbol: owner, span: { start: member.span.start, end: ref.value_qualifier.end } };
+}
+
+export function enumMemberSpan(ref: CoreReference, symbol: CoreSymbol): Span {
+  return { start: ref.span.end - symbol.name.length, end: ref.span.end };
 }
 
 interface ScopedType {
