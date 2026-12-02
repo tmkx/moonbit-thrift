@@ -58,6 +58,10 @@ exports.run = async () => {
     assert.equal(implementations.length, 1);
     assert.equal(implementations[0].uri.toString(), service.uri.toString());
     assert.equal(service.getText(implementations[0].range), 'Child');
+    const includes = await vscode.commands.executeCommand('vscode.executeReferenceProvider', service.uri, service.positionAt(source.indexOf('types.thrift')));
+    assert.equal(includes.length, 1);
+    assert.equal(includes[0].uri.toString(), service.uri.toString());
+    assert.equal(service.getText(includes[0].range), 'types.thrift');
     await waitUntil(async () => (await hoverText(service, source.indexOf('types.Resp'))).includes('Response documentation.'), 'Imported response documentation did not appear on hover.');
     const typeOffset = source.indexOf('types.Req');
     const suggestions = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', service.uri, service.positionAt(typeOffset + 'types.'.length), '.');

@@ -888,6 +888,46 @@ test('LSP diagnoses oneway RPCs at the correct severity and span', { timeout: 15
   assert.deepEqual(found[2].range, { start: position(source, 'throws ('), end: { line: 6, character: lines[6].length } });
 });
 
+test('LSP finds includes by resolved file without counting indirect or C++ includes', { timeout: 15000 }, async (t) => {
+  const source = 'include "shared/types.thrift"\ninclude "absent.thrift"';
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'shared/types.thrift': 'struct Shared {}',
+    'another/types.thrift': 'struct Other {}',
+    'another/shadowed.thrift': 'include "types.thrift"',
+    'nested/configured.thrift': 'include "types.thrift"',
+    'nested/relative.thrift': 'include "../shared/./types.thrift"',
+    'nested/unsaved.thrift': '// will add include',
+    'transitive.thrift': 'include "api.thrift"',
+    'cpp.thrift': 'cpp_include "shared/types.thrift"',
+  });
+  const toUri = (path) => pathToFileURL(join(root, path)).href;
+  const uri = toUri('api.thrift');
+  const unsaved = toUri('nested/unsaved.thrift');
+  const { connection } = await startServer(t, {
+    rootUri: pathToFileURL(root).href, initializationOptions: { includePaths: ['shared'] },
+  });
+  await open(connection, uri, source);
+  const point = { textDocument: { uri }, position: position(source, 'shared/types.thrift') };
+  const search = (point) => connection.sendRequest('textDocument/references', { ...point, context: { includeDeclaration: false } });
+  function includeLocation(path, literal) {
+    const start = { line: 0, character: 'include "'.length };
+    return { uri: toUri(path), range: { start, end: { ...start, character: start.character + literal.length } } };
+  }
+  const expected = [
+    includeLocation('api.thrift', 'shared/types.thrift'),
+    includeLocation('nested/configured.thrift', 'types.thrift'),
+    includeLocation('nested/relative.thrift', '../shared/./types.thrift'),
+  ];
+  assert.deepEqual(await search(point), expected);
+  await open(connection, unsaved, 'include "../shared/types.thrift"');
+  assert.deepEqual(await search(point), [...expected, includeLocation('nested/unsaved.thrift', '../shared/types.thrift')]);
+  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: unsaved } });
+  assert.deepEqual(await search(point), expected);
+  assert.deepEqual(await search({ ...point, position: position(source, 'absent.thrift') }), []);
+  assert.equal(await connection.sendRequest('textDocument/prepareRename', point), null);
+});
+
 test('LSP finds direct and indirect service implementations by resolved inheritance', { timeout: 15000 }, async (t) => {
   const base = 'service Base {}\nstruct Data {}';
   const api = [

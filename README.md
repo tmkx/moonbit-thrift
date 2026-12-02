@@ -103,6 +103,8 @@ Use **Go to Symbol in Workspace** to find top-level Thrift declarations, even in
 
 ## Find References and Rename
 
+Use **Find All References** on an `include` path to list direct includes of the same resolved file in workspace files and open buffers. Paths that resolve to different files are not grouped together, even when the filenames match. This does not rename the file or its include paths.
+
 Use **Find All References** or **Rename Symbol** on types, services, constants, enum members, and record fields. This includes bound bare enum members and typed field keys in record literals and structured annotations. The extension checks workspace files and open Thrift buffers, resolving each reference before using it. Renaming an enum also updates its qualifier in references such as `types.State.READY`, without changing the member name. Renaming does not change include prefixes, comments, strings, or references to same-named declarations in other files. An enum rename is rejected if a newly qualified member would take precedence over an existing reference to an imported value.
 
 ## Code Folding

@@ -302,7 +302,10 @@ connection.onReferences(async ({ textDocument, position, context }, cancellation
   if (!document) return [];
   const version = document.version;
   const search = referenceSearch(cancellation);
-  const target = await search.target({ document, analysis: store.analyze(document) }, position);
+  const source = { document, analysis: store.analyze(document) };
+  const includes = await search.includeReferences(source, position, workspaceFolders, documents.keys());
+  if (includes !== undefined) return store.isCurrent(document, version, cancellation) ? includes : [];
+  const target = await search.target(source, position);
   if (!target || !store.isCurrent(document, version, cancellation)) return [];
   const locations = await search.occurrences(target, workspaceFolders, documents.keys(), context.includeDeclaration);
   return store.isCurrent(document, version, cancellation) ? locations : [];

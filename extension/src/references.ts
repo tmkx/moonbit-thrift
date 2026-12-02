@@ -1,6 +1,6 @@
 import { ErrorCodes, ResponseError, type CancellationToken, type Location, type Position, type Range } from 'vscode-languageserver/node';
 import { isDeclarationName, type CoreSymbol, type ReferenceKind, type Span } from './core';
-import { documentRange, type DocumentAnalysis } from './documents';
+import { documentKey, documentRange, type DocumentAnalysis } from './documents';
 import { enumMemberSpan, enumOwner, enumQualifier, fieldKeyAt, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
@@ -52,6 +52,32 @@ export class ReferenceSearch {
     const span = owner ? enumMemberSpan(ref, resolved.symbol) : resolved.span;
     if (ref.kind === 'value' && !contains(span, offset)) return;
     return { scope: resolved.scope, symbol: resolved.symbol, kind: ref.kind, owner, range: documentRange(scope.document, span) };
+  }
+
+  async includeReferences(loaded: DocumentAnalysis, position: Position, folders: readonly string[], opened: Iterable<string>): Promise<Location[] | undefined> {
+    const offset = loaded.document.offsetAt(position);
+    const selected = loaded.analysis.includes.find((include) => contains(include.span, offset));
+    if (!selected) return undefined;
+    if (this.cancellation.isCancellationRequested) return [];
+    const target = await this.resolver.include(this.resolver.scope(loaded), selected.path);
+    if (!target || this.cancellation.isCancellationRequested) return [];
+    const key = documentKey(target.document.uri);
+    const result: Location[] = [];
+    const uris = await workspaceThriftFiles(folders, opened, this.cancellation);
+    for (const uri of uris) {
+      if (this.cancellation.isCancellationRequested) return [];
+      const scope = await this.resolver.load(uri);
+      if (!scope) continue;
+      for (const include of scope.analysis.includes) {
+        if (this.cancellation.isCancellationRequested) return [];
+        const resolved = await this.resolver.include(scope, include.path);
+        if (resolved && documentKey(resolved.document.uri) === key) {
+          result.push({ uri: scope.document.uri, range: documentRange(scope.document, include.span) });
+        }
+      }
+    }
+    return this.cancellation.isCancellationRequested ? [] : result.sort((a, b) => a.uri.localeCompare(b.uri) ||
+      a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
   }
 
   async derivedServices(loaded: DocumentAnalysis, position: Position, folders: readonly string[], opened: Iterable<string>): Promise<Location[]> {
