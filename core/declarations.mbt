@@ -52,7 +52,7 @@ fn Parser::field(
   }
   let name = self.field_name()
   if self.take("=") {
-    self.const_value(0, expected=Some(type_))
+    self.const_value(0, expected=value_context(type_))
   }
   ignore(self.take("xsd_optional"))
   ignore(self.take("xsd_nillable"))
@@ -194,7 +194,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       let type_ = self.type_expr(0)
       let name = self.identifier()
       ignore(self.expect("="))
-      self.const_value(0, expected=Some(type_))
+      self.const_value(0, expected=value_context(type_))
       self.annotations()
       let documentation = self.documented_separator(documentation)
       Some(self.node(Const, start, name, Some(type_), [], documentation~))
@@ -291,7 +291,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             kind: "service",
             span: base.span,
             imported: None,
-            value_type: None,
+            value_context: None,
             value_qualifier: None,
           })
         }

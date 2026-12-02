@@ -30,6 +30,7 @@ export interface CoreSymbol {
   span: Span;
   selection: Span;
   type_span?: Span | null;
+  alias_type?: ValueType | null;
   children: CoreSymbol[];
   documentation: string;
 }
@@ -39,8 +40,25 @@ export interface CoreReference {
   kind: ReferenceKind;
   span: Span;
   imported?: { path: string; name: string; prefix_span: Span; name_span: Span } | null;
-  value_type?: string | null;
+  value_context?: ValueContext | null;
   value_qualifier?: Span | null;
+}
+
+export interface ValueType {
+  name: string;
+  args: ValueType[];
+}
+
+export interface ValueContext {
+  root: ValueType;
+  path: ('item' | 'key' | 'value')[];
+}
+
+export interface ValueLiteral {
+  context: ValueContext;
+  kind: 'integer' | 'double' | 'string' | 'list' | 'map';
+  span: Span;
+  text: string;
 }
 
 export interface Analysis {
@@ -48,6 +66,7 @@ export interface Analysis {
   symbols: CoreSymbol[];
   includes: { path: string; prefix: string; span: Span }[];
   references: CoreReference[];
+  value_literals: ValueLiteral[];
   comments: { kind: 'line' | 'hash' | 'block'; text: string; span: Span }[];
 }
 
@@ -84,7 +103,7 @@ export interface CompletionQuery {
   span: Span;
   quote: string;
   exclude: string;
-  value_type?: string | null;
+  value_context?: ValueContext | null;
 }
 
 export function analyzeDocument(source: string): Analysis {

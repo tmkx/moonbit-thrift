@@ -5,6 +5,7 @@ priv struct Parser {
   diagnostics : Array[Diagnostic]
   includes : Array[Include]
   references : Array[Reference]
+  value_literals : Array[ValueLiteral]
   comments : Array[Comment]
   probe : CompletionProbe?
   check_duplicates : Bool
@@ -335,7 +336,7 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
             kind: "type",
             span: name.span,
             imported: None,
-            value_type: None,
+            value_context: None,
             value_qualifier: None,
           })
         }
@@ -446,112 +447,6 @@ fn Parser::documented_start(self : Parser) -> (Int32, String) {
 }
 
 ///|
-fn value_type_name(type_ : TypeExpr?) -> String? {
-  match type_ {
-    Some(Named(name)) if !name.has_suffix(".") => Some(name)
-    Some(List(_)) => Some("list")
-    Some(Set(_)) => Some("set")
-    Some(Map(_, _)) => Some("map")
-    _ => None
-  }
-}
-
-///|
-fn Parser::const_value(
-  self : Parser,
-  depth : Int32,
-  structured~ : Bool = false,
-  expected~ : TypeExpr? = None,
-  bind~ : Bool = true,
-) -> Unit {
-  if depth > 128 {
-    self.error("nesting-limit", "Constant nesting exceeds 128 levels.")
-    return
-  }
-  let token = self.current()
-  if bind {
-    self.complete(Value(value_type_name(expected)))
-  }
-  if self.take("[") {
-    let item = match expected {
-      Some(List(item)) | Some(Set(item)) => Some(item)
-      _ => None
-    }
-    while !self.eof() &&
-          !self.at("]") &&
-          !self.at("}") &&
-          !is_definition(self.current().text) {
-      let before = self.cursor
-      self.const_value(depth + 1, structured~, expected=item, bind~)
-      self.separator()
-      if self.cursor == before {
-        ignore(self.bump())
-      }
-    }
-    if bind {
-      self.complete(Value(value_type_name(item)))
-    }
-    ignore(self.expect("]"))
-  } else if self.take("{") {
-    let (key, value) = match expected {
-      Some(Map(key, value)) => (Some(key), Some(value))
-      _ => (None, None)
-    }
-    // A key in a record-shaped object may be a field name, not a value reference.
-    let bind_key = bind && key is Some(_)
-    while !self.eof() &&
-          !self.at("}") &&
-          (
-            !is_definition(self.current().text) ||
-            (structured && self.structured_key())
-          ) {
-      let before = self.cursor
-      if structured && self.structured_key() {
-        ignore(self.bump())
-        ignore(self.bump())
-      } else {
-        self.const_value(depth + 1, structured~, expected=key, bind=bind_key)
-        ignore(self.expect(":"))
-      }
-      self.const_value(depth + 1, structured~, expected=value, bind~)
-      self.separator()
-      if self.cursor == before {
-        ignore(self.bump())
-      }
-    }
-    if bind_key {
-      self.complete(Value(value_type_name(key)))
-    }
-    ignore(self.expect("}"))
-  } else if token.kind == Quoted ||
-    token.kind == Number ||
-    token.text == "true" ||
-    token.text == "false" {
-    ignore(self.bump())
-  } else if self.take("-") || self.take("+") {
-    if self.current().kind == Number {
-      ignore(self.bump())
-    } else {
-      self.error("expected-number", "Expected a number after the sign.")
-    }
-  } else if token.kind == Ident && !is_reserved(token.text) {
-    let name = self.qualified()
-    if bind && !name.text.has_suffix(".") {
-      self.references.push({
-        name: name.text,
-        kind: "value",
-        span: name.span,
-        imported: None,
-        value_type: value_type_name(expected),
-        value_qualifier: None,
-      })
-    }
-  } else {
-    self.error("expected-value", "Expected a constant value.")
-  }
-}
-
-///|
 fn new_parser(
   source : String,
   tokens : Array[Token],
@@ -566,6 +461,7 @@ fn new_parser(
     diagnostics,
     includes: [],
     references: [],
+    value_literals: [],
     comments,
     probe,
     check_duplicates,
@@ -626,6 +522,7 @@ fn parse_document(source : String, check_duplicates~ : Bool) -> ParseResult {
         value_qualifier: value_qualifier(source, reference),
       }
     }),
+    value_literals: parser.value_literals,
     comments,
   }
 }

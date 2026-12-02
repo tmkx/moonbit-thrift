@@ -94,6 +94,11 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     span: self.span,
     selection: self.selection,
     type_span: self.type_span,
+    alias_type: if self.kind == Typedef && self.type_span is Some(_) {
+      self.type_.bind(value_type)
+    } else {
+      None
+    },
     children: self.children.map(fn(child) { child.to_symbol() }),
     documentation: self.documentation,
   }
@@ -106,5 +111,6 @@ pub(all) struct ParseResult {
   diagnostics : Array[Diagnostic]
   includes : Array[Include]
   references : Array[Reference]
+  value_literals : Array[ValueLiteral]
   comments : Array[Comment]
 }

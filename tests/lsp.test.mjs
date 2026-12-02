@@ -275,6 +275,58 @@ test('LSP resolves constants and enum members for definition, hover, diagnostics
   assert.ok((await refreshed).diagnostics.some(({ code }) => code === 'unresolved-value'));
 });
 
+test('LSP checks literals and resolves enum members inside cross-file container typedefs', { timeout: 15000 }, async (t) => {
+  const types = [
+    'enum State { READY = 1 }',
+    'typedef i8 Tiny',
+    'typedef list<State> States',
+    'typedef map<Tiny, States> StateMap',
+  ].join('\n');
+  const lines = [
+    'include "types.thrift"',
+    'const i32 TEXT = "abc"',
+    'const types.Tiny SMALL = +0x80',
+    'const i64 HUGE = - /* sign */ 9223372036854775809',
+    'const i64 MIN = -9223372036854775808',
+    'const bool ENABLED = 1',
+    'const double RATIO = 2',
+    'struct Req { 1: list<i32> ids = [1, "x"]; 2: set<i16> flags = [0x8000] }',
+    'const types.StateMap INITIAL = {"bad key": [READY], 1: "not a list"}',
+    'const types.States ALIAS = [READY]',
+    'const Unknown UNVERIFIED = ["v"]',
+    'const Req RECORD = {ids: [1]}',
+    'const list<i32> WRONG_CONTAINER = {1: 2}',
+  ];
+  const text = lines.join('\n');
+  const root = await fixture(t, { 'types.thrift': types, 'api.thrift': text });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const typesUri = pathToFileURL(join(root, 'types.thrift')).href;
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t);
+  await open(connection, uri, text);
+  const current = (message) => message.uri === uri && message.version === 1;
+  const found = (await diagnostics(current)).diagnostics;
+  assert.deepEqual(found.map(({ code, range: { start, end } }) => [code, lines[start.line].slice(start.character, end.character)]), [
+    ['unresolved-type', 'Unknown'],
+    ['value-type-mismatch', '"abc"'],
+    ['integer-out-of-range', '+0x80'],
+    ['integer-out-of-range', '- /* sign */ 9223372036854775809'],
+    ['value-type-mismatch', '"x"'],
+    ['integer-out-of-range', '0x8000'],
+    ['value-type-mismatch', '"bad key"'],
+    ['value-type-mismatch', '"not a list"'],
+    ['value-type-mismatch', '{1: 2}'],
+  ]);
+  const target = await definition(connection, uri, text, '[READY]', 1);
+  assertTarget(target, typesUri, types, 'READY');
+  const completionItems = await completion(connection, uri, text, 'ALIAS = [READY]', 'ALIAS = ['.length);
+  assert.ok(completionItems.some(({ label }) => label === 'READY'));
+  assert.deepEqual(await completion(connection, uri, text, 'ids: [1]'), []);
+
+  const refreshed = nextDiagnostics((message) => current(message) && message.diagnostics.length === found.length - 1);
+  await open(connection, typesUri, types.replace('typedef i8 Tiny', 'typedef i16 Tiny'));
+  assert.equal((await refreshed).diagnostics.some((item) => item.range.start.line === 2), false);
+});
+
 test('LSP completes include paths from local and configured directories without changing quotes', { timeout: 15000 }, async (t) => {
   const source = `include "id"\ninclude 'idl/paStale.thrift'\ninclude "idl/"\n`;
   const root = await fixture(t, {

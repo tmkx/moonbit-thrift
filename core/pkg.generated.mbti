@@ -42,6 +42,7 @@ pub(all) struct Analysis {
   symbols : Array[Symbol]
   includes : Array[Include]
   references : Array[Reference]
+  value_literals : Array[ValueLiteral]
   comments : Array[Comment]
 }
 
@@ -129,6 +130,7 @@ pub(all) struct ParseResult {
   diagnostics : Array[Diagnostic]
   includes : Array[Include]
   references : Array[Reference]
+  value_literals : Array[ValueLiteral]
   comments : Array[Comment]
 }
 
@@ -138,7 +140,7 @@ pub(all) struct Reference {
   kind : String
   span : Span
   imported : ImportedReference?
-  value_type : String?
+  value_context : ValueContext?
   value_qualifier : Span?
 }
 
@@ -157,6 +159,7 @@ pub(all) struct Symbol {
   span : Span
   selection : Span
   type_span : Span?
+  alias_type : ValueType?
   children : Array[Symbol]
   documentation : String
 }
@@ -186,6 +189,26 @@ pub(all) enum TypeExpr {
   Set(TypeExpr)
   Map(TypeExpr, TypeExpr)
   Invalid
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct ValueContext {
+  root : ValueType
+  path : Array[String]
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct ValueLiteral {
+  context : ValueContext
+  kind : String
+  span : Span
+  text : String
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct ValueType {
+  name : String
+  args : Array[ValueType]
 }
 
 // Type aliases

@@ -91,10 +91,12 @@ export async function complete(
     }
   }
   const scope = resolver.scope(source);
-  if (query.kind === 'value' && !prefix.includes('.')) {
-    const expected = await resolver.expectedEnum(scope, query.value_type);
-    if (typeof expected !== 'string') {
-      for (const member of expected.symbol.children) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined);
+  if (query.kind === 'value' && (!prefix.includes('.') || query.value_context?.path.includes('key'))) {
+    const expected = await resolver.expectedType(scope, query.value_context);
+    if (!expected && query.value_context?.path.includes('key')) return [];
+    const symbol = expected?.declaration?.symbol;
+    if (!prefix.includes('.') && symbol?.kind === 'enum' && symbol.detail !== 'senum') {
+      for (const member of symbol.children) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined);
     }
   }
   addSymbols(analysis.symbols);

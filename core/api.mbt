@@ -23,6 +23,7 @@ pub(all) struct Symbol {
   span : Span
   selection : Span
   type_span : Span?
+  alias_type : ValueType?
   children : Array[Symbol]
   documentation : String
 }
@@ -59,8 +60,31 @@ pub(all) struct Reference {
   kind : String
   span : Span
   imported : ImportedReference?
-  value_type : String?
+  value_context : ValueContext?
   value_qualifier : Span?
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct ValueType {
+  name : String
+  args : Array[ValueType]
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct ValueContext {
+  root : ValueType
+  path : Array[String]
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct ValueLiteral {
+  context : ValueContext
+  kind : String
+  span : Span
+  text : String
 }
 
 ///|
@@ -70,6 +94,7 @@ pub(all) struct Analysis {
   symbols : Array[Symbol]
   includes : Array[Include]
   references : Array[Reference]
+  value_literals : Array[ValueLiteral]
   comments : Array[Comment]
 }
 
@@ -86,6 +111,7 @@ pub fn analyze(source : String) -> Analysis {
     symbols: parsed.nodes.map(fn(node) { node.to_symbol() }),
     includes: parsed.includes,
     references: parsed.references,
+    value_literals: parsed.value_literals,
     comments: parsed.comments,
   }
 }

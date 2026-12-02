@@ -79,11 +79,13 @@ Inside an `include` string, the opening quote or `/` triggers folder and `.thrif
 
 Thrift value expressions support navigation, hover, completion, and unresolved-reference diagnostics for constants and enum members. This applies to constant initializers, field defaults, and structured annotation values. For example, type `types.State.` to complete members of an enum in `types.thrift`, or use an unqualified member such as `READY` when the expected enum type is known, including through a typedef.
 
-The extension leaves unknown bare names unverified where it cannot infer a value's context. It does not yet check that a resolved value is compatible with its declared type.
+The extension leaves unknown bare names unverified where it cannot infer a value's context. It follows `typedef` aliases to infer enum members in list and set elements and map keys and values, including across files.
 
 ## Diagnostics
 
 The Problems panel reports duplicate declarations, field IDs and names, enum member names and explicit values, and RPC method names. It also flags missing includes, unknown types and base services, and `throws` entries whose type does not resolve to an `exception`. Typedef aliases to exceptions are accepted.
+
+Constant initializers and field defaults are checked for primitive literal types, signed integer bounds, and the shapes and contents of `list`, `set`, and `map` literals. Diagnostics point at the incompatible literal, and unresolved types do not produce additional literal errors.
 
 Include diagnostics use the same search paths as navigation and refresh when an included file changes on disk or in an unsaved editor. If an include cannot be found, its path is flagged without repeating the error on every reference through that include.
 
@@ -109,7 +111,7 @@ On an unresolved type or service, open **Quick Fix** to create the declaration o
 
 ## Roadmap
 
-Full type checking is planned.
+Full type checking, including compatibility between referenced constants and their destinations and validation of record and annotation fields, is planned.
 
 ## Contributing
 

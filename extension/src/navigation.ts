@@ -1,6 +1,6 @@
 import type { CancellationToken, LocationLink, Position, Range } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import { findDefinition, findHover, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span } from './core';
+import { findDefinition, findHover, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span, type ValueContext, type ValueType } from './core';
 import { documentKey, documentRange, type DocumentAnalysis, type DocumentStore } from './documents';
 
 function contains(span: Span, offset: number): boolean {
@@ -153,6 +153,14 @@ export interface ResolvedReference {
   span: Span;
 }
 
+interface ScopedType {
+  scope: ReferenceScope;
+  type: ValueType;
+  declaration?: ResolvedReference;
+}
+
+const builtinTypes = new Set(['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'double', 'string', 'binary', 'uuid', 'slist']);
+
 // One operation sees the same document snapshot and include resolution throughout.
 export class ReferenceResolver {
   private readonly scopes = new Map<string, ReferenceScope>();
@@ -191,38 +199,60 @@ export class ReferenceResolver {
     return pending;
   }
 
-  async underlyingType(scope: ReferenceScope, ref: CoreReference | undefined): Promise<ResolvedReference | 'builtin' | 'unverified'> {
+  private async resolveType(scope: ReferenceScope, type: ValueType): Promise<ScopedType | undefined> {
     const seen = new Set<CoreSymbol>();
-    while (ref && !this.cancellation.isCancellationRequested) {
-      if (ref.kind !== 'type') return 'unverified';
+    while (!this.cancellation.isCancellationRequested) {
+      if (type.args.length || builtinTypes.has(type.name)) return { scope, type };
+      const ref = scope.typeReference(type.name);
+      if (!ref) return;
       const target = await this.resolve(scope, ref);
-      if (typeof target === 'string') return 'unverified';
+      if (typeof target === 'string') return;
       const { symbol } = target;
-      if (symbol.kind !== 'typedef') return target;
-      if (seen.has(symbol) || !symbol.type_span) return 'unverified';
+      if (symbol.kind !== 'typedef') return { scope: target.scope, type, declaration: target };
+      if (!symbol.alias_type || seen.has(symbol)) return;
       seen.add(symbol);
       scope = target.scope;
-      ref = scope.referenceStartingAt(symbol.type_span.start);
+      type = symbol.alias_type;
     }
-    return this.cancellation.isCancellationRequested ? 'unverified' : 'builtin';
   }
 
-  async expectedEnum(scope: ReferenceScope, type: string | null | undefined): Promise<ResolvedReference | 'not-enum' | 'unverified'> {
-    if (!type) return 'unverified';
-    const target = await this.underlyingType(scope, scope.typeReference(type));
-    if (target === 'unverified') return target;
-    return target !== 'builtin' && target.symbol.kind === 'enum' && target.symbol.detail !== 'senum' ? target : 'not-enum';
+  async underlyingType(scope: ReferenceScope, ref: CoreReference | undefined): Promise<ResolvedReference | 'builtin' | 'unverified'> {
+    if (!ref) return 'builtin';
+    if (ref.kind !== 'type') return 'unverified';
+    const found = await this.resolveType(scope, { name: ref.name, args: [] });
+    return found ? found.declaration ?? 'builtin' : 'unverified';
+  }
+
+  async expectedType(scope: ReferenceScope, context: ValueContext | null | undefined): Promise<ScopedType | undefined> {
+    if (!context) return;
+    let type = context.root;
+    for (const step of context.path) {
+      const found = await this.resolveType(scope, type);
+      if (!found) return;
+      scope = found.scope;
+      const { name, args } = found.type;
+      const inner = step === 'item'
+        ? (name === 'list' || name === 'set' ? args[0] : undefined)
+        : (name === 'map' ? args[step === 'key' ? 0 : 1] : undefined);
+      if (!inner) return;
+      type = inner;
+    }
+    return this.resolveType(scope, type);
   }
 
   async resolve(scope: ReferenceScope, ref: CoreReference): Promise<ResolvedReference | 'unresolved' | 'missing-include' | 'unverified'> {
     let unresolved: 'unresolved' | 'unverified' = 'unresolved';
-    if (ref.kind === 'value' && !ref.name.includes('.')) {
-      const expected = await this.expectedEnum(scope, ref.value_type);
-      if (typeof expected !== 'string') {
-        const member = expected.scope.find('value', `${expected.symbol.name}.${ref.name}`);
-        if (member) return { scope: expected.scope, symbol: member, span: ref.span };
-      } else if (expected === 'unverified') {
-        unresolved = 'unverified';
+    if (ref.kind === 'value') {
+      const mapKey = ref.value_context?.path.includes('key');
+      if (mapKey || !ref.name.includes('.')) {
+        const expected = await this.expectedType(scope, ref.value_context);
+        if (!expected && mapKey) return 'unverified';
+        if (!expected) unresolved = 'unverified';
+        const enum_ = expected?.declaration;
+        if (enum_?.symbol.kind === 'enum' && enum_.symbol.detail !== 'senum') {
+          const member = enum_.scope.find('value', `${enum_.symbol.name}.${ref.name}`);
+          if (member) return { scope: enum_.scope, symbol: member, span: ref.span };
+        }
       }
     }
     const local = scope.find(ref.kind, ref.name);
