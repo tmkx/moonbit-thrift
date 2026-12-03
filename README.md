@@ -89,7 +89,7 @@ In `types.State.READY`, Go to Definition on `types` opens the included file, on 
 
 Thrift value expressions support navigation, hover, completion, and unresolved-reference diagnostics for constants and enum members. This applies to constant initializers, field defaults, and structured annotation values. For example, type `types.State.` to complete members of an enum in `types.thrift`, or use an unqualified member such as `READY` when the expected enum type is known, including through a typedef.
 
-The extension leaves unknown bare names unverified where it cannot infer a value's context. It follows `typedef` aliases to infer enum members in list and set elements and map keys and values, including across files.
+The extension leaves unknown bare names unverified where it cannot infer a value's context. It follows `typedef` aliases to infer enum members in list and set elements and map keys and values, including across files. When the expected enum is known, members of a different enum and non-integer literals such as strings are diagnosed; integer enum values remain supported.
 
 Record literals for structs, unions, and exceptions also suggest declared field names, including for included types and typedef aliases. Completion works both at a new key and inside an existing quoted key. Use Go to Definition on a key to jump to its field declaration, or hover to see the field's type and documentation.
 

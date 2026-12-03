@@ -8,11 +8,30 @@ function displayType(type: ValueType): string {
   return type.args.length ? `${type.name}<${type.args.map(displayType).join(', ')}>` : type.name;
 }
 
+function isEnum(symbol?: CoreSymbol): boolean {
+  return symbol?.kind === 'enum' && symbol.detail !== 'senum';
+}
+
+function checkEnumMember(ref: CoreReference, value: ResolvedReference, expected?: ResolvedReference): CoreDiagnostic | undefined {
+  if (value.symbol.kind !== 'enum-member' || !expected || !isEnum(expected.symbol)) return;
+  if (value.scope !== expected.scope || !expected.symbol.children.includes(value.symbol)) {
+    return { code: 'value-type-mismatch', message: `Expected a member of enum '${expected.symbol.name}', got '${ref.name}'.`, span: ref.span };
+  }
+}
+
+function checkable(symbol?: CoreSymbol): boolean {
+  return !symbol || isRecord(symbol) || isEnum(symbol);
+}
+
 function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: CoreSymbol): CoreDiagnostic | undefined {
   const { kind, span } = literal;
   if (declaration) {
     if (isRecord(declaration) && kind !== 'map') {
       return { code: 'value-type-mismatch', message: `Expected a record literal for '${declaration.name}', got a ${kind} literal.`, span };
+    }
+    // Some Thrift compilers accept integers as enum values.
+    if (isEnum(declaration) && kind !== 'integer') {
+      return { code: 'value-type-mismatch', message: `Expected an enum member or integer for '${declaration.name}', got a ${kind} literal.`, span };
     }
     return;
   }
@@ -49,6 +68,13 @@ interface ScopedContext {
 }
 
 type ValueEntry = { span: Span; context: ValueContext } & ({ literal: ValueLiteral } | { reference: CoreReference });
+
+function checkEntry(
+  entry: ValueEntry, expected: { type: ValueType; declaration?: ResolvedReference }, value?: ResolvedReference,
+): CoreDiagnostic | undefined {
+  if ('literal' in entry) return checkLiteral(entry.literal, expected.type, expected.declaration?.symbol);
+  if (value) return checkEnumMember(entry.reference, value, expected.declaration);
+}
 
 function atPath({ scope, context }: ScopedContext, path: ValueContext['path']): ScopedContext {
   return path.length ? { scope, context: { ...context, path: [...context.path, ...path] } } : { scope, context };
@@ -102,7 +128,12 @@ export class ValueDiagnostics {
   }
 
   async reference(scope: ReferenceScope, ref: CoreReference, value: ResolvedReference): Promise<CoreDiagnostic | undefined> {
-    if (value.symbol.kind !== 'const' || !ref.value_context) return;
+    if (!ref.value_context) return;
+    if (value.symbol.kind === 'enum-member') {
+      const expected = await this.resolver.expectedType(scope, ref.value_context);
+      return checkEnumMember(ref, value, expected?.declaration);
+    }
+    if (value.symbol.kind !== 'const') return;
     const active = new Set<CoreSymbol>();
     let remaining = 4096;
     const visit = async (value: ResolvedReference, destination: ScopedContext, producers: ScopedContext[]): Promise<CoreDiagnostic | undefined> => {
@@ -127,25 +158,22 @@ export class ValueDiagnostics {
           const path = entry.context.path;
           const target = atPath(destination, path);
           const expected = await this.resolver.expectedType(target.scope, target.context);
-          const declaration = expected?.declaration?.symbol;
-          if (!expected || (declaration && !isRecord(declaration))) continue;
+          if (!expected || !checkable(expected.declaration?.symbol)) continue;
           const origins = [...producers.map((producer) => atPath(producer, path)), { scope, context: entry.context }];
-          if ('reference' in entry) {
-            const resolved = await this.resolver.resolve(scope, entry.reference);
-            if (typeof resolved !== 'string') {
-              const problem = await visit(resolved, target, origins);
-              if (problem) return problem;
-            }
+          const resolved = 'reference' in entry ? await this.resolver.resolve(scope, entry.reference) : undefined;
+          if (typeof resolved === 'string') continue;
+          if (resolved?.symbol.kind === 'const') {
+            const problem = await visit(resolved, target, origins);
+            if (problem) return problem;
             continue;
           }
-          const problem = checkLiteral(entry.literal, expected.type, declaration);
+          const problem = checkEntry(entry, expected, resolved);
           if (!problem) continue;
           // Do not echo a mismatch already present in the source or an intermediate assignment.
           let valid = true;
           for (const origin of origins) {
             const original = await this.resolver.expectedType(origin.scope, origin.context);
-            const originalDeclaration = original?.declaration?.symbol;
-            if (!original || (originalDeclaration && !isRecord(originalDeclaration)) || checkLiteral(entry.literal, original.type, originalDeclaration)) {
+            if (!original || !checkable(original.declaration?.symbol) || checkEntry(entry, original, resolved)) {
               valid = false;
               break;
             }

@@ -368,6 +368,44 @@ test('LSP checks literals and resolves enum members inside cross-file container 
   assert.equal((await refreshed).diagnostics.some((item) => item.range.start.line === 2), false);
 });
 
+test('LSP checks resolved enum member ownership and preserves integer compatibility', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'include "types.thrift"',
+    'include "other.thrift"',
+    'const types.State FOREIGN = other.Mode.READY',
+    'const types.State REPEATED = FOREIGN',
+    'const types.State TRANSITIVE = other.DEFAULT',
+    'const types.State TEXT = other.TEXT',
+    'const list<types.State> NESTED = [other.Mode.OFF, "READY", READY, 1]',
+    'struct Request { 1: types.State mode = 3.5 }',
+    'const map<types.State, i32> BY_STATE = {other.Mode.OFF: 1}',
+    'const types.State MATCHED = types.DEFAULT',
+    'const types.State INTEGER = +0x1',
+    'const types.Flavor LEGACY = "vanilla"',
+    'const i32 NUMERIC = other.Mode.OFF',
+  ];
+  const source = lines.join('\r\n');
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'types.thrift': 'enum Mode { READY = 1 }\ntypedef Mode State\nconst Mode DEFAULT = READY\nsenum Flavor { "vanilla" }',
+    'other.thrift': 'enum Mode { READY = 1, OFF = 2 }\nconst Mode DEFAULT = OFF\nconst string TEXT = "READY"',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const { diagnostics: found } = await diagnostics((event) => event.uri === uri && event.version === 1);
+  assert.deepEqual(found.map(({ code, range: { start, end } }) => [code, start.line, lines[start.line].slice(start.character, end.character)]), [
+    ['value-type-mismatch', 2, 'other.Mode.READY'],
+    ['value-type-mismatch', 4, 'other.DEFAULT'],
+    ['value-type-mismatch', 5, 'other.TEXT'],
+    ['value-type-mismatch', 6, 'other.Mode.OFF'],
+    ['value-type-mismatch', 8, 'other.Mode.OFF'],
+    ['value-type-mismatch', 6, '"READY"'],
+    ['value-type-mismatch', 7, '3.5'],
+  ]);
+  assert.match(found[0].message, /Expected a member of enum 'Mode'/);
+});
+
 test('LSP checks the actual value of referenced constants across includes', { timeout: 15000 }, async (t) => {
   const raw = [
     'const string TEXT = "abc"',
