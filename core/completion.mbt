@@ -155,7 +155,11 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
   before.push({ kind: Eof, text: "", span: { start: cut, end: cut, }, })
   let probe : CompletionProbe = { site: None, }
   let parser = new_parser(source, before, [], [], probe=Some(probe))
-  ignore(parser.document())
+  let nodes = parser.document()
+  let value_exclude = nodes
+    .last()
+    .map(fn(node) { if node.kind == Const { node.name } else { "" } })
+    .unwrap_or("")
   let span = { start, end, }
   let prefix = qualifier.unwrap_or("") + source[start:offset].to_owned()
   if probe.site is Some(MapKey(value_context, fields)) {
@@ -170,7 +174,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       qualifier,
       span,
       quote,
-      exclude: "",
+      exclude: value_exclude,
       value_context: Some(value_context),
       used_fields: Some(fields.map(fn(field) { field.name })),
     })
@@ -200,7 +204,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       qualifier,
       span,
       quote,
-      exclude: "",
+      exclude: value_exclude,
       value_context,
       used_fields: None,
     })

@@ -5,7 +5,7 @@ import { CompletionItemKind, SymbolKind, type CancellationToken, type Completion
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
 import { documentKey, documentRange, escapeIncludePath, includeEdit, includePrefix, includePrefixesOverlap, type DocumentAnalysis, type DocumentStore } from './documents';
-import { isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
+import { compatibleTypes, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import type { WorkspaceSymbols } from './workspace-symbols';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
@@ -102,10 +102,13 @@ export async function complete(
     const newText = label.slice(query.qualifier?.length ?? 0);
     items.set(label, { label, kind, documentation, filterText: query.qualifier ? newText : undefined, textEdit: { range, newText } });
   }
-  for (const keyword of query.keywords) add(keyword, CompletionItemKind.Keyword);
-  if (queryKind === 'keyword') return [...items.values()];
-
   const expected = queryKind === 'value' ? await resolver.expectedType(scope, query.value_context) : undefined;
+  for (const keyword of query.keywords) {
+    if (queryKind === 'value' && expected && (keyword === 'true' || keyword === 'false') &&
+        (expected.declaration || !['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'double'].includes(expected.type.name))) continue;
+    add(keyword, CompletionItemKind.Keyword);
+  }
+  if (queryKind === 'keyword') return [...items.values()];
   if (queryKind === 'value' && !expected && query.value_context?.path.includes('key')) return [];
   const symbol = expected?.declaration?.symbol;
   const expectedEnum = symbol?.kind === 'enum' && symbol.detail !== 'senum' ? symbol : undefined;
@@ -118,6 +121,12 @@ export async function complete(
       const kind = symbolKinds[entry.symbol.kind];
       if (kind === undefined || entry.kind !== queryKind || (!qualifier && entry.name === query.exclude)) continue;
       if (entry.enumOwner && expectedEnum && entry.enumOwner !== expectedEnum) continue;
+      if (queryKind === 'value' && expected) {
+        const actual = entry.enumOwner
+          ? { scope: target, type: { name: entry.enumOwner.name, args: [] }, declaration: { scope: target, symbol: entry.enumOwner, span: entry.enumOwner.selection } }
+          : await resolver.declaredType(target, entry.symbol);
+        if (actual && await compatibleTypes(resolver, expected, actual) === false) continue;
+      }
       const label = qualifier + entry.name;
       if (query.kind === 'exception' && (!label.toLowerCase().startsWith(prefix) ||
           !await resolver.isExceptionType(target, entry.symbol))) continue;
@@ -166,6 +175,7 @@ export async function completeImports(
   const symbols = await workspace.find(needle, folders, opened, store, cancellation);
   const range = documentRange(document, query.span);
   const from = dirname(fileURLToPath(document.uri));
+  const expected = referenceKind === 'value' ? await resolver.expectedType(resolver.scope(source), query.value_context) : undefined;
   const candidates: CompletionItem[] = [];
   const seen = new Set<string>();
   for (const symbol of symbols) {
@@ -182,6 +192,15 @@ export async function completeImports(
     const label = `${alias}.${symbol.name}`;
     if ((dot >= 0 && !label.toLowerCase().startsWith(prefix)) || (query.qualifier && !label.startsWith(query.qualifier))) continue;
     if (analysis.symbols.some((item) => item.reference_kind === referenceKind && item.name === label)) continue;
+    if (referenceKind === 'value') {
+      const target = await resolver.load(uri);
+      const declaration = target?.find('value', symbol.name);
+      if (!target || !declaration || declaration.kind !== 'const') continue;
+      if (expected) {
+        const actual = await resolver.declaredType(target, declaration);
+        if (actual && await compatibleTypes(resolver, expected, actual) === false) continue;
+      }
+    }
     if (query.kind === 'exception') {
       if (symbol.kind !== SymbolKind.Class && symbol.kind !== SymbolKind.TypeParameter) continue;
       const target = await resolver.load(uri);

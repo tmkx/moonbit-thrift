@@ -964,6 +964,27 @@ test('LSP imports constants and fixes exact qualified value references', { timeo
   assert.deepEqual(reused.map(({ label, additionalTextEdits }) => [label, additionalTextEdits]), [['values.DEFAULT_LIMIT', undefined]]);
 });
 
+test('LSP filters value completions', { timeout: 15000 }, async (t) => {
+  const source = [
+    'include "known.thrift"', 'enum Local { READY }',
+    'const i32 NUMBER = 1', 'const string TEXT = "hello"', 'const bool FLAG = true',
+    'const i32 SELF = SE', 'const string NEW_TEXT = ',
+    'const list<i32> NUMS = []', 'const list<string> TEXTS = []',
+    'const list<string> OUTPUT = TE',
+  ].join('\r\n');
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'known.thrift': 'const i32 INCLUDED_NUMBER = 1\nconst string INCLUDED_TEXT = "text"\nconst list<i32> INCLUDED_NUMBERS = []',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  await open(connection, uri, source);
+  const items = (needle, shift = needle.length) => completion(connection, uri, source, needle, shift);
+  assert.ok(!(await items('SELF = SE')).some(({ label }) => label === 'SELF'));
+  assert.deepEqual((await items('NEW_TEXT = ')).map(({ label }) => label).sort(), ['TEXT', 'known.INCLUDED_TEXT']);
+  assert.deepEqual((await items('OUTPUT = TE')).map(({ label }) => label), ['TEXTS']);
+});
+
 test('LSP workspace symbols search unopened files and refresh disk and editor changes', { timeout: 15000 }, async (t) => {
   const root = await fixture(t, {
     'one/first.thrift': 'namespace go example\nstruct CustomerProfile {}',
