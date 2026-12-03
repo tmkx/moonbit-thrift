@@ -26,10 +26,15 @@ function isEnum(symbol?: CoreSymbol): boolean {
   return symbol?.kind === 'enum' && symbol.detail !== 'senum';
 }
 
-function checkEnumMember(ref: CoreReference, value: ResolvedReference, expected?: ResolvedReference): CoreDiagnostic | undefined {
-  if (value.symbol.kind !== 'enum-member' || !expected || !isEnum(expected.symbol)) return;
-  if (value.scope !== expected.scope || !expected.symbol.children.includes(value.symbol)) {
-    return { code: 'value-type-mismatch', message: `Expected a member of enum '${expected.symbol.name}', got '${ref.name}'.`, span: ref.span };
+function checkEnumMember(ref: CoreReference, value: ResolvedReference, expected?: ScopedType): CoreDiagnostic | undefined {
+  if (value.symbol.kind !== 'enum-member' || !expected) return;
+  const { type, declaration } = expected;
+  if (declaration && isEnum(declaration.symbol)) {
+    if (value.scope !== declaration.scope || !declaration.symbol.children.includes(value.symbol)) {
+      return { code: 'value-type-mismatch', message: `Expected a member of enum '${declaration.symbol.name}', got '${ref.name}'.`, span: ref.span };
+    }
+  } else if (isRecord(declaration?.symbol) || (!declaration && (type.args.length || ['string', 'binary', 'uuid'].includes(type.name)))) {
+    return { code: 'value-type-mismatch', message: `Expected a ${displayType(type)} value, got enum member '${ref.name}'.`, span: ref.span };
   }
 }
 
@@ -81,10 +86,10 @@ interface ScopedContext {
 type ValueEntry = { span: Span; context: ValueContext } & ({ literal: ValueLiteral } | { reference: CoreReference });
 
 function checkEntry(
-  entry: ValueEntry, expected: { type: ValueType; declaration?: ResolvedReference }, value?: ResolvedReference,
+  entry: ValueEntry, expected: ScopedType, value?: ResolvedReference,
 ): CoreDiagnostic | undefined {
   if ('literal' in entry) return checkLiteral(entry.literal, expected.type, expected.declaration?.symbol);
-  if (value) return checkEnumMember(entry.reference, value, expected.declaration);
+  if (value) return checkEnumMember(entry.reference, value, expected);
 }
 
 function atPath({ scope, context }: ScopedContext, path: ValueContext['path']): ScopedContext {
@@ -216,8 +221,7 @@ export class ValueDiagnostics {
   async reference(scope: ReferenceScope, ref: CoreReference, value: ResolvedReference): Promise<SemanticDiagnostic | undefined> {
     if (!ref.value_context) return;
     if (value.symbol.kind === 'enum-member') {
-      const expected = await this.resolver.expectedType(scope, ref.value_context);
-      return checkEnumMember(ref, value, expected?.declaration);
+      return checkEnumMember(ref, value, await this.resolver.expectedType(scope, ref.value_context));
     }
     if (value.symbol.kind !== 'const' || !value.symbol.value_span) return;
     const expected = await this.resolver.expectedType(scope, ref.value_context);

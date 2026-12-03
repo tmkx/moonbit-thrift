@@ -384,6 +384,10 @@ test('LSP checks resolved enum member ownership and preserves integer compatibil
     'const types.Flavor LEGACY = "vanilla"',
     'const i32 NUMERIC = other.Mode.OFF',
     'const types.State QUALIFIED = types.Mode.READY',
+    'const string BAD_TEXT = types.Mode.READY',
+    'const list<i32> BAD_ITEMS = other.Mode.OFF',
+    'const string VIA_NUMBER = NUMERIC',
+    'const string NO_ECHO = BAD_TEXT',
   ];
   const source = lines.join('\r\n');
   const root = await fixture(t, {
@@ -401,6 +405,9 @@ test('LSP checks resolved enum member ownership and preserves integer compatibil
     ['value-type-mismatch', 5, 'other.TEXT'],
     ['value-type-mismatch', 6, 'other.Mode.OFF'],
     ['value-type-mismatch', 8, 'other.Mode.OFF'],
+    ['value-type-mismatch', 14, 'types.Mode.READY'],
+    ['value-type-mismatch', 15, 'other.Mode.OFF'],
+    ['value-type-mismatch', 16, 'NUMERIC'],
     ['value-type-mismatch', 6, '"READY"'],
     ['value-type-mismatch', 7, '3.5'],
   ]);
