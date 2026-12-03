@@ -406,6 +406,41 @@ test('LSP checks resolved enum member ownership and preserves integer compatibil
   assert.match(found[0].message, /Expected a member of enum 'Mode'/);
 });
 
+test('LSP diagnoses equal string and integer map keys at their repeated occurrences', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'include "maps.thrift"',
+    `const maps.ByName TEXT = {"a\\t": 1, 'a\\t': 2, "a\\t": 3}`,
+    'const maps.ById NUMBERS = {1: 1, + /* 中文 😀 */ 0x1: 2, 9007199254740992: 3, 9007199254740993: 4, +0x20000000000001: 5}',
+    `const list<maps.ByName> NESTED = [{"x": 1}, {"x": 2, 'x': 3}]`,
+    'const string KEY = "same"',
+    'const maps.ByName CONSTANT_KEYS = {KEY: 1, KEY: 2}',
+    'const map<i8, i32> TOO_WIDE = {128: 1, 0x80: 2}',
+  ];
+  const source = lines.join('\r\n');
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'maps.thrift': 'typedef string Name\ntypedef i64 Id\ntypedef map<Name, i32> ByName\ntypedef map<Id, i32> ById',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, {
+    capabilities: { textDocument: { publishDiagnostics: { relatedInformation: true } } },
+  });
+  await open(connection, uri, source);
+  const { diagnostics: found } = await diagnostics((event) => event.uri === uri && event.version === 1);
+  const text = ({ start, end }) => lines[start.line].slice(start.character, end.character);
+  assert.deepEqual(found.map(({ code, range }) => [code, text(range)]), [
+    ['duplicate-map-key', "'a\\t'"],
+    ['duplicate-map-key', '"a\\t"'],
+    ['duplicate-map-key', '+ /* 中文 😀 */ 0x1'],
+    ['duplicate-map-key', '+0x20000000000001'],
+    ['duplicate-map-key', "'x'"],
+    ['integer-out-of-range', '128'],
+    ['integer-out-of-range', '0x80'],
+  ]);
+  assert.deepEqual(found.slice(0, 5).map(({ relatedInformation: [{ location }] }) => [location.uri, text(location.range)]),
+    ['"a\\t"', '"a\\t"', '1', '9007199254740993', '"x"'].map((key) => [uri, key]));
+});
+
 test('LSP checks the actual value of referenced constants across includes', { timeout: 15000 }, async (t) => {
   const raw = [
     'const string TEXT = "abc"',

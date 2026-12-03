@@ -106,6 +106,13 @@ pub(all) struct Include {
   span : Span
 }
 
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct LiteralKey {
+  kind : String
+  text : String
+  span : Span
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum NodeKind {
   Include
@@ -227,6 +234,7 @@ pub(all) struct ValueLiteral {
   text : String
   fields : Array[ValueField]?
   non_field_keys : Array[Span]?
+  literal_keys : Array[LiteralKey]?
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)

@@ -101,6 +101,14 @@ pub(all) struct ValueField {
 
 ///|
 #derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct LiteralKey {
+  kind : String
+  text : String
+  span : Span
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct ValueLiteral {
   context : ValueContext
   kind : String
@@ -108,6 +116,7 @@ pub(all) struct ValueLiteral {
   text : String
   fields : Array[ValueField]?
   non_field_keys : Array[Span]?
+  literal_keys : Array[LiteralKey]?
 }
 
 ///|

@@ -1,8 +1,22 @@
 import type { CancellationToken } from 'vscode-languageserver/node';
 import type { CoreDiagnostic, CoreReference, CoreSymbol, Span, ValueContext, ValueLiteral, ValueType } from './core';
+import type { SemanticDiagnostic } from './diagnostics';
+import { documentRange } from './documents';
 import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 
 const integerBits = new Map([['i8', 8n], ['byte', 8n], ['i16', 16n], ['i32', 32n], ['i64', 64n]]);
+
+function integerValue(text: string): bigint | undefined {
+  const parsed = /^([+-]?)(0[xX][0-9a-fA-F]+|\d+)$/.exec(text);
+  if (!parsed) return;
+  const magnitude = BigInt(parsed[2]);
+  return parsed[1] === '-' ? -magnitude : magnitude;
+}
+
+function fitsInteger(value: bigint, bits: bigint): boolean {
+  const limit = 1n << (bits - 1n);
+  return value >= -limit && value < limit;
+}
 
 function displayType(type: ValueType): string {
   return type.args.length ? `${type.name}<${type.args.map(displayType).join(', ')}>` : type.name;
@@ -38,11 +52,8 @@ function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: Core
   let matches: boolean;
   const bits = integerBits.get(type.name);
   if (bits !== undefined && kind === 'integer') {
-    const number = /^([+-]?)(0[xX][0-9a-fA-F]+|\d+)$/.exec(literal.text);
-    if (!number) return;
-    const magnitude = BigInt(number[2]);
-    const limit = 1n << (bits - 1n);
-    if (number[1] === '-' ? magnitude > limit : magnitude >= limit) {
+    const value = integerValue(literal.text);
+    if (value !== undefined && !fitsInteger(value, bits)) {
       return { code: 'integer-out-of-range', message: `Integer literal is out of range for ${type.name}.`, span };
     }
     return;
@@ -103,13 +114,51 @@ export class ValueDiagnostics {
     return entries;
   }
 
-  async literal(scope: ReferenceScope, literal: ValueLiteral): Promise<CoreDiagnostic[]> {
+  private async mapKeys(scope: ReferenceScope, literal: ValueLiteral): Promise<SemanticDiagnostic[]> {
+    const keys = literal.literal_keys;
+    if (!keys || keys.length < 2) return [];
+    const expected = await this.resolver.expectedType(scope, { ...literal.context, path: [...literal.context.path, 'key'] });
+    if (!expected || expected.declaration) return [];
+    const bits = integerBits.get(expected.type.name);
+    if (expected.type.name !== 'string' && bits === undefined) return [];
+
+    const diagnostics: SemanticDiagnostic[] = [];
+    const seen = new Map<string | bigint, Span>();
+    for (const { kind, text, span } of keys) {
+      if (this.cancellation.isCancellationRequested) return [];
+      let value: string | bigint;
+      if (bits === undefined) {
+        if (kind !== 'string') continue;
+        value = text;
+      } else {
+        const number = kind === 'integer' ? integerValue(text) : undefined;
+        if (number === undefined || !fitsInteger(number, bits)) continue;
+        value = number;
+      }
+      const first = seen.get(value);
+      if (!first) {
+        seen.set(value, span);
+        continue;
+      }
+      diagnostics.push({
+        code: 'duplicate-map-key', message: 'Duplicate map key.', span,
+        relatedInformation: [{
+          location: { uri: scope.document.uri, range: documentRange(scope.document, first) },
+          message: 'First use of this key.',
+        }],
+      });
+    }
+    return diagnostics;
+  }
+
+  async literal(scope: ReferenceScope, literal: ValueLiteral): Promise<SemanticDiagnostic[]> {
     if (hasSyntaxError(scope, literal.span)) return [];
     const expected = await this.resolver.expectedType(scope, literal.context);
     if (!expected) return [];
     const record = expected.declaration?.symbol;
     const diagnostic = checkLiteral(literal, expected.type, record);
     if (diagnostic) return [diagnostic];
+    if (!record && expected.type.name === 'map' && literal.kind === 'map') return this.mapKeys(scope, literal);
     if (!isRecord(record) || !literal.fields) return [];
     const known = new Set(record.children.map((field) => field.name));
     const seen = new Set<string>();

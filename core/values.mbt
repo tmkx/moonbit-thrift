@@ -46,6 +46,7 @@ fn Parser::value_literal(
   text~ : String = "",
   fields~ : Array[ValueField]? = None,
   non_field_keys~ : Array[Span]? = None,
+  literal_keys~ : Array[LiteralKey]? = None,
 ) -> Unit {
   if context is Some(context) {
     self.value_literals.push({
@@ -55,6 +56,7 @@ fn Parser::value_literal(
       text,
       fields,
       non_field_keys,
+      literal_keys,
     })
   }
 }
@@ -131,6 +133,7 @@ fn Parser::const_value(
     let bind_key = bind && key is Some(_)
     let fields : Array[ValueField] = []
     let non_field_keys : Array[Span] = []
+    let literal_keys : Array[LiteralKey] = []
     while !self.eof() &&
           !self.at("}") &&
           (
@@ -144,6 +147,7 @@ fn Parser::const_value(
         ignore(self.bump())
         field
       } else {
+        let first_literal = self.value_literals.length()
         self.const_value(depth + 1, structured~, expected=key, bind=bind_key)
         let field = if self.cursor == before + 1 {
           value_field(token)
@@ -152,6 +156,25 @@ fn Parser::const_value(
         }
         let key_end = self.last_end
         if self.expect(":") {
+          if token.kind == Quoted && field is Some(key) {
+            literal_keys.push({
+              kind: "string",
+              text: key.name,
+              span: key.span,
+            })
+          } else if (
+              token.kind == Number || token.text == "+" || token.text == "-"
+            ) &&
+            self.value_literals.length() == first_literal + 1 {
+            let key = self.value_literals[first_literal]
+            if key.kind == "integer" {
+              literal_keys.push({
+                kind: key.kind,
+                text: key.text,
+                span: key.span,
+              })
+            }
+          }
           if field is None && key_end > token.span.start {
             non_field_keys.push({ start: token.span.start, end: key_end, })
           }
@@ -187,6 +210,11 @@ fn Parser::const_value(
         start,
         fields=Some(fields),
         non_field_keys=invalid,
+        literal_keys=if literal_keys.is_empty() {
+          None
+        } else {
+          Some(literal_keys)
+        },
       )
     }
   } else if token.kind == Quoted {
