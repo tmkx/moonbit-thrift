@@ -130,12 +130,10 @@ The VSIX includes the extension resources, two JavaScript bundles, and license n
 
 The MoonBit core parses up to the completion position with an artificial end-of-file token. The first grammar rule that reaches it determines which keywords or symbol kinds are valid there. The core also returns the UTF-16 replacement span, so accepting a suggestion in the middle of a name replaces the full name without leaving a suffix.
 
-The language server gets local candidates from the full document analysis and loads directly included files using the same resolver as definition and hover. Path completion lists directories and `.thrift` files using the including directory and configured include paths.
+The language server gets local candidates from the full document analysis and loads directly included files using the same resolver as definition and hover. Path completion lists directories and `.thrift` files using the including directory and configured include paths; `cpp_include` accepts other file extensions. Structured annotation completion filters candidates to declarations whose underlying type is record-shaped.
 
-Auto-import completion shares the workspace symbol index. VS Code sends watched file events so the server can refresh changed files and moved directories without rescanning the workspace on every request. Open buffers override indexed disk symbols. A later search reconciles the index if the last full scan was at least 30 seconds ago, covering paths where watchers may miss changes. Clients that do not supply file events scan on demand. Type and service reference searches use indexed reference names as candidates, then resolve the actual references from current source. Rename still scans the workspace independently of the index.
+Auto-import completion shares the workspace symbol index. VS Code sends watched file events so the server can refresh changed files and moved directories without rescanning the workspace on every request. Open buffers override indexed disk symbols. A later search reconciles the index if the last full scan was at least 30 seconds ago, covering paths where watchers may miss changes. Clients that do not supply file events scan on demand. The scanner follows symlinked directories and deduplicates their real paths to prevent cycles. Include, type, service, value, and record-field reference searches use indexed candidates, then resolve the actual references from current source. Rename still scans the workspace independently of the index.
 
 ### Future Work
 
-A workspace-wide include graph could speed up reference searches and support additional semantic checks.
-
-Formatting will require retaining comments and additional source information; the current syntax tree is not a lossless CST.
+Generated-source navigation and additional compiler-specific validation remain separate integrations because they require a selected target language and build configuration.

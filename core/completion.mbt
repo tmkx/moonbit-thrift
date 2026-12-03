@@ -11,6 +11,9 @@ priv enum CompletionSite {
   ServiceHeader
   ParentService(String)
   IncludePath
+  CppIncludePath
+  AnnotationType
+  NamespaceScope
   Value(ValueContext?)
   MapKey(ValueContext, Array[ValueField])
 }
@@ -180,9 +183,14 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     })
   }
   if quote != "" {
-    return if probe.site is Some(IncludePath) {
+    return if probe.site is Some(IncludePath) ||
+      probe.site is Some(CppIncludePath) {
       Some({
-        kind: "include",
+        kind: if probe.site is Some(CppIncludePath) {
+          "cpp-include"
+        } else {
+          "include"
+        },
         keywords: [],
         prefix: decode_string_content(prefix),
         qualifier: None,
@@ -213,6 +221,17 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     Some(TopLevel) => ("keyword", definition_keywords, "")
     Some(ServiceHeader) => ("keyword", ["extends"], "")
     Some(ParentService(name)) => ("service", [], name)
+    Some(AnnotationType) => ("annotation", [], "")
+    Some(NamespaceScope) =>
+      (
+        "namespace",
+        [
+          "*", "c_glib", "cpp", "csharp", "d", "dart", "delphi", "erl", "go", "haxe",
+          "java", "js", "kotlin", "lua", "netstd", "perl", "php", "py", "py.twisted",
+          "rb", "rs", "st", "swift", "xml",
+        ],
+        "",
+      )
     Some(Type) => ("type", [], "")
     Some(FieldType) => ("type", ["required", "optional"], "")
     Some(ThrowType) => ("exception", [], "")

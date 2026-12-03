@@ -120,7 +120,7 @@ test('completion follows parser context and uses UTF-16 replacement spans', () =
   assert.equal(query('service API extends | {}').exclude, 'API');
   assert.equal(query('service API extends | {}').kind, 'service');
 
-  for (const marked of ['// 中文 😀|', '# no|', '/* no|', 'struct User { 1: string na|me }', 'enum E { ME| }', 'const string text = "dir/|"', 'cpp_include "dir/|"']) {
+  for (const marked of ['// 中文 😀|', '# no|', '/* no|', 'struct User { 1: string na|me }', 'enum E { ME| }', 'const string text = "dir/|"']) {
     assert.equal(query(marked), null, marked);
   }
   const path = query('include "some dir/|unfinished.thrift"');
@@ -128,6 +128,11 @@ test('completion follows parser context and uses UTF-16 replacement spans', () =
   assert.equal(path.prefix, 'some dir/');
   assert.deepEqual(path.span, { start: 9, end: 35 });
   assert.equal(query("include 'unclosed|").prefix, 'unclosed');
+  assert.equal(query('cpp_include "dir/|header.h"').kind, 'cpp-include');
+  assert.equal(query('@meta.Con| struct User {}').kind, 'annotation');
+  const namespace = query('namespace j|ava example.api');
+  assert.equal(namespace.kind, 'namespace');
+  assert.ok(namespace.keywords.includes('java'));
   const value = query('const list<Color> COLORS = [|]');
   assert.equal(value.kind, 'value');
   assert.deepEqual(value.value_context, { root: { name: 'list', args: [{ name: 'Color', args: [] }] }, path: ['item'] });

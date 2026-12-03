@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
 import { isDeclarationName, type Span } from './core';
 import { documentEol, documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
-import type { ReferenceResolver, ReferenceScope } from './navigation';
+import { fieldKeyNameSpan, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
 function edit({ document }: DocumentAnalysis, span: Span, newText: string): TextEdit {
@@ -12,7 +12,42 @@ function edit({ document }: DocumentAnalysis, span: Span, newText: string): Text
 
 export function isFixableDiagnostic(diagnostic: Diagnostic): boolean {
   return diagnostic.source === 'moonbit-thrift' && (diagnostic.code === 'unresolved-type' || diagnostic.code === 'unresolved-service' ||
-    diagnostic.code === 'unresolved-value' || diagnostic.code === 'unresolved-include' || diagnostic.code === 'optional-rpc-parameter');
+    diagnostic.code === 'unresolved-value' || diagnostic.code === 'unresolved-include' || diagnostic.code === 'unknown-record-field' ||
+    diagnostic.code === 'optional-rpc-parameter');
+}
+
+function editDistance(left: string, right: string): number {
+  const previous = [...Array(right.length + 1).keys()];
+  for (let i = 1; i <= left.length; i++) {
+    let diagonal = previous[0];
+    previous[0] = i;
+    for (let j = 1; j <= right.length; j++) {
+      const above = previous[j];
+      previous[j] = Math.min(previous[j] + 1, previous[j - 1] + 1, diagonal + (left[i - 1] === right[j - 1] ? 0 : 1));
+      diagonal = above;
+    }
+  }
+  return previous[right.length];
+}
+
+function closestName(name: string, names: Iterable<string>): string | undefined {
+  const needle = name.toLowerCase();
+  const limit = Math.max(1, Math.floor(needle.length / 3));
+  let best: string | undefined;
+  let distance = limit + 1;
+  let ambiguous = false;
+  for (const candidate of new Set(names)) {
+    if (candidate === name) continue;
+    const current = editDistance(needle, candidate.toLowerCase());
+    if (current < distance) {
+      best = candidate;
+      distance = current;
+      ambiguous = false;
+    } else if (current === distance) {
+      ambiguous = true;
+    }
+  }
+  return distance <= limit && !ambiguous ? best : undefined;
 }
 
 export async function quickFixes(
@@ -66,6 +101,19 @@ export async function quickFixes(
       actions.push(...candidates);
       continue;
     }
+    if (diagnostic.code === 'unknown-record-field') {
+      const literal = analysis.value_literals.find(({ fields }) => fields?.some(({ span }) => span.start === start && span.end === end));
+      const field = literal?.fields?.find(({ span }) => span.start === start && span.end === end);
+      const record = literal && await resolver.recordFor(scope, literal.context);
+      const replacement = field && record && closestName(field.name, record.symbol.children.map(({ name }) => name));
+      if (field && replacement) {
+        actions.push({
+          title: `Change to '${replacement}'`, kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
+          edit: { changes: { [document.uri]: [edit(source, fieldKeyNameSpan(document, field.span), replacement)] } },
+        });
+      }
+      continue;
+    }
     const ref = scope.referenceStartingAt(start);
     if (!ref || ref.span.end !== end || diagnostic.code !== `unresolved-${ref.kind}` || scope.find(ref.kind, ref.name)) continue;
     const createIn = ref.imported ? await resolver.importedScope(scope, ref) : scope;
@@ -83,6 +131,19 @@ export async function quickFixes(
     const action = (title: string, target: DocumentAnalysis, edits: TextEdit[]): CodeAction => ({
       title, kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], edit: { changes: { [target.document.uri]: edits } },
     });
+    const suggest = async (target: ReferenceScope, qualifier = ''): Promise<void> => {
+      const names: string[] = [];
+      for (const entry of referenceEntries(target.analysis.symbols)) {
+        if (entry.kind !== ref.kind || (isThrow && !await resolver.isExceptionType(target, entry.symbol))) continue;
+        names.push(entry.name);
+      }
+      const replacement = closestName(name, names);
+      if (!replacement) return;
+      const span = ref.imported && target === createIn ? ref.imported.name_span : ref.span;
+      const value = ref.imported && target === createIn ? replacement : qualifier + replacement;
+      candidates.push(action(`Change to '${value}'`, source, [edit(source, span, value)]));
+    };
+    if (createIn) await suggest(createIn);
     if (!ref.imported && document.uri.startsWith('file:')) {
       const qualified = ref.name.includes('.');
       // Prefer an already included declaration before scanning the workspace for another file.
@@ -95,6 +156,7 @@ export async function quickFixes(
             candidates.push(action(`Use '${qualifiedName}'`, source, [edit(source, ref.span, qualifiedName)]));
           }
         }
+        if (typeof target !== 'string') await suggest(target, `${prefix}.`);
       }
       const from = dirname(fileURLToPath(document.uri));
       files ??= workspaceThriftFiles(folders, opened, cancellation);

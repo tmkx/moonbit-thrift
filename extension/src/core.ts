@@ -38,7 +38,9 @@ export interface CoreSymbol {
   required_span?: Span | null;
   value_span?: Span | null;
   declared_type?: ValueType | null;
+  field_id?: number | null;
   enum_value?: number | null;
+  implicit_value?: boolean | null;
   oneway?: { nonvoid_return?: Span; throws_clause?: Span };
   children: CoreSymbol[];
   documentation: string;
@@ -79,6 +81,7 @@ export interface Analysis {
   diagnostics: CoreDiagnostic[];
   symbols: CoreSymbol[];
   includes: { path: string; prefix: string; span: Span }[];
+  cpp_includes: { path: string; prefix: string; span: Span }[];
   references: CoreReference[];
   value_literals: ValueLiteral[];
   comments: { kind: 'line' | 'hash' | 'block'; text: string; span: Span }[];
@@ -111,7 +114,7 @@ export interface HoverQuery {
 }
 
 export interface CompletionQuery {
-  kind: 'keyword' | ReferenceKind | 'include' | 'map-key' | 'exception';
+  kind: 'keyword' | ReferenceKind | 'include' | 'cpp-include' | 'map-key' | 'exception' | 'annotation' | 'namespace';
   keywords: string[];
   prefix: string;
   qualifier?: string | null;

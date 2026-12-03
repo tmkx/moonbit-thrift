@@ -68,7 +68,9 @@ pub(all) struct SyntaxNode {
   type_span : Span?
   required_span : Span?
   value_span : Span?
+  field_id : Int32?
   enum_value : Int32?
+  implicit_value : Bool?
   oneway : OnewayMethod?
   span : Span
   selection : Span
@@ -100,7 +102,9 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     type_span: self.type_span,
     required_span: self.required_span,
     value_span: self.value_span,
+    field_id: self.field_id,
     enum_value: self.enum_value,
+    implicit_value: self.implicit_value,
     oneway: self.oneway,
     declared_type: match self.kind {
       Typedef if self.type_span is Some(_) => self.type_.bind(value_type)
@@ -118,6 +122,7 @@ pub(all) struct ParseResult {
   nodes : Array[SyntaxNode]
   diagnostics : Array[Diagnostic]
   includes : Array[Include]
+  cpp_includes : Array[Include]
   references : Array[Reference]
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]

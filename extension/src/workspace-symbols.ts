@@ -1,8 +1,9 @@
 import { lstat, stat } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CancellationTokenSource, FileChangeType, SymbolKind, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation, type Position, type SelectionRange } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import { selectionFor, type CoreReference, type CoreSymbol, type Span } from './core';
+import { selectionFor, type Analysis, type CoreSymbol, type ReferenceKind, type Span } from './core';
 import { documentKey, documentRange, type DocumentStore, type DocumentAnalysis } from './documents';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
 
@@ -46,7 +47,7 @@ export function documentSelectionRanges({ document, analysis }: DocumentAnalysis
     for (const child of symbol.children) addSymbol(child);
   }
   for (const symbol of analysis.symbols) addSymbol(symbol);
-  for (const include of analysis.includes) spans.push(include.span);
+  for (const include of [...analysis.includes, ...analysis.cpp_includes]) spans.push(include.span);
   for (const { span } of analysis.comments) spans.push(span);
   spans.push(...selectionFor(text));
   for (const literal of analysis.value_literals) {
@@ -106,26 +107,35 @@ function matches(name: string, query: string): boolean {
   return true;
 }
 
-function referenceNames(references: CoreReference[]): ReadonlySet<string> {
+function referenceNames(analysis: Analysis): ReadonlySet<string> {
   const keys = new Set<string>();
-  for (const ref of references) {
+  for (const ref of analysis.references) {
     for (const name of [ref.name, ref.imported?.name]) {
       if (!name) continue;
+      keys.add(`${ref.kind}:${name}`);
       if (ref.kind === 'value') {
+        const dot = name.lastIndexOf('.');
+        if (dot >= 0) keys.add(`value:${name.slice(dot + 1)}`);
         // Qualified enum values also reference the enum type itself.
         if (!ref.value_qualifier) continue;
         for (let dot = name.indexOf('.'); dot > 0; dot = name.indexOf('.', dot + 1)) {
           keys.add(`type:${name.slice(0, dot)}`);
         }
-      } else {
-        keys.add(`${ref.kind}:${name}`);
       }
     }
+  }
+  for (const literal of analysis.value_literals) {
+    for (const field of literal.fields ?? []) keys.add(`field:${field.name}`);
   }
   return keys;
 }
 
-type SymbolIndex = Map<string, { stamp: string; symbols: SymbolInformation[]; references: ReadonlySet<string> }>;
+type SymbolIndex = Map<string, {
+  stamp: string;
+  symbols: SymbolInformation[];
+  references: ReadonlySet<string>;
+  includes: ReadonlySet<string>;
+}>;
 
 interface WatchedIndex {
   folders: readonly string[];
@@ -155,7 +165,12 @@ async function indexFile(index: SymbolIndex, uri: string, store: DocumentStore, 
   if (!force && index.get(uri)?.stamp === stamp) return;
   const loaded = await store.loadDisk(uri);
   if (cancellation.isCancellationRequested) return;
-  if (loaded) index.set(uri, { stamp, symbols: indexing(loaded), references: referenceNames(loaded.analysis.references) });
+  if (loaded) index.set(uri, {
+    stamp,
+    symbols: indexing(loaded),
+    references: referenceNames(loaded.analysis),
+    includes: new Set(loaded.analysis.includes.map(({ path }) => basename(path).toLowerCase())),
+  });
   else index.delete(uri);
 }
 
@@ -242,7 +257,7 @@ export class WorkspaceSymbols {
     }
   }
 
-  async referenceFiles(kind: 'type' | 'service', name: string, store: DocumentStore, cancellation: CancellationToken): Promise<string[] | undefined> {
+  async referenceFiles(kind: ReferenceKind | 'field', name: string, store: DocumentStore, cancellation: CancellationToken): Promise<string[] | undefined> {
     const watched = this.watched;
     if (!watched) return;
     if (cancellation.isCancellationRequested) return [];
@@ -253,6 +268,20 @@ export class WorkspaceSymbols {
     const key = `${kind}:${name}`;
     const candidates: string[] = [];
     for (const [uri, entry] of watched.index) if (entry.references.has(key)) candidates.push(uri);
+    return candidates.sort();
+  }
+
+  async includeFiles(uri: string, store: DocumentStore, cancellation: CancellationToken): Promise<string[] | undefined> {
+    const watched = this.watched;
+    if (!watched || !uri.startsWith('file:')) return;
+    if (cancellation.isCancellationRequested) return [];
+    await updateWatched(watched, store);
+    if (cancellation.isCancellationRequested) return [];
+    if (watched !== this.watched) return;
+
+    const name = basename(fileURLToPath(uri)).toLowerCase();
+    const candidates: string[] = [];
+    for (const [candidate, entry] of watched.index) if (entry.includes.has(name)) candidates.push(candidate);
     return candidates.sort();
   }
 

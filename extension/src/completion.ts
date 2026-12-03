@@ -26,6 +26,7 @@ async function includePaths(
   query: CompletionQuery,
   directories: readonly string[],
   cancellation: CancellationToken,
+  thriftOnly: boolean,
 ): Promise<CompletionItem[]> {
   if (!source.uri.startsWith('file:')) return [];
   const prefix = query.prefix.replaceAll('\\', '/');
@@ -45,7 +46,7 @@ async function includePaths(
       const target = entry.isSymbolicLink() ? await stat(resolve(directory, entry.name)).catch(() => undefined) : entry;
       if (cancellation.isCancellationRequested) return [];
       const folder = target?.isDirectory();
-      if (!folder && (!target?.isFile() || !isThriftFile(entry.name))) continue;
+      if (!folder && (!target?.isFile() || (thriftOnly && !isThriftFile(entry.name)))) continue;
       const label = `${parent}${entry.name}${folder ? '/' : ''}`;
       if (items.has(label)) continue;
       items.set(label, {
@@ -69,7 +70,9 @@ export async function complete(
   cancellation: CancellationToken,
 ): Promise<CompletionItem[]> {
   const { document } = source;
-  if (query.kind === 'include') return includePaths(document, offset, query, directories, cancellation);
+  if (query.kind === 'include' || query.kind === 'cpp-include') {
+    return includePaths(document, offset, query, directories, cancellation, query.kind === 'include');
+  }
   const range = documentRange(document, query.span);
   const prefix = query.prefix.toLowerCase();
   const scope = resolver.scope(source);
@@ -108,7 +111,8 @@ export async function complete(
     }
     if (query.quote) return [];
   }
-  const queryKind = query.kind === 'map-key' ? 'value' : query.kind === 'exception' ? 'type' : query.kind;
+  const queryKind = query.kind === 'map-key' ? 'value'
+    : query.kind === 'exception' || query.kind === 'annotation' ? 'type' : query.kind;
   const items = new Map<string, CompletionItem>();
   function add(label: string, kind: CompletionItemKind, documentation?: string): void {
     if (!label.toLowerCase().startsWith(prefix) || items.has(label) || (query.qualifier && !label.startsWith(query.qualifier))) return;
@@ -121,18 +125,26 @@ export async function complete(
         (expected.declaration || !['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'double'].includes(expected.type.name))) continue;
     add(keyword, CompletionItemKind.Keyword);
   }
-  if (queryKind === 'keyword') return [...items.values()];
+  if (queryKind === 'keyword' || queryKind === 'namespace') return [...items.values()];
   if (queryKind === 'value' && !expected && query.value_context?.path.includes('key')) return [];
   const symbol = expected?.declaration?.symbol;
   const expectedEnum = symbol?.kind === 'enum' && symbol.detail !== 'senum' ? symbol : undefined;
+  const expectedStringEnum = symbol?.kind === 'enum' && symbol.detail === 'senum' ? symbol : undefined;
   if (expectedEnum && !prefix.includes('.')) {
     for (const member of expectedEnum.children) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined);
+  }
+  if (expectedStringEnum && !prefix.includes('.')) {
+    for (const member of expectedStringEnum.children) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined);
   }
 
   async function addSymbols(target: ReferenceScope, qualifier = ''): Promise<void> {
     for (const entry of referenceEntries(target.analysis.symbols)) {
       const kind = symbolKinds[entry.symbol.kind];
       if (kind === undefined || entry.kind !== queryKind || (!qualifier && entry.name === query.exclude)) continue;
+      if (query.kind === 'annotation') {
+        const declaration = await resolver.underlyingDeclaration({ scope: target, symbol: entry.symbol, span: entry.symbol.selection });
+        if (typeof declaration === 'string' || !isRecord(declaration.symbol)) continue;
+      }
       if (entry.enumOwner && expectedEnum && entry.enumOwner !== expectedEnum) continue;
       if (queryKind === 'value' && expected) {
         const actual = entry.enumOwner
@@ -176,7 +188,8 @@ export async function completeImports(
   cancellation: CancellationToken,
 ): Promise<CompletionItem[]> {
   const { document, analysis } = source;
-  const referenceKind = query.kind === 'exception' ? 'type' : query.kind === 'map-key' && !query.quote ? 'value' : query.kind;
+  const referenceKind = query.kind === 'exception' || query.kind === 'annotation' ? 'type'
+    : query.kind === 'map-key' && !query.quote ? 'value' : query.kind;
   if ((referenceKind !== 'type' && referenceKind !== 'service' && referenceKind !== 'value') || !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
   if (query.kind === 'map-key' && query.value_context) {
     const parent = await resolver.expectedType(resolver.scope(source), { ...query.value_context, path: query.value_context.path.slice(0, -1) });
@@ -225,6 +238,14 @@ export async function completeImports(
       const target = await resolver.load(uri);
       const declaration = target?.find('type', symbol.name);
       if (!target || !declaration || !await resolver.isExceptionType(target, declaration)) continue;
+    }
+    if (query.kind === 'annotation') {
+      const target = await resolver.load(uri);
+      const symbolName = symbol.containerName === undefined ? symbol.name : undefined;
+      const declaration = symbolName ? target?.find('type', symbolName) : undefined;
+      const resolved = target && declaration
+        ? await resolver.underlyingDeclaration({ scope: target, symbol: declaration, span: declaration.selection }) : undefined;
+      if (!resolved || typeof resolved === 'string' || !isRecord(resolved.symbol)) continue;
     }
     const include = relative(from, path).split(sep).join('/');
     const key = `${include}:${label}`;

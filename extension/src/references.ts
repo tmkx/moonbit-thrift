@@ -55,7 +55,10 @@ export class ReferenceSearch {
     return { scope: resolved.scope, symbol: resolved.symbol, kind: ref.kind, owner, range: documentRange(scope.document, span) };
   }
 
-  async includeReferences(loaded: DocumentAnalysis, position: Position, folders: readonly string[], opened: Iterable<string>): Promise<Location[] | undefined> {
+  async includeReferences(
+    loaded: DocumentAnalysis, position: Position, folders: readonly string[], opened: Iterable<string>,
+    indexed?: (target: string) => Promise<readonly string[] | undefined>,
+  ): Promise<Location[] | undefined> {
     const offset = loaded.document.offsetAt(position);
     const scope = this.resolver.scope(loaded);
     const selected = loaded.analysis.includes.find((include) => contains(include.span, offset));
@@ -74,7 +77,11 @@ export class ReferenceSearch {
     if (!target || this.cancellation.isCancellationRequested) return [];
     const key = documentKey(target.document.uri);
     const result: Location[] = [];
-    const uris = await workspaceThriftFiles(folders, opened, this.cancellation);
+    const candidates = await indexed?.(target.document.uri);
+    const local = [...opened, target.document.uri];
+    const uris = candidates
+      ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
+      : await workspaceThriftFiles(folders, local, this.cancellation);
     for (const uri of uris) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);
@@ -91,7 +98,10 @@ export class ReferenceSearch {
       a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
   }
 
-  async derivedServices(loaded: DocumentAnalysis, position: Position, folders: readonly string[], opened: Iterable<string>): Promise<Location[]> {
+  async derivedServices(
+    loaded: DocumentAnalysis, position: Position, folders: readonly string[], opened: Iterable<string>,
+    indexed?: (name: string) => Promise<readonly string[] | undefined>,
+  ): Promise<Location[]> {
     const target = await this.target(loaded, position);
     if (target?.kind !== 'service' || this.cancellation.isCancellationRequested) return [];
     const { document } = loaded;
@@ -123,7 +133,11 @@ export class ReferenceSearch {
     };
 
     const result: { location: Location; distance: number }[] = [];
-    const uris = await workspaceThriftFiles(folders, [...opened, target.scope.document.uri], this.cancellation);
+    const candidates = await indexed?.(target.symbol.name);
+    const local = [...opened, target.scope.document.uri];
+    const uris = candidates
+      ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
+      : await workspaceThriftFiles(folders, local, this.cancellation);
     for (const uri of uris) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);

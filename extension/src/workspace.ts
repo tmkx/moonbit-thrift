@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { extname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken } from 'vscode-languageserver/node';
@@ -30,13 +30,15 @@ export async function workspaceThriftFiles(
   const visited = new Set<string>();
   while (pending.length && !cancellation.isCancellationRequested) {
     const directory = pending.pop()!;
-    if (visited.has(directory)) continue;
-    visited.add(directory);
+    const identity = await realpath(directory).catch(() => undefined);
+    if (!identity || visited.has(identity)) continue;
+    visited.add(identity);
     const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       const path = join(directory, entry.name);
-      if (entry.isDirectory() && !ignored.has(entry.name)) pending.push(path);
-      if ((!entry.isFile() && !entry.isSymbolicLink()) || !isThriftFile(entry.name)) continue;
+      const target = entry.isSymbolicLink() ? await stat(path).catch(() => undefined) : entry;
+      if (target?.isDirectory() && !ignored.has(entry.name)) pending.push(path);
+      if (!target?.isFile() || !isThriftFile(entry.name)) continue;
       const uri = pathToFileURL(path).href;
       const key = documentKey(uri);
       if (!files.has(key)) files.set(key, uri);

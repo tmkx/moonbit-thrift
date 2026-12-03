@@ -34,7 +34,9 @@ pub(all) struct Symbol {
   required_span : Span?
   value_span : Span?
   declared_type : ValueType?
+  field_id : Int32?
   enum_value : Int32?
+  implicit_value : Bool?
   oneway : OnewayMethod?
   children : Array[Symbol]
   documentation : String
@@ -127,6 +129,7 @@ pub(all) struct Analysis {
   diagnostics : Array[Diagnostic]
   symbols : Array[Symbol]
   includes : Array[Include]
+  cpp_includes : Array[Include]
   references : Array[Reference]
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]
@@ -144,6 +147,7 @@ pub fn analyze(source : String) -> Analysis {
     diagnostics: parsed.diagnostics,
     symbols: parsed.nodes.map(fn(node) { node.to_symbol() }),
     includes: parsed.includes,
+    cpp_includes: parsed.cpp_includes,
     references: parsed.references,
     value_literals: parsed.value_literals,
     comments: parsed.comments,

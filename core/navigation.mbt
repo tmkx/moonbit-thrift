@@ -134,6 +134,11 @@ fn navigation_query(
       return Some(include_query(include_.path, include_.span))
     }
   }
+  for include_ in analysis.cpp_includes {
+    if include_.span.contains(offset) {
+      return Some(include_query(include_.path, include_.span))
+    }
+  }
   for reference in analysis.references {
     if reference.kind == "value" || !reference.span.contains(offset) {
       continue

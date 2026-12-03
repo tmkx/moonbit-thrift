@@ -43,6 +43,7 @@ pub(all) struct Analysis {
   diagnostics : Array[Diagnostic]
   symbols : Array[Symbol]
   includes : Array[Include]
+  cpp_includes : Array[Include]
   references : Array[Reference]
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]
@@ -146,6 +147,7 @@ pub(all) struct ParseResult {
   nodes : Array[SyntaxNode]
   diagnostics : Array[Diagnostic]
   includes : Array[Include]
+  cpp_includes : Array[Include]
   references : Array[Reference]
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]
@@ -180,7 +182,9 @@ pub(all) struct Symbol {
   required_span : Span?
   value_span : Span?
   declared_type : ValueType?
+  field_id : Int32?
   enum_value : Int32?
+  implicit_value : Bool?
   oneway : OnewayMethod?
   children : Array[Symbol]
   documentation : String
@@ -194,7 +198,9 @@ pub(all) struct SyntaxNode {
   type_span : Span?
   required_span : Span?
   value_span : Span?
+  field_id : Int32?
   enum_value : Int32?
+  implicit_value : Bool?
   oneway : OnewayMethod?
   span : Span
   selection : Span

@@ -476,8 +476,8 @@ export class ReferenceResolver {
       const { name, args } = found.type;
       const record = found.declaration?.symbol;
       let inner: ValueType | null | undefined;
-      if (step === 'item' && (name === 'list' || name === 'set')) {
-        inner = args[0];
+      if (step === 'item' && (name === 'list' || name === 'set' || name === 'slist')) {
+        inner = name === 'slist' ? { name: 'string', args: [] } : args[0];
       } else if (name === 'map' && step !== 'item') {
         inner = args[step === 'key' ? 0 : 1];
       } else if (step.startsWith('field:') && isRecord(record)) {

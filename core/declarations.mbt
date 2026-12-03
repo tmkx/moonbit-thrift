@@ -18,7 +18,9 @@ fn Parser::node(
     type_span,
     required_span,
     value_span,
+    field_id: None,
     enum_value: None,
+    implicit_value: None,
     oneway: None,
     span: { start, end: self.last_end.max(name.span.end).max(start), },
     selection: name.span,
@@ -125,6 +127,7 @@ fn Parser::fields(
       self.at("+")
     let (field, id) = self.field(kind, depth)
     if field.name != "<missing>" {
+      let mut field_id = None
       if !(field.type_ is Some(Invalid)) {
         let value = if explicit_id {
           id.bind(fn(id) { id.value() })
@@ -132,6 +135,9 @@ fn Parser::fields(
           next_id
         }
         next_id = value.map(fn(value) { value + 1N })
+        if value is Some(value) && value >= -2147483648N && value <= 2147483647N {
+          field_id = Some(value.to_int())
+        }
         if self.check_semantics && value is Some(value) {
           let span = match id {
             Some(id) => id.span
@@ -157,7 +163,11 @@ fn Parser::fields(
       } else {
         next_id = None
       }
-      fields.push(field)
+      fields.push({
+        ..field,
+        field_id,
+        implicit_value: field_id.map(fn(_) { !explicit_id }),
+      })
     } else {
       next_id = None
     }
@@ -249,9 +259,13 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
   let keyword = self.bump()
   match keyword.text {
     "include" | "cpp_include" => {
-      if keyword.text == "include" {
-        self.complete(IncludePath)
-      }
+      self.complete(
+        if keyword.text == "include" {
+          IncludePath
+        } else {
+          CppIncludePath
+        },
+      )
       let path = self.current()
       self.string_literal()
       let documentation = self.documented_separator(documentation)
@@ -260,6 +274,8 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           if include_from_token(path) is Some(include_) {
             self.includes.push(include_)
           }
+        } else if include_from_token(path) is Some(include_) {
+          self.cpp_includes.push(include_)
         }
         Some(self.node(Include, start, path, None, [], documentation~))
       } else {
@@ -268,6 +284,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
     }
     "namespace" => {
       let before = self.diagnostics.length()
+      self.complete(NamespaceScope)
       let scope = if self.at("*") { self.bump() } else { self.qualified() }
       let name = self.qualified()
       self.annotations()
@@ -419,7 +436,11 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
               [],
               documentation=entry_documentation,
             )
-            children.push({ ..child, enum_value, })
+            children.push({
+              ..child,
+              enum_value,
+              implicit_value: enum_value.map(fn(_) { !has_value }),
+            })
           }
           if self.cursor == before {
             ignore(self.bump())

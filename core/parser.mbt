@@ -4,6 +4,7 @@ priv struct Parser {
   tokens : Array[Token]
   diagnostics : Array[Diagnostic]
   includes : Array[Include]
+  cpp_includes : Array[Include]
   references : Array[Reference]
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]
@@ -431,6 +432,7 @@ fn Parser::structured_key(self : Parser) -> Bool {
 ///|
 fn Parser::structured_annotations(self : Parser) -> Unit {
   while self.take("@") {
+    self.complete(AnnotationType)
     let name = self.qualified()
     let context = if name.text != "<missing>" && !name.text.has_suffix(".") {
       self.references.push({
@@ -515,6 +517,7 @@ fn new_parser(
     tokens,
     diagnostics,
     includes: [],
+    cpp_includes: [],
     references: [],
     value_literals: [],
     comments,
@@ -571,6 +574,7 @@ fn parse_document(source : String, check_semantics~ : Bool) -> ParseResult {
     nodes: parser.document(),
     diagnostics,
     includes: parser.includes,
+    cpp_includes: parser.cpp_includes,
     references: parser.references.map(fn(reference) {
       {
         ..reference,

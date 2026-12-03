@@ -52,7 +52,7 @@ function checkEnumMember(ref: CoreReference, value: ResolvedReference, expected?
 }
 
 function checkable(symbol?: CoreSymbol): boolean {
-  return !symbol || isRecord(symbol) || isEnum(symbol);
+  return !symbol || isRecord(symbol) || symbol.kind === 'enum';
 }
 
 function checkIntegerRange({ text, span }: ValueLiteral, bits: bigint, target: string): CoreDiagnostic | undefined {
@@ -73,6 +73,10 @@ function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: Core
       if (kind === 'integer') return checkIntegerRange(literal, enumBits, `enum '${declaration.name}'`);
       return { code: 'value-type-mismatch', message: `Expected an enum member or integer for '${declaration.name}', got a ${kind} literal.`, span };
     }
+    if (declaration.kind === 'enum' && declaration.detail === 'senum') {
+      if (kind === 'string') return;
+      return { code: 'value-type-mismatch', message: `Expected a string value for senum '${declaration.name}', got a ${kind} literal.`, span };
+    }
     return;
   }
   let matches: boolean;
@@ -91,7 +95,7 @@ function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: Core
     }
     case 'string': case 'binary': case 'uuid':
       matches = kind === 'string'; break;
-    case 'list': case 'set': matches = kind === 'list'; break;
+    case 'list': case 'set': case 'slist': matches = kind === 'list'; break;
     case 'map': matches = kind === 'map'; break;
     default: return;
   }

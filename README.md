@@ -18,8 +18,10 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Parses declaration and field comments and displays their documentation on hover, including through references to types in included files.
 - Completes keywords, primitive and container types, local and included types, service base names, and include paths.
 - Resolves constants and enum members in value expressions for completion, definition jumps, hover, and diagnostics.
+- Adds semantic highlighting for resolved declarations and references, inferred field ID and enum value hints, and service type hierarchies.
+- Suggests conservative spelling corrections for unresolved symbols and unknown record fields.
 
-The parser and highlighter support legacy `senum`, `slist`, `php_namespace` and `xsd_namespace`, as well as structured `@Annotation` and `@module.Annotation{key = value}` before declarations and members. Traditional parenthesized annotations are unchanged. For structured annotations, use Go to Definition on the annotation name and completion inside `{…}` for field names. When the annotation type resolves to a record, the extension checks unknown fields, duplicate fields, and field values; unknown annotation names are left unverified.
+The parser and highlighter support legacy `senum`, `slist`, `php_namespace` and `xsd_namespace`, as well as structured `@Annotation` and `@module.Annotation{key = value}` before declarations and members. Traditional parenthesized annotations are unchanged. For structured annotations, use completion or auto-import on the annotation name, Go to Definition to open its declaration, and completion inside `{…}` for field names. When the annotation type resolves to a record, the extension checks unknown fields, duplicate fields, and field values; unknown annotation names are left unverified. Legacy `slist` values are checked as lists of strings, and `senum` values offer their declared strings as completion candidates and participate in value type checking.
 
 ## Installation
 
@@ -77,11 +79,19 @@ Use **Go to Type Definition** on a type name, constant declaration or use, RPC m
 
 Use **Go to Implementation** on a service declaration or a service name in an `extends` clause to find services that inherit from it. Results include direct and indirect descendants in the workspace and open buffers, nearest first. This searches Thrift declarations, not generated source code.
 
+Services also participate in VS Code's **Show Type Hierarchy** view. Supertypes follow the resolved `extends` declaration, while subtypes list direct children and can be expanded independently. A CodeLens above each service shows its implementation count and opens the same descendant list.
+
 ## Intelligent Completion
 
 Use **Trigger Suggest** to see keywords and types valid at the cursor. For example, in `list<...>` the extension suggests types, after `extends` it suggests services, and in `throws` it suggests exceptions and typedefs that resolve to exceptions. Type `types.` to see declarations from an included `types.thrift`, including unsaved edits. Completion also works when whitespace or comments separate the parts of a qualified name; accepting a suggestion preserves that trivia.
 
-Inside an `include` string, the opening quote or `/` triggers folder and `.thrift` file suggestions. The extension treats the extension case-insensitively, so files such as `MODEL.THRIFT` use the prefix `MODEL` everywhere. Completion searches relative to the current file and in `moonbitThrift.includePaths`. For a type, parent service, or top-level constant not yet imported, workspace suggestions show the source path. Accepting one inserts the qualified name and adds the corresponding `include`. Existing includes take precedence; conflicting include prefixes are not suggested. Typing a qualifier already declared by an `include` skips the workspace auto-import search. Explicitly qualified enum members such as `states.State.RE` can also suggest a member and add its missing include. Value completion filters clearly incompatible types and omits the constant whose initializer is being edited.
+Inside an `include` string, the opening quote or `/` triggers folder and `.thrift` file suggestions. `cpp_include` uses the same path roots but allows any file extension. The extension treats the Thrift extension case-insensitively, so files such as `MODEL.THRIFT` use the prefix `MODEL` everywhere. Language scopes such as `java`, `cpp`, and `py` are suggested after `namespace`. Completion searches relative to the current file and in `moonbitThrift.includePaths`. For a type, structured annotation, parent service, or top-level constant not yet imported, workspace suggestions show the source path. Accepting one inserts the qualified name and adds the corresponding `include`. Existing includes take precedence; conflicting include prefixes are not suggested. Typing a qualifier already declared by an `include` skips the workspace auto-import search. Explicitly qualified enum members such as `states.State.RE` can also suggest a member and add its missing include. Value completion filters clearly incompatible types and omits the constant whose initializer is being edited.
+
+## Semantic Highlighting and Inlay Hints
+
+Semantic highlighting augments the TextMate grammar after symbols resolve. It distinguishes types, enums, services, constants, enum members, fields, parameters, methods, and include prefixes even when the same identifier spelling could have several roles. TextMate remains responsible for punctuation, literals, comments, keywords, and incomplete syntax.
+
+Inlay hints show field IDs inferred by Thrift's previous-ID-plus-one rule and implicit enum values. Explicit IDs and values are not repeated.
 
 ## Constants and Enum Members
 
@@ -109,11 +119,11 @@ A `union` member marked `required` gets a warning because union members are impl
 
 ## Workspace Symbols
 
-Use **Go to Symbol in Workspace** to find Thrift declarations, fields, enum members, RPC methods, parameters, and `throws` entries, even in files you have not opened. Child symbols display their containing declaration hierarchy. Queries such as `State.READY` and `Api.run` restrict the search to that owner and member; nested parameters also accept `Api.run.input`. The search includes all workspace folders and open Thrift buffers. Open buffers take precedence over disk content, and new searches pick up file additions, edits, and deletions.
+Use **Go to Symbol in Workspace** to find Thrift declarations, fields, enum members, RPC methods, parameters, and `throws` entries, even in files you have not opened. Child symbols display their containing declaration hierarchy. Queries such as `State.READY` and `Api.run` restrict the search to that owner and member; nested parameters also accept `Api.run.input`. The search includes all workspace folders, symlinked directories, and open Thrift buffers. Real paths are deduplicated so symlink cycles terminate. Open buffers take precedence over disk content, and new searches pick up file additions, edits, and deletions.
 
 ## Find References and Rename
 
-With VS Code's occurrence highlighting enabled, placing the cursor on a type, service, constant, enum member, or record field highlights that symbol in the current file. In `types.State.READY`, `State` and `READY` highlight separately. The extension does not highlight unrelated symbols that happen to have the same name.
+With VS Code's occurrence highlighting enabled, placing the cursor on a type, service, constant, enum member, or record field highlights that symbol in the current file. In `types.State.READY`, `State` and `READY` highlight separately. The extension does not highlight unrelated symbols that happen to have the same name. Workspace reference searches use indexed include, type, service, value, and field candidates, then resolve every candidate before returning it; rename deliberately retains a full safety scan.
 
 Use **Find All References** on an `include` path or the include prefix in a qualified name to list direct includes of the same resolved file in workspace files and open buffers. Paths that resolve to different files are not grouped together, even when the filenames match. This search is read-only; **Rename Symbol** on the include prefix does not rename the referenced declaration.
 
@@ -139,7 +149,7 @@ Use **Format Document** to normalize indentation, spacing, and declaration and m
 
 ## Quick Fixes
 
-On an unresolved type or service, open **Quick Fix** to create the declaration or add an include for a matching workspace declaration. A missing include path can be replaced with any same-named Thrift file in the workspace; an unambiguous replacement is preferred. The extension qualifies an unqualified reference when needed and can reuse an existing include. It does not offer a new include when its prefix overlaps an existing one. Both quick fixes and auto-imports preserve detached file headers, existing include comments, and declaration documentation. Unresolved constants also offer include or qualification fixes. An exact qualified enum reference such as `states.State.READY` can add its missing include; bare enum members do not trigger workspace imports. Value fixes do not create placeholder declarations. In `throws`, it can use an exception or an alias to one, and creates an `exception` instead of a `struct` if you choose to create the missing type.
+On an unresolved type or service, open **Quick Fix** to create the declaration or add an include for a matching workspace declaration. A missing include path can be replaced with any same-named Thrift file in the workspace; an unambiguous replacement is preferred. Misspelled local or already imported type, service, and value names offer a replacement only when there is one sufficiently close candidate. Unknown record fields use the same conservative rule. The extension qualifies an unqualified reference when needed and can reuse an existing include. It does not offer a new include when its prefix overlaps an existing one. Both quick fixes and auto-imports preserve detached file headers, existing include comments, and declaration documentation. Unresolved constants also offer include or qualification fixes. An exact qualified enum reference such as `states.State.READY` can add its missing include; bare enum members do not trigger workspace imports. Value fixes do not create placeholder declarations. In `throws`, it can use an exception or an alias to one, and creates an `exception` instead of a `struct` if you choose to create the missing type.
 
 ## Roadmap
 

@@ -1,0 +1,132 @@
+import {
+  InlayHintKind,
+  SemanticTokensBuilder,
+  type CancellationToken,
+  type InlayHint,
+  type Range,
+  type SemanticTokens,
+} from 'vscode-languageserver/node';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
+import type { CoreSymbol, Span } from './core';
+import { documentRange, type DocumentAnalysis } from './documents';
+import { enumMemberSpan, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ResolvedReference } from './navigation';
+
+export const semanticTokenTypes = ['type', 'enum', 'interface', 'parameter', 'variable', 'property', 'enumMember', 'method', 'namespace'] as const;
+export const semanticTokenModifiers = ['declaration', 'readonly', 'deprecated'] as const;
+
+type TokenType = typeof semanticTokenTypes[number];
+type TokenModifier = typeof semanticTokenModifiers[number];
+interface Token { span: Span; type: TokenType; modifiers: TokenModifier[] }
+
+function symbolToken(symbol: CoreSymbol): { type: TokenType; modifiers?: TokenModifier[] } | undefined {
+  switch (symbol.kind) {
+    case 'typedef': case 'struct': case 'union': case 'exception': return { type: 'type' };
+    case 'enum': return { type: 'enum', modifiers: symbol.detail === 'senum' ? ['deprecated'] : undefined };
+    case 'service': return { type: 'interface' };
+    case 'method': return { type: 'method' };
+    case 'field': case 'throw': return { type: 'property' };
+    case 'parameter': return { type: 'parameter' };
+    case 'const': return { type: 'variable', modifiers: ['readonly'] };
+    case 'enum-member': return { type: 'enumMember', modifiers: ['readonly'] };
+    case 'namespace': return { type: 'namespace' };
+  }
+}
+
+function resolvedToken(target: ResolvedReference): TokenType | undefined {
+  return symbolToken(target.symbol)?.type;
+}
+
+function identifiers(document: TextDocument, span: Span): Span[] {
+  const result: Span[] = [];
+  for (const match of document.getText(documentRange(document, span)).matchAll(/[A-Za-z_]\w*/g)) {
+    const start = span.start + match.index;
+    result.push({ start, end: start + match[0].length });
+  }
+  return result;
+}
+
+export async function semanticTokens(
+  source: DocumentAnalysis,
+  resolver: ReferenceResolver,
+  cancellation: CancellationToken,
+): Promise<SemanticTokens> {
+  const { document, analysis } = source;
+  const scope = resolver.scope(source);
+  const tokens = new Map<string, Token>();
+  const add = (span: Span | undefined, type: TokenType, modifiers: TokenModifier[] = []) => {
+    if (!span) return;
+    for (const identifier of identifiers(document, span)) tokens.set(`${identifier.start}:${identifier.end}`, { span: identifier, type, modifiers });
+  };
+  const declarations = (symbols: CoreSymbol[]) => {
+    for (const symbol of symbols) {
+      const token = symbolToken(symbol);
+      if (token) add(symbol.selection, token.type, ['declaration', ...(token.modifiers ?? [])]);
+      declarations(symbol.children);
+    }
+  };
+  declarations(analysis.symbols);
+
+  for (const ref of analysis.references) {
+    if (cancellation.isCancellationRequested) return { data: [] };
+    const resolved = await resolver.resolve(scope, ref);
+    if (typeof resolved !== 'string') {
+      const type = resolvedToken(resolved);
+      if (type) {
+        if (resolved.symbol.kind === 'enum-member') {
+          add(enumMemberSpan(ref, resolved.symbol), type, ['readonly']);
+          if (ref.value_qualifier) add(ref.value_qualifier, 'enum');
+        } else {
+          add(resolved.span, type, resolved.symbol.kind === 'const' ? ['readonly'] : []);
+        }
+      }
+    }
+    if (ref.imported) add(ref.imported.prefix_span, 'namespace');
+  }
+  for (const literal of analysis.value_literals) {
+    if (!literal.fields) continue;
+    const record = await resolver.recordFor(scope, literal.context);
+    if (!record || !isRecord(record.symbol)) continue;
+    for (const field of literal.fields) {
+      if (record.symbol.children.some(({ name }) => name === field.name)) add(fieldKeyNameSpan(document, field.span), 'property');
+    }
+  }
+
+  const builder = new SemanticTokensBuilder();
+  const typeIndex = new Map(semanticTokenTypes.map((type, index) => [type, index]));
+  const modifierIndex = new Map(semanticTokenModifiers.map((modifier, index) => [modifier, index]));
+  for (const token of [...tokens.values()].sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end)) {
+    const start = document.positionAt(token.span.start);
+    const end = document.positionAt(token.span.end);
+    if (start.line !== end.line || end.character <= start.character) continue;
+    const modifiers = token.modifiers.reduce((bits, modifier) => bits | (1 << modifierIndex.get(modifier)!), 0);
+    builder.push(start.line, start.character, end.character - start.character, typeIndex.get(token.type)!, modifiers);
+  }
+  return builder.build();
+}
+
+function overlaps(document: TextDocument, span: Span, range: Range): boolean {
+  return span.end >= document.offsetAt(range.start) && span.start <= document.offsetAt(range.end);
+}
+
+export function inlayHints({ document, analysis }: DocumentAnalysis, range: Range): InlayHint[] {
+  const result: InlayHint[] = [];
+  const visit = (symbols: CoreSymbol[]) => {
+    for (const symbol of symbols) {
+      if (symbol.implicit_value && symbol.field_id != null && overlaps(document, symbol.span, range)) {
+        result.push({
+          position: document.positionAt(symbol.span.start), label: `${symbol.field_id}:`, kind: InlayHintKind.Parameter,
+          paddingRight: true, tooltip: 'Implicit Thrift field ID',
+        });
+      }
+      if (symbol.implicit_value && symbol.enum_value != null && overlaps(document, symbol.selection, range)) {
+        result.push({
+          position: document.positionAt(symbol.selection.end), label: ` = ${symbol.enum_value}`, kind: InlayHintKind.Parameter,
+          paddingLeft: true, tooltip: 'Implicit Thrift enum value',
+        });
+      }
+      visit(symbol.children);
+    }
+  };
+  visit(analysis.symbols);
+  return result;
+}

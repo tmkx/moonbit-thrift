@@ -15,6 +15,7 @@ import {
   TextDocuments,
   TextDocumentSyncKind,
   type FoldingRange,
+  type CodeLens,
   type CancellationToken,
   type Position,
   type TextEdit,
@@ -29,6 +30,8 @@ import { formatDocument, formatSelection } from './formatting';
 import { Navigation, ReferenceResolver } from './navigation';
 import { isFixableDiagnostic, quickFixes } from './quick-fixes';
 import { ReferenceSearch } from './references';
+import { semanticTokenModifiers, semanticTokenTypes, semanticTokens, inlayHints } from './semantic';
+import { ServiceHierarchy } from './service-hierarchy';
 import { documentSelectionRanges, documentSymbols, WorkspaceSymbols } from './workspace-symbols';
 
 const connection = createConnection(ProposedFeatures.all);
@@ -80,6 +83,10 @@ connection.onInitialize((params) => {
       documentSymbolProvider: { label: 'MoonBit Thrift' },
       workspaceSymbolProvider: true,
       documentHighlightProvider: true,
+      semanticTokensProvider: { legend: { tokenTypes: [...semanticTokenTypes], tokenModifiers: [...semanticTokenModifiers] }, full: true },
+      inlayHintProvider: true,
+      typeHierarchyProvider: true,
+      codeLensProvider: { resolveProvider: true },
       definitionProvider: true,
       typeDefinitionProvider: true,
       implementationProvider: true,
@@ -331,7 +338,7 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   const offset = document.offsetAt(position);
   const query = queryCompletion(document.getText(), offset);
   if (!query) return [];
-  const directories = query.kind === 'include' ? await directoriesFor(document, cancellation) : [];
+  const directories = query.kind === 'include' || query.kind === 'cpp-include' ? await directoriesFor(document, cancellation) : [];
   if (!directories) return [];
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
   const source = { document, analysis: store.analyze(document) };
@@ -353,11 +360,70 @@ connection.onDocumentHighlight(async ({ textDocument, position }, cancellation) 
   return store.isCurrent(document, version, cancellation) ? highlights : [];
 });
 
+connection.languages.semanticTokens.on(async ({ textDocument }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested) return { data: [] };
+  const version = document.version;
+  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
+  const result = await semanticTokens({ document, analysis: store.analyze(document) }, resolver, cancellation);
+  return store.isCurrent(document, version, cancellation) ? result : { data: [] };
+});
+
+connection.languages.inlayHint.on(({ textDocument, range }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested) return [];
+  return inlayHints({ document, analysis: store.analyze(document) }, range);
+});
+
+function serviceHierarchy(cancellation: CancellationToken): ServiceHierarchy {
+  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
+  return new ServiceHierarchy(store, resolver, workspaceSymbols, workspaceFolders, documents.keys(), cancellation);
+}
+
+connection.languages.typeHierarchy.onPrepare(({ textDocument, position }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested) return [];
+  return serviceHierarchy(cancellation).prepare({ document, analysis: store.analyze(document) }, position);
+});
+
+connection.languages.typeHierarchy.onSupertypes(({ item }, cancellation) => serviceHierarchy(cancellation).supertypes(item));
+connection.languages.typeHierarchy.onSubtypes(({ item }, cancellation) => serviceHierarchy(cancellation).subtypes(item));
+
+connection.onCodeLens(({ textDocument }) => {
+  const document = documents.get(textDocument.uri);
+  if (!document) return [];
+  return store.analyze(document).symbols.filter(({ kind }) => kind === 'service').map((symbol): CodeLens => ({
+    range: documentRange(document, symbol.selection),
+    data: { uri: document.uri, position: document.positionAt(symbol.selection.start), version: document.version },
+  }));
+});
+
+connection.onCodeLensResolve(async (lens, cancellation) => {
+  const data = lens.data as { uri?: string; position?: Position; version?: number } | undefined;
+  const document = data?.uri ? documents.get(data.uri) : undefined;
+  if (!document || !data?.position || document.version !== data.version || cancellation.isCancellationRequested) return lens;
+  const locations = await referenceSearch(cancellation).derivedServices(
+    { document, analysis: store.analyze(document) }, data.position, workspaceFolders, documents.keys(),
+    (name) => workspaceSymbols.referenceFiles('service', name, store, cancellation),
+  );
+  if (!store.isCurrent(document, data.version, cancellation)) return lens;
+  return {
+    ...lens,
+    command: {
+      title: locations.length === 1 ? '1 implementation' : `${locations.length} implementations`,
+      command: 'editor.action.showReferences', arguments: [document.uri, data.position, locations],
+    },
+  };
+});
+
 connection.onImplementation(async ({ textDocument, position }, cancellation) => {
   const document = documents.get(textDocument.uri);
   if (!document || cancellation.isCancellationRequested) return [];
   const version = document.version;
-  const locations = await referenceSearch(cancellation).derivedServices({ document, analysis: store.analyze(document) }, position, workspaceFolders, documents.keys());
+  const locations = await referenceSearch(cancellation).derivedServices(
+    { document, analysis: store.analyze(document) }, position, workspaceFolders, documents.keys(),
+    (name) => workspaceSymbols.referenceFiles('service', name, store, cancellation),
+  );
   return store.isCurrent(document, version, cancellation) ? locations : [];
 });
 
@@ -367,12 +433,14 @@ connection.onReferences(async ({ textDocument, position, context }, cancellation
   const version = document.version;
   const search = referenceSearch(cancellation);
   const source = { document, analysis: store.analyze(document) };
-  const includes = await search.includeReferences(source, position, workspaceFolders, documents.keys());
+  const includes = await search.includeReferences(
+    source, position, workspaceFolders, documents.keys(),
+    (target) => workspaceSymbols.includeFiles(target, store, cancellation),
+  );
   if (includes !== undefined) return store.isCurrent(document, version, cancellation) ? includes : [];
   const target = await search.target(source, position);
   if (!target || !store.isCurrent(document, version, cancellation)) return [];
-  const candidates = target.kind === 'type' || target.kind === 'service'
-    ? await workspaceSymbols.referenceFiles(target.kind, target.symbol.name, store, cancellation) : undefined;
+  const candidates = await workspaceSymbols.referenceFiles(target.kind, target.symbol.name, store, cancellation);
   const locations = await search.occurrences(target, workspaceFolders, documents.keys(), context.includeDeclaration, { candidates });
   return store.isCurrent(document, version, cancellation) ? locations : [];
 });

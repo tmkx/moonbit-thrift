@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -76,6 +76,11 @@ test('LSP lifecycle keeps the outline and diagnostics current across rapid edits
   assert.equal(capabilities.definitionProvider, true);
   assert.equal(capabilities.selectionRangeProvider, true);
   assert.equal(capabilities.hoverProvider, true);
+  assert.equal(capabilities.typeHierarchyProvider, true);
+  assert.equal(capabilities.inlayHintProvider, true);
+  assert.equal(capabilities.codeLensProvider.resolveProvider, true);
+  assert.deepEqual(capabilities.semanticTokensProvider.legend.tokenTypes,
+    ['type', 'enum', 'interface', 'parameter', 'variable', 'property', 'enumMember', 'method', 'namespace']);
   assert.deepEqual(capabilities.completionProvider.triggerCharacters, ['.', '/', '"', "'"]);
   const uri = 'untitled:lifecycle';
   const source = '// 中文 😀\r\nstruct User {\r\n  1: string name\r\n}\r\n';
@@ -237,6 +242,46 @@ test('LSP checks implicit field IDs and fixes ignored optional RPC parameters', 
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: updated }] });
   assert.ok((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics.every(({ code }) => code !== 'optional-rpc-parameter'));
   assert.deepEqual(await connection.sendRequest('textDocument/codeAction', { textDocument: { uri }, range: warning.range, context: { diagnostics: [warning] } }), []);
+});
+
+test('LSP returns semantic classifications and inferred numeric hints', { timeout: 15000 }, async (t) => {
+  const source = [
+    'include "types.thrift"',
+    'enum Local { FIRST, FIXED = 5, NEXT }',
+    'struct Request { string first, 4: types.User fixed, string next }',
+    'const types.State DEFAULT = types.State.READY',
+  ].join('\n');
+  const types = 'struct User {}\nenum State { READY }';
+  const root = await fixture(t, { 'api.thrift': source, 'types.thrift': types });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, capabilities } = await startServer(t);
+  await open(connection, uri, source);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const semantic = await connection.sendRequest('textDocument/semanticTokens/full', { textDocument: { uri } });
+  const names = capabilities.semanticTokensProvider.legend.tokenTypes;
+  const modifiers = capabilities.semanticTokensProvider.legend.tokenModifiers;
+  const decoded = [];
+  let line = 0;
+  let character = 0;
+  for (let i = 0; i < semantic.data.length; i += 5) {
+    line += semantic.data[i];
+    character = semantic.data[i] ? semantic.data[i + 1] : character + semantic.data[i + 1];
+    const start = { line, character };
+    const end = { line, character: character + semantic.data[i + 2] };
+    decoded.push({
+      text: document.getText({ start, end }), type: names[semantic.data[i + 3]],
+      modifiers: modifiers.filter((_, index) => semantic.data[i + 4] & (1 << index)),
+    });
+  }
+  assert.ok(decoded.some(({ text, type }) => text === 'types' && type === 'namespace'));
+  assert.ok(decoded.some(({ text, type }) => text === 'User' && type === 'type'));
+  assert.ok(decoded.some(({ text, type, modifiers: values }) => text === 'DEFAULT' && type === 'variable' && values.includes('readonly')));
+  assert.ok(decoded.some(({ text, type }) => text === 'READY' && type === 'enumMember'));
+
+  const hints = await connection.sendRequest('textDocument/inlayHint', {
+    textDocument: { uri }, range: { start: { line: 0, character: 0 }, end: document.positionAt(source.length) },
+  });
+  assert.deepEqual(hints.map(({ label }) => label), [' = 0', ' = 6', '1:', '5:']);
 });
 
 test('LSP completes local and included types and filters service inheritance candidates', { timeout: 15000 }, async (t) => {
@@ -885,6 +930,91 @@ test('LSP completes include paths from local and configured directories without 
   assert.deepEqual(all.map((item) => item.label).sort(), ['idl/other.thrift', "idl/path'quoted.thrift", 'idl/path.thrift', 'idl/UPPER.THRIFT'].sort());
 });
 
+test('LSP completes annotation names, namespaces, and C++ include paths', { timeout: 15000 }, async (t) => {
+  const source = [
+    'include "meta.thrift"',
+    '@meta.Con struct Applied {}',
+    'namespace ja example.api',
+    'cpp_include "native/header.h"',
+  ].join('\n');
+  const auto = '@Conf struct AutoAnnotated {}';
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'auto.thrift': auto,
+    'meta.thrift': 'struct Config { 1: string name }\nenum Choice { A }',
+    'native/header.h': '',
+    'native/helpers.hpp': '',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const autoUri = pathToFileURL(join(root, 'auto.thrift')).href;
+  const { connection } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  await open(connection, uri, source);
+  const annotation = await completion(connection, uri, source, '@meta.Con', '@meta.Con'.length);
+  assert.deepEqual(annotation.map(({ label }) => label), ['meta.Config']);
+  const namespace = await completion(connection, uri, source, 'namespace ja', 'namespace ja'.length);
+  assert.ok(namespace.some(({ label }) => label === 'java'));
+  const headers = await completion(connection, uri, source, 'native/header.h', 'native/he'.length);
+  assert.deepEqual(headers.map(({ label }) => label).sort(), ['native/header.h', 'native/helpers.hpp']);
+  const [header] = await definition(connection, uri, source, 'native/header.h');
+  assert.equal(header.targetUri, pathToFileURL(join(root, 'native/header.h')).href);
+  assert.deepEqual(header.targetSelectionRange.start, { line: 0, character: 0 });
+
+  await open(connection, autoUri, auto);
+  const imported = (await completion(connection, autoUri, auto, '@Conf', '@Conf'.length)).filter(({ additionalTextEdits }) => additionalTextEdits);
+  assert.deepEqual(imported.map(({ label, detail }) => [label, detail]), [['meta.Config', 'Add include "meta.thrift"']]);
+});
+
+test('LSP validates and completes legacy slist and senum values', { timeout: 15000 }, async (t) => {
+  const source = [
+    'senum Flavor { "vanilla", "chocolate" }',
+    'const Flavor GOOD = "vanilla"',
+    'const Flavor BAD = 1',
+    'const Flavor NEXT = ',
+    'const slist NAMES = ["ok", 1]',
+    'const list<i32> NUMBERS = NAMES',
+  ].join('\n');
+  const uri = 'untitled:legacy-values';
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const found = (await diagnostics((item) => item.uri === uri)).diagnostics;
+  assert.deepEqual(found.filter(({ code }) => code === 'value-type-mismatch').map(({ range }) => document.getText(range)).sort(), ['1', '1', 'NAMES'].sort());
+  const values = await completion(connection, uri, source, 'const Flavor NEXT = ', 'const Flavor NEXT = '.length);
+  assert.deepEqual(values.map(({ label }) => label).filter((label) => label.startsWith('"')), ['"vanilla"', '"chocolate"']);
+});
+
+test('LSP offers conservative typo fixes for symbols and record fields', { timeout: 15000 }, async (t) => {
+  const source = [
+    'include "meta.thrift"',
+    'struct Config { 1: string retryCount }',
+    'const i32 LIMIT = 1',
+    'struct Use { 1: Confg local; 2: meta.Confg imported }',
+    'const i32 CURRENT = LIMT',
+    'const Config BAD = {"retrCount": "x"}',
+  ].join('\n');
+  const root = await fixture(t, { 'api.thrift': source, 'meta.thrift': 'struct Config {}' });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const found = (await diagnostics((item) => item.uri === uri)).diagnostics;
+  const actions = async (text, code) => {
+    const diagnostic = found.find((item) => item.code === code && document.getText(item.range) === text);
+    assert.ok(diagnostic, `Missing ${code} for ${text}`);
+    return connection.sendRequest('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic], only: ['quickfix'] },
+    });
+  };
+  assert.ok((await actions('Confg', 'unresolved-type')).some(({ title }) => title === "Change to 'Config'"));
+  const imported = await actions('meta.Confg', 'unresolved-type');
+  assert.equal(TextDocument.applyEdits(document, imported.find(({ title }) => title === "Change to 'Config'").edit.changes[uri]),
+    source.replace('meta.Confg', 'meta.Config'));
+  assert.ok((await actions('LIMT', 'unresolved-value')).some(({ title }) => title === "Change to 'LIMIT'"));
+  const [field] = await actions('"retrCount"', 'unknown-record-field');
+  assert.equal(field.title, "Change to 'retryCount'");
+  assert.equal(TextDocument.applyEdits(document, field.edit.changes[uri]), source.replace('retrCount', 'retryCount'));
+});
+
 test('LSP resolves uppercase Thrift extensions without changing the include prefix', { timeout: 15000 }, async (t) => {
   const source = 'include "MODEL.THRIFT"\nstruct Request { 1: MODEL.User user }';
   const model = 'struct User {}';
@@ -1078,6 +1208,24 @@ test('LSP workspace symbols search unopened files and refresh disk and editor ch
   assert.deepEqual((await search('CustomerStatus.ACTIVE')).map(({ name }) => name), ['ACTIVE']);
 });
 
+test('LSP discovers Thrift files through symlinked directories without following cycles', { timeout: 15000 }, async (t) => {
+  const source = 'struct Use { 1: Linked value }';
+  const root = await fixture(t, { 'api.thrift': source });
+  const external = await mkdtemp(join(tmpdir(), 'mbt-linked-'));
+  t.after(() => rm(external, { recursive: true, force: true }));
+  await writeFile(join(external, 'types.thrift'), 'struct Linked {}');
+  await symlink(external, join(root, 'vendor'), 'dir');
+  await symlink(root, join(root, 'cycle'), 'dir');
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const linked = pathToFileURL(join(root, 'vendor/types.thrift')).href;
+  const { connection } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  await open(connection, uri, source);
+  const symbols = await connection.sendRequest('workspace/symbol', { query: 'Linked' });
+  assert.deepEqual(symbols.map(({ name, location }) => [name, location.uri]), [['Linked', linked]]);
+  const imports = (await completion(connection, uri, source, 'Linked value', 'Linked'.length)).filter(({ additionalTextEdits }) => additionalTextEdits);
+  assert.deepEqual(imports.map(({ label, detail }) => [label, detail]), [['types.Linked', 'Add include "vendor/types.thrift"']]);
+});
+
 test('LSP reuses the workspace index and refreshes watched files and moved directories', { timeout: 15000 }, async (t) => {
   const source = 'struct Api { 1: Indexed request }';
   const root = await fixture(t, {
@@ -1125,10 +1273,10 @@ test('LSP reuses the workspace index and refreshes watched files and moved direc
   assert.deepEqual(await search(), [['IndexedOutside', uri('extra/model.thrift')]]);
 });
 
-test('LSP indexes type and service reference candidates without trusting them for rename', { timeout: 15000 }, async (t) => {
-  const shared = 'struct Payload {}\nservice Base {}\nenum State { READY }';
+test('LSP indexes type, service, value, field, and include reference candidates without trusting them for rename', { timeout: 15000 }, async (t) => {
+  const shared = 'struct Payload { 1: i32 count }\nservice Base {}\nenum State { READY }\nconst i32 LIMIT = 1';
   const include = 'include "types/schema.thrift"\n';
-  const api = `${include}struct Use { 1: schema /* gap */ . Payload body }\nservice Child extends schema.Base {}`;
+  const api = `${include}struct Use { 1: schema /* gap */ . Payload body }\nservice Child extends schema.Base {}\nconst i32 LIMIT_USE = schema.LIMIT\nconst schema.Payload VALUE = {"count": 1}`;
   const alias = `${include}const i32 DEFAULT = schema.State.READY`;
   const buffer = `${include}@schema.Payload{} struct Buffer {}`;
   const candidate = `${include}struct New { 1: schema.Payload body }`;
@@ -1145,21 +1293,23 @@ test('LSP indexes type and service reference candidates without trusting them fo
   const references = async (name) => (await connection.sendRequest('textDocument/references', {
     ...point(name), context: { includeDeclaration: false },
   })).map((item) => item.uri).sort();
-  assert.deepEqual(await references('Payload'), [uri('api.thrift')]);
+  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('api.thrift')]);
   assert.deepEqual(await references('Base'), [uri('api.thrift')]);
   assert.deepEqual(await references('State'), [uri('enums.thrift')]);
+  assert.deepEqual(await references('LIMIT'), [uri('api.thrift')]);
+  assert.deepEqual(await references('count'), [uri('api.thrift')]);
 
   await open(connection, uri('buffer.thrift'), buffer);
-  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('buffer.thrift')]);
+  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('api.thrift'), uri('buffer.thrift')]);
   await writeFile(join(root, 'new.thrift'), candidate);
   const renamed = await connection.sendRequest('textDocument/rename', { ...point('Payload'), newName: 'Request' });
   assert.deepEqual(renamed.changes[uri('new.thrift')].map((edit) => edit.newText), ['Request']);
-  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('buffer.thrift')]);
+  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('api.thrift'), uri('buffer.thrift')]);
   await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri('new.thrift'), type: 1 }] });
-  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('buffer.thrift'), uri('new.thrift')]);
+  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('api.thrift'), uri('buffer.thrift'), uri('new.thrift')]);
   await writeFile(join(root, 'api.thrift'), api.replace('schema /* gap */ . Payload', 'i32'));
   await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri('api.thrift'), type: 2 }] });
-  assert.deepEqual(await references('Payload'), [uri('buffer.thrift'), uri('new.thrift')]);
+  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('buffer.thrift'), uri('new.thrift')]);
 });
 
 test('LSP finds and renames only references bound to the selected declaration', { timeout: 15000 }, async (t) => {
@@ -1868,7 +2018,7 @@ test('LSP finds includes by resolved file without counting indirect or C++ inclu
   const uri = toUri('api.thrift');
   const unsaved = toUri('nested/unsaved.thrift');
   const { connection } = await startServer(t, {
-    rootUri: pathToFileURL(root).href, initializationOptions: { includePaths: ['shared'] },
+    rootUri: pathToFileURL(root).href, initializationOptions: { includePaths: ['shared'], workspaceFileEvents: true },
   });
   await open(connection, uri, source);
   const point = { textDocument: { uri }, position: position(source, 'shared/types.thrift') };
@@ -1918,6 +2068,7 @@ test('LSP finds direct and indirect service implementations by resolved inherita
   const baseUri = toUri('shared/base.thrift');
   const { connection, capabilities } = await startServer(t, { rootUri: pathToFileURL(root).href });
   assert.equal(capabilities.implementationProvider, true);
+  assert.equal(capabilities.typeHierarchyProvider, true);
   await open(connection, baseUri, base);
   await open(connection, uri, api);
   const implementations = (uri, source, needle, shift = 0) => {
@@ -1934,6 +2085,23 @@ test('LSP finds direct and indirect service implementations by resolved inherita
   assert.deepEqual(await implementations(uri, api, 'base.Base'), []);
   assert.deepEqual(await implementations(uri, api, 'LoopA extends'), [location(uri, api, 'LoopB')]);
   assert.deepEqual(await implementations(baseUri, base, 'Data'), []);
+
+  const [baseItem] = await connection.sendRequest('textDocument/prepareTypeHierarchy', {
+    textDocument: { uri: baseUri }, position: position(base, 'Base'),
+  });
+  const children = await connection.sendRequest('typeHierarchy/subtypes', { item: baseItem });
+  assert.deepEqual(children.map(({ name }) => name), ['Direct']);
+  const [directItem] = await connection.sendRequest('textDocument/prepareTypeHierarchy', {
+    textDocument: { uri }, position: position(api, 'Direct extends'),
+  });
+  const parents = await connection.sendRequest('typeHierarchy/supertypes', { item: directItem });
+  assert.deepEqual(parents.map(({ name, uri }) => [name, uri]), [['Base', baseUri]]);
+  const [lens] = await connection.sendRequest('textDocument/codeLens', { textDocument: { uri: baseUri } });
+  const resolvedLens = await connection.sendRequest('codeLens/resolve', lens);
+  assert.equal(resolvedLens.command.title, '3 implementations');
+  assert.equal(resolvedLens.command.command, 'editor.action.showReferences');
+  assert.deepEqual(resolvedLens.command.arguments[2], expected);
+
   await connection.sendNotification('textDocument/didChange', {
     textDocument: { uri, version: 2 }, contentChanges: [{ text: api.replace(' extends base.Base', '') }],
   });
