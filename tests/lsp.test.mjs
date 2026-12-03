@@ -1186,6 +1186,22 @@ test('LSP folds syntax blocks and comments without interpreting quoted delimiter
   assert.equal(folds[3].endCharacter, '  )'.length);
 });
 
+test('LSP line-only folds leave following code visible on a shared line', { timeout: 15000 }, async (t) => {
+  const uri = 'untitled:line-folding';
+  const source = [
+    'struct First {', '  1: i32 first', '} /* separator */ struct Second {',
+    '  1: i32 second', '} // trailing comment',
+    '/* Multiline', ' */ struct Third {', '  1: i32 third', '};',
+  ].join('\r\n');
+  const { connection } = await startServer(t, {
+    capabilities: { textDocument: { foldingRange: { lineFoldingOnly: true } } },
+  });
+  await open(connection, uri, source);
+  assert.deepEqual(await connection.sendRequest('textDocument/foldingRange', { textDocument: { uri } }), [
+    { startLine: 0, endLine: 1 }, { startLine: 2, endLine: 4 }, { startLine: 6, endLine: 8 },
+  ]);
+});
+
 test('LSP formats complete selected members without editing surrounding text', { timeout: 15000 }, async (t) => {
   const text = 'struct Untouched{1:i32 x}\r\nservice Api {\r\n  void fetch (1:string arg)\r\n  void other(1 : i32 x)\r\n}\r\n';
   const uri = 'untitled:range.thrift';

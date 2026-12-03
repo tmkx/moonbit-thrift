@@ -16,6 +16,7 @@ import {
   TextDocumentSyncKind,
   type FoldingRange,
   type CancellationToken,
+  type Position,
   type TextEdit,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -216,6 +217,18 @@ connection.onDidChangeWatchedFiles(({ changes }) => workspaceSymbols.changed(cha
 
 connection.onWorkspaceSymbol(({ query }, cancellation) => workspaceSymbols.find(query, workspaceFolders, documents.keys(), store, cancellation));
 
+function hasCodeAfterFold(document: TextDocument, end: Position): boolean {
+  let tail = document.getText({ start: end, end: { line: end.line + 1, character: 0 } });
+  for (;;) {
+    tail = tail.replace(/^[\s,;)\]}>]+/, '');
+    if (!tail || tail.startsWith('//') || tail.startsWith('#')) return false;
+    if (!tail.startsWith('/*')) return true;
+    const close = tail.indexOf('*/', 2);
+    if (close < 0) return false;
+    tail = tail.slice(close + 2);
+  }
+}
+
 connection.onFoldingRanges(({ textDocument }, cancellation) => {
   const document = documents.get(textDocument.uri);
   if (!document || cancellation.isCancellationRequested) return [];
@@ -225,10 +238,12 @@ connection.onFoldingRanges(({ textDocument }, cancellation) => {
   const seen = new Set<number>();
   for (const { start, end, comment } of entries) {
     if (start.line >= end.line || (lineFoldingOnly && seen.has(start.line))) continue;
+    const endLine = lineFoldingOnly && hasCodeAfterFold(document, end) ? end.line - 1 : end.line;
+    if (start.line >= endLine) continue;
     seen.add(start.line);
     ranges.push({
       startLine: start.line,
-      endLine: end.line,
+      endLine,
       ...(lineFoldingOnly ? {} : { startCharacter: start.character, endCharacter: end.character }),
       kind: comment ? FoldingRangeKind.Comment : undefined,
     });

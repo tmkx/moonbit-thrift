@@ -127,7 +127,7 @@ If a conflicting destination or include would make the edits unsafe, the extensi
 
 ## Code Folding
 
-Fold multiline declarations, RPC parameters, `throws` lists, annotations, constant containers, and block comments using the editor gutter. Delimiters inside strings or comments do not create fold regions.
+Fold multiline declarations, RPC parameters, `throws` lists, annotations, constant containers, and block comments using the editor gutter. Delimiters inside strings or comments do not create fold regions. In line-only folding, code after a closing delimiter on the same line stays visible.
 
 ## Formatting
 
