@@ -69,6 +69,10 @@ Includes are resolved relative to the including file first. For shared IDL direc
 
 Relative search paths are resolved against the workspace folder containing the current file. Absolute paths are also supported. An unresolved type name has no definition target, but its prefix can still open the included file if it exists.
 
+## Go to Type Definition
+
+Use **Go to Type Definition** on a type name to follow a chain of `typedef` aliases to its final named declaration, including across included files. **Go to Definition** (F12) still opens the alias itself. Built-in types, aliases to container types, and unresolved or cyclic aliases have no type-definition target.
+
 ## Go to Implementation
 
 Use **Go to Implementation** on a service declaration or a service name in an `extends` clause to find services that inherit from it. Results include direct and indirect descendants in the workspace and open buffers, nearest first. This searches Thrift declarations, not generated source code.

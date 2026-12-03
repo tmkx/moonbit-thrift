@@ -42,6 +42,7 @@ let initialIncludePaths: string[] = [];
 let supportsConfiguration = false;
 let supportsConfigurationChanges = false;
 let supportsDefinitionLinks = false;
+let supportsTypeDefinitionLinks = false;
 let supportsDiagnosticRelatedInformation = false;
 let supportsVersionedEdits = false;
 let supportsWorkspaceFolders = false;
@@ -59,6 +60,7 @@ connection.onInitialize((params) => {
   supportsConfiguration = params.capabilities.workspace?.configuration === true;
   supportsConfigurationChanges = params.capabilities.workspace?.didChangeConfiguration?.dynamicRegistration === true;
   supportsDefinitionLinks = params.capabilities.textDocument?.definition?.linkSupport === true;
+  supportsTypeDefinitionLinks = params.capabilities.textDocument?.typeDefinition?.linkSupport === true;
   supportsDiagnosticRelatedInformation = params.capabilities.textDocument?.publishDiagnostics?.relatedInformation === true;
   supportsVersionedEdits = params.capabilities.workspace?.workspaceEdit?.documentChanges === true;
   supportsWorkspaceFolders = params.capabilities.workspace?.workspaceFolders === true;
@@ -73,6 +75,7 @@ connection.onInitialize((params) => {
       workspaceSymbolProvider: true,
       documentHighlightProvider: true,
       definitionProvider: true,
+      typeDefinitionProvider: true,
       implementationProvider: true,
       referencesProvider: true,
       renameProvider: { prepareProvider: true },
@@ -267,6 +270,13 @@ connection.onDefinition(async ({ textDocument, position }, cancellation) => {
   if (!directories) return [];
   const links = await navigation.definition(document, position, directories, cancellation);
   return supportsDefinitionLinks ? links : links.map((link) => ({ uri: link.targetUri, range: link.targetSelectionRange }));
+});
+
+connection.onTypeDefinition(async ({ textDocument, position }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document) return [];
+  const links = await navigation.typeDefinition(document, position, cancellation);
+  return supportsTypeDefinitionLinks ? links : links.map((link) => ({ uri: link.targetUri, range: link.targetSelectionRange }));
 });
 
 connection.onHover(async ({ textDocument, position }, cancellation) => {

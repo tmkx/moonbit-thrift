@@ -118,6 +118,35 @@ export class Navigation {
     }];
   }
 
+  async typeDefinition(source: TextDocument, position: Position, cancellation: CancellationToken): Promise<LocationLink[]> {
+    if (cancellation.isCancellationRequested) return [];
+    const version = source.version;
+    const offset = source.offsetAt(position);
+    const analysis = this.store.analyze(source);
+    const resolver = new ReferenceResolver(this.store, this.configuredDirectories, cancellation);
+    const scope = resolver.scope({ document: source, analysis });
+    const reference = analysis.references.find((ref) => ref.kind === 'type' && contains(ref.span, offset));
+    let target: ResolvedReference;
+    if (reference) {
+      const resolved = await resolver.resolve(scope, reference);
+      if (typeof resolved === 'string' || !contains(resolved.span, offset)) return [];
+      target = resolved;
+    } else {
+      const symbol = analysis.symbols.find((item) => item.reference_kind === 'type' && contains(item.selection, offset));
+      if (!symbol) return [];
+      target = { scope, symbol, span: symbol.selection };
+    }
+    const underlying = await resolver.underlyingDeclaration(target);
+    if (typeof underlying === 'string' || !this.store.isCurrent(source, version, cancellation)) return [];
+    const { document } = underlying.scope;
+    return [{
+      originSelectionRange: documentRange(source, target.span),
+      targetUri: document.uri,
+      targetRange: documentRange(document, underlying.symbol.span),
+      targetSelectionRange: documentRange(document, underlying.symbol.selection),
+    }];
+  }
+
   async hover(
     source: TextDocument,
     position: Position,
@@ -304,11 +333,19 @@ export class ReferenceResolver {
     }
   }
 
+  async underlyingDeclaration(target: ResolvedReference): Promise<ResolvedReference | 'builtin' | 'unverified'> {
+    const { scope, symbol } = target;
+    if (symbol.kind !== 'typedef') return target;
+    if (!symbol.declared_type) return 'unverified';
+    const found = await this.resolveType(scope, symbol.declared_type);
+    return found ? found.declaration ?? 'builtin' : 'unverified';
+  }
+
   async underlyingType(scope: ReferenceScope, ref: CoreReference | undefined): Promise<ResolvedReference | 'builtin' | 'unverified'> {
     if (!ref) return 'builtin';
     if (ref.kind !== 'type') return 'unverified';
-    const found = await this.resolveType(scope, { name: ref.name, args: [] });
-    return found ? found.declaration ?? 'builtin' : 'unverified';
+    const target = await this.resolve(scope, ref);
+    return typeof target === 'string' ? 'unverified' : this.underlyingDeclaration(target);
   }
 
   async expectedType(scope: ReferenceScope, context: ValueContext | null | undefined): Promise<ScopedType | undefined> {

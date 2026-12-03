@@ -1640,6 +1640,52 @@ test('LSP typedef navigation works across cyclic includes without recursive file
   assertTarget(await definition(connection, bUri, b, 'a.Req', 'a.'.length), aUri, a, 'Req');
 });
 
+test('LSP type definition follows typedef chains without changing ordinary definition', { timeout: 15000 }, async (t) => {
+  const source = [
+    'include "layers/alias.thrift"',
+    'struct Local {}',
+    'typedef Local LocalAlias',
+    'typedef i32 Id',
+    'typedef list<Local> Batch',
+    'typedef LoopB LoopA',
+    'typedef LoopA LoopB',
+    'typedef Missing Broken',
+    'struct Holder {',
+    '  /* 中文 😀 */ 1: alias /* prefix gap */ . PublicRequest request,',
+    '  2: alias.PublicMode mode,',
+    '  3: LocalAlias local, 4: Id id, 5: Batch items, 6: LoopA loop, 7: Broken broken,',
+    '}',
+  ].join('\r\n');
+  const alias = 'include "../model.thrift"\ntypedef model.Inner PublicRequest\ntypedef model.Mode PublicMode';
+  const model = 'struct Request {}\nstruct Replacement {}\nenum Mode { ACTIVE }\ntypedef Request Inner';
+  const root = await fixture(t, { 'api.thrift': source, 'layers/alias.thrift': alias, 'model.thrift': model });
+  const toUri = (path) => pathToFileURL(join(root, path)).href;
+  const uri = toUri('api.thrift');
+  const modelUri = toUri('model.thrift');
+  const { connection, capabilities } = await startServer(t, {
+    capabilities: { textDocument: { definition: { linkSupport: true }, typeDefinition: { linkSupport: true } } },
+  });
+  assert.equal(capabilities.typeDefinitionProvider, true);
+  await open(connection, uri, source);
+  const typeDefinition = (needle) => connection.sendRequest('textDocument/typeDefinition', {
+    textDocument: { uri }, position: position(source, needle),
+  });
+  assertTarget(await definition(connection, uri, source, 'PublicRequest'), toUri('layers/alias.thrift'), alias, 'PublicRequest');
+  const request = await typeDefinition('PublicRequest');
+  assertTarget(request, modelUri, model, 'Request');
+  const start = position(source, 'PublicRequest');
+  assert.deepEqual(request[0].originSelectionRange, { start, end: { ...start, character: start.character + 'PublicRequest'.length } });
+  assertTarget(await typeDefinition('PublicMode'), modelUri, model, 'Mode');
+  assertTarget(await typeDefinition('LocalAlias local'), uri, source, 'Local');
+  assertTarget(await typeDefinition('LocalAlias\r\n'), uri, source, 'Local');
+  for (const needle of ['alias /* prefix gap', 'prefix gap', 'i32 Id', 'Id id', 'Batch items', 'LoopA loop', 'Broken broken']) {
+    assert.deepEqual(await typeDefinition(needle), []);
+  }
+  const edited = model.replace('typedef Request Inner', 'typedef Replacement Inner');
+  await open(connection, modelUri, edited);
+  assertTarget(await typeDefinition('PublicRequest'), modelUri, edited, 'Replacement');
+});
+
 test('LSP gracefully ignores unresolved references and supports clients without definition links', { timeout: 15000 }, async (t) => {
   const source = 'struct Req {} include "missing.thrift" service Api { void execute(1: Req req, 2: missing.Resp resp, 3: other.Req other, 4: string text) }';
   const root = await fixture(t, { 'service.thrift': source });
@@ -1648,6 +1694,7 @@ test('LSP gracefully ignores unresolved references and supports clients without 
   await open(connection, uri, source);
   const result = await definition(connection, uri, source, 'Req req');
   assert.deepEqual(result, [{ uri, range: { start: { line: 0, character: 7 }, end: { line: 0, character: 10 } } }]);
+  assert.deepEqual(await connection.sendRequest('textDocument/typeDefinition', { textDocument: { uri }, position: position(source, 'Req req') }), result);
   for (const needle of ['missing.thrift', 'missing.Resp', 'other.Req', 'string text']) assert.deepEqual(await definition(connection, uri, source, needle), []);
 });
 
