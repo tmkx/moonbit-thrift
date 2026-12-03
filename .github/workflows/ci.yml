@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install MoonBit
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 https://cli.moonbitlang.com/install/unix.sh | bash -s -- 1.0.0-rc1+3c0520448
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - run: npm ci
+      - run: npm test
+      - run: xvfb-run -a npm run test:extension
+      - run: npm run package
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moonbit-thrift-vsix
+          path: dist/moonbit-thrift.vsix
+          if-no-files-found: error

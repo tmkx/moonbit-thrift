@@ -35,6 +35,8 @@ The extension host tests use an isolated VS Code profile and open a temporary VS
 
 The grammar tests verify method names, field IDs and requiredness, enum members, constant names, and typedef aliases using the actual TextMate tokenizer. They cover multiline signatures and type expressions, and check that comments, strings, and annotation keys are not mistaken for method names. The tokenizer packages are development dependencies; VS Code supplies the tokenizer at runtime.
 
+The GitHub Actions CI workflow runs `npm test` and the VS Code extension host test on pull requests. When the tests pass, it builds a VSIX and uploads it as the `moonbit-thrift-vsix` artifact. It does not publish to the Marketplace.
+
 ## Debugging in VS Code
 
 Open the repository in VS Code, press **F5**, and select **Run MoonBit Thrift**. This builds the extension and opens `examples/` in a new Extension Development Host window.
