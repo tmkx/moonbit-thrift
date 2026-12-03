@@ -87,7 +87,9 @@ export class ValueDiagnostics {
     if (!isRecord(record) || !literal.fields) return [];
     const known = new Set(record.children.map((field) => field.name));
     const seen = new Set<string>();
-    const diagnostics: CoreDiagnostic[] = [];
+    const diagnostics: CoreDiagnostic[] = (literal.non_field_keys ?? []).map((span) => ({
+      code: 'invalid-record-key', message: `Keys in ${record.name} literals must be field names.`, span,
+    }));
     for (const { name, span } of literal.fields) {
       if (seen.has(name)) {
         diagnostics.push({ code: 'duplicate-record-field', message: `Duplicate field '${name}' in ${record.name} literal.`, span });
@@ -96,7 +98,7 @@ export class ValueDiagnostics {
       }
       seen.add(name);
     }
-    return diagnostics;
+    return diagnostics.sort((a, b) => a.span.start - b.span.start);
   }
 
   async reference(scope: ReferenceScope, ref: CoreReference, value: ResolvedReference): Promise<CoreDiagnostic | undefined> {

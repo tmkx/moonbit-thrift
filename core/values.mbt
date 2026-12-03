@@ -45,6 +45,7 @@ fn Parser::value_literal(
   start : Int32,
   text~ : String = "",
   fields~ : Array[ValueField]? = None,
+  non_field_keys~ : Array[Span]? = None,
 ) -> Unit {
   if context is Some(context) {
     self.value_literals.push({
@@ -53,6 +54,7 @@ fn Parser::value_literal(
       span: { start, end: self.last_end, },
       text,
       fields,
+      non_field_keys,
     })
   }
 }
@@ -61,7 +63,8 @@ fn Parser::value_literal(
 fn value_field(token : Token, assignment~ : Bool? = None) -> ValueField? {
   let text = token.text
   let length = text.length()
-  let name = if token.kind == Ident {
+  let name = if token.kind == Ident &&
+    (assignment is Some(true) || !is_reserved(text)) {
     text
   } else if token.kind == Quoted &&
     length >= 2 &&
@@ -127,6 +130,7 @@ fn Parser::const_value(
     // The resolver confirms the map type before treating a key as a value reference.
     let bind_key = bind && key is Some(_)
     let fields : Array[ValueField] = []
+    let non_field_keys : Array[Span] = []
     while !self.eof() &&
           !self.at("}") &&
           (
@@ -146,7 +150,11 @@ fn Parser::const_value(
         } else {
           None
         }
+        let key_end = self.last_end
         if self.expect(":") {
+          if field is None && key_end > token.span.start {
+            non_field_keys.push({ start: token.span.start, end: key_end, })
+          }
           field
         } else {
           None
@@ -168,7 +176,18 @@ fn Parser::const_value(
       self.complete(MapKey(key, fields))
     }
     if self.expect("}") {
-      self.value_literal(expected, "map", start, fields=Some(fields))
+      let invalid = if non_field_keys.is_empty() {
+        None
+      } else {
+        Some(non_field_keys)
+      }
+      self.value_literal(
+        expected,
+        "map",
+        start,
+        fields=Some(fields),
+        non_field_keys=invalid,
+      )
     }
   } else if token.kind == Quoted {
     ignore(self.bump())

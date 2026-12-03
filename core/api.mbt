@@ -107,6 +107,7 @@ pub(all) struct ValueLiteral {
   span : Span
   text : String
   fields : Array[ValueField]?
+  non_field_keys : Array[Span]?
 }
 
 ///|

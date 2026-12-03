@@ -500,6 +500,9 @@ test('LSP requires record-shaped values through aliases, containers, and constan
     'const types.Alias EMPTY = {}',
     'const types.Alias COPY = GOOD',
     'const Missing BROKEN = []',
+    'const types.Alias BAD_KEYS = {/* 中文 😀 */ 1: 3, ["id"]: 3, true: 3, id: 3}',
+    'const list<types.Alias> NESTED_KEYS = [{+2: 3}]',
+    'const map<i32, i32> NUMERIC_MAP = {1: 3}',
   ];
   const source = lines.join('\r\n');
   const root = await fixture(t, { 'api.thrift': source, 'shared/types.thrift': types });
@@ -515,6 +518,10 @@ test('LSP requires record-shaped values through aliases, containers, and constan
     ['value-type-mismatch', '3'],
     ['value-type-mismatch', '"nope"'],
     ['value-type-mismatch', '8'],
+    ['invalid-record-key', '1'],
+    ['invalid-record-key', '["id"]'],
+    ['invalid-record-key', 'true'],
+    ['invalid-record-key', '+2'],
   ]);
   assert.match(found[0].message, /Expected a record literal for 'Payload'/);
 });
