@@ -564,7 +564,7 @@ test('LSP requires record-shaped values through aliases, containers, and constan
     'struct Payload { 1: required i32 id }',
     'typedef Payload Alias',
     'exception Failure {}',
-    'union Choice { 1: i32 id }',
+    'union Choice { 1: i32 id, 2: string label }',
     'const Alias ORIGINAL = {id: 1}',
     'const list<i32> EMPTY_LIST = []',
     'const list<list<i32>> LAYERS = [[8]]',
@@ -590,6 +590,8 @@ test('LSP requires record-shaped values through aliases, containers, and constan
     'const Same MATCH = types.ORIGINAL',
     'const Payload CLASH = types.ORIGINAL',
     'const list<Payload> NOMINAL = [MATCH]',
+    'typedef types.Choice ChoiceAlias',
+    'const list<ChoiceAlias> CHOICES = [{id: 1, "label": "two", "id": 2, typo: 3}, {}, {label: "one"}]',
   ];
   const source = lines.join('\r\n');
   const root = await fixture(t, { 'api.thrift': source, 'shared/types.thrift': types });
@@ -613,11 +615,20 @@ test('LSP requires record-shaped values through aliases, containers, and constan
     ['invalid-record-key', '["id"]'],
     ['invalid-record-key', 'true'],
     ['invalid-record-key', '+2'],
+    ['union-multiple-members', '"label"'],
+    ['duplicate-record-field', '"id"'],
+    ['unknown-record-field', 'typo'],
   ]);
   assert.match(found[0].message, /Expected a record literal for 'Payload'/);
   const clash = found.find((item) => item.message.includes("constant 'types.ORIGINAL'"));
   const typesUri = pathToFileURL(join(root, 'shared/types.thrift')).href;
   assert.deepEqual(clash.relatedInformation.map(({ location }) => location.uri), [uri, typesUri]);
+  const multiple = found.find(({ code }) => code === 'union-multiple-members');
+  assert.equal(multiple.severity, 2);
+  const first = position(source, 'id: 1, "label"');
+  assert.deepEqual(multiple.relatedInformation[0].location, {
+    uri, range: { start: first, end: { ...first, character: first.character + 2 } },
+  });
 });
 
 test('LSP resolves structured annotations and validates their known fields', { timeout: 15000 }, async (t) => {

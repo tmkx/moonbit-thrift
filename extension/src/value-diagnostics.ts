@@ -162,14 +162,28 @@ export class ValueDiagnostics {
     if (!isRecord(record) || !literal.fields) return [];
     const known = new Set(record.children.map((field) => field.name));
     const seen = new Set<string>();
-    const diagnostics: CoreDiagnostic[] = (literal.non_field_keys ?? []).map((span) => ({
+    let firstMember: { name: string; span: Span } | undefined;
+    const diagnostics: SemanticDiagnostic[] = (literal.non_field_keys ?? []).map((span) => ({
       code: 'invalid-record-key', message: `Keys in ${record.name} literals must be field names.`, span,
     }));
-    for (const { name, span } of literal.fields) {
+    for (const field of literal.fields) {
+      const { name, span } = field;
       if (seen.has(name)) {
         diagnostics.push({ code: 'duplicate-record-field', message: `Duplicate field '${name}' in ${record.name} literal.`, span });
       } else if (!known.has(name)) {
         diagnostics.push({ code: 'unknown-record-field', message: `${record.name} has no field '${name}'.`, span });
+      } else if (record.kind === 'union') {
+        if (firstMember) {
+          diagnostics.push({
+            code: 'union-multiple-members', message: `Union '${record.name}' can set only one member.`, span, severity: 'warning',
+            relatedInformation: [{
+              location: { uri: scope.document.uri, range: documentRange(scope.document, firstMember.span) },
+              message: `Member '${firstMember.name}' is already set here.`,
+            }],
+          });
+        } else {
+          firstMember = field;
+        }
       }
       seen.add(name);
     }

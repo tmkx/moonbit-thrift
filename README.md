@@ -105,7 +105,7 @@ Include diagnostics use the same search paths as navigation and refresh when an 
 
 A record-typed constant cannot be assigned to a different record type, even if the two records have identical fields. Typedefs of the same record remain compatible.
 
-A `union` member marked `required` gets a warning because union members are implicitly optional. A `union` may give only one member a default value; diagnostics on extra defaults link back to the first one.
+A `union` member marked `required` gets a warning because union members are implicitly optional. A `union` may give only one member a default value; diagnostics on extra defaults link back to the first one. In a union literal, assigning more than one distinct declared member warns on each extra member and links to the first. Empty literals are allowed.
 
 ## Workspace Symbols
 
