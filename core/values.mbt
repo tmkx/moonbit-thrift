@@ -148,6 +148,7 @@ fn Parser::const_value(
         field
       } else {
         let first_literal = self.value_literals.length()
+        let first_reference = self.references.length()
         self.const_value(depth + 1, structured~, expected=key, bind=bind_key)
         let field = if self.cursor == before + 1 {
           value_field(token)
@@ -172,6 +173,16 @@ fn Parser::const_value(
                 kind: key.kind,
                 text: key.text,
                 span: key.span,
+              })
+            }
+          } else if self.references.length() == first_reference + 1 {
+            let reference = self.references[first_reference]
+            if reference.span.start == token.span.start &&
+              reference.span.end == key_end {
+              literal_keys.push({
+                kind: "reference",
+                text: reference.name,
+                span: reference.span,
               })
             }
           }

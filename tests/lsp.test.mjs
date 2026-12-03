@@ -421,7 +421,7 @@ test('LSP checks resolved enum member ownership and preserves integer compatibil
   assert.ok(!(await labels('NESTED = [other.Mode.OFF', 'NESTED = [other.'.length)).includes('other.Mode.OFF'));
 });
 
-test('LSP diagnoses equal string and integer map keys at their repeated occurrences', { timeout: 15000 }, async (t) => {
+test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "maps.thrift"',
     `const maps.ByName TEXT = {"a\\t": 1, 'a\\t': 2, "a\\t": 3}`,
@@ -430,11 +430,16 @@ test('LSP diagnoses equal string and integer map keys at their repeated occurren
     'const string KEY = "same"',
     'const maps.ByName CONSTANT_KEYS = {KEY: 1, KEY: 2}',
     'const map<i8, i32> TOO_WIDE = {128: 1, 0x80: 2}',
+    'enum LocalMode { READY = 6 }',
+    'const maps.ByMode ENUMS = {maps.Mode.READY: 1, READY: 2, 0x6: 3, maps.Mode.START: 4, LocalMode.READY: 5}',
   ];
   const source = lines.join('\r\n');
   const root = await fixture(t, {
     'api.thrift': source,
-    'maps.thrift': 'typedef string Name\ntypedef i64 Id\ntypedef map<Name, i32> ByName\ntypedef map<Id, i32> ById',
+    'maps.thrift': [
+      'typedef string Name', 'typedef i64 Id', 'typedef map<Name, i32> ByName', 'typedef map<Id, i32> ById',
+      'enum Mode { START = 5, READY }', 'typedef Mode KeyMode', 'typedef map<KeyMode, i32> ByMode',
+    ].join('\n'),
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, diagnostics } = await startServer(t, {
@@ -444,6 +449,7 @@ test('LSP diagnoses equal string and integer map keys at their repeated occurren
   const { diagnostics: found } = await diagnostics((event) => event.uri === uri && event.version === 1);
   const text = ({ start, end }) => lines[start.line].slice(start.character, end.character);
   assert.deepEqual(found.map(({ code, range }) => [code, text(range)]), [
+    ['value-type-mismatch', 'LocalMode.READY'],
     ['duplicate-map-key', "'a\\t'"],
     ['duplicate-map-key', '"a\\t"'],
     ['duplicate-map-key', '+ /* 中文 😀 */ 0x1'],
@@ -451,9 +457,11 @@ test('LSP diagnoses equal string and integer map keys at their repeated occurren
     ['duplicate-map-key', "'x'"],
     ['integer-out-of-range', '128'],
     ['integer-out-of-range', '0x80'],
+    ['duplicate-map-key', 'READY'],
+    ['duplicate-map-key', '0x6'],
   ]);
-  assert.deepEqual(found.slice(0, 5).map(({ relatedInformation: [{ location }] }) => [location.uri, text(location.range)]),
-    ['"a\\t"', '"a\\t"', '1', '9007199254740993', '"x"'].map((key) => [uri, key]));
+  assert.deepEqual(found.filter(({ code }) => code === 'duplicate-map-key').map(({ relatedInformation: [{ location }] }) => [location.uri, text(location.range)]),
+    ['"a\\t"', '"a\\t"', '1', '9007199254740993', '"x"', 'maps.Mode.READY', 'maps.Mode.READY'].map((key) => [uri, key]));
 });
 
 test('LSP checks the actual value of referenced constants across includes', { timeout: 15000 }, async (t) => {

@@ -123,8 +123,10 @@ export class ValueDiagnostics {
     const keys = literal.literal_keys;
     if (!keys || keys.length < 2) return [];
     const expected = await this.resolver.expectedType(scope, { ...literal.context, path: [...literal.context.path, 'key'] });
-    if (!expected || expected.declaration) return [];
-    const bits = integerBits.get(expected.type.name);
+    if (!expected) return [];
+    const enumKey = isEnum(expected.declaration?.symbol);
+    if (expected.declaration && !enumKey) return [];
+    const bits = enumKey ? 32n : integerBits.get(expected.type.name);
     if (expected.type.name !== 'string' && bits === undefined) return [];
 
     const diagnostics: SemanticDiagnostic[] = [];
@@ -132,7 +134,14 @@ export class ValueDiagnostics {
     for (const { kind, text, span } of keys) {
       if (this.cancellation.isCancellationRequested) return [];
       let value: string | bigint;
-      if (bits === undefined) {
+      if (enumKey && kind === 'reference') {
+        const ref = scope.referenceStartingAt(span.start);
+        if (!ref || ref.kind !== 'value' || ref.span.end !== span.end) continue;
+        const member = await this.resolver.resolve(scope, ref);
+        if (typeof member === 'string' || member.symbol.kind !== 'enum-member' || member.symbol.enum_value == null ||
+            checkEnumMember(ref, member, expected)) continue;
+        value = BigInt(member.symbol.enum_value);
+      } else if (bits === undefined) {
         if (kind !== 'string') continue;
         value = text;
       } else {
