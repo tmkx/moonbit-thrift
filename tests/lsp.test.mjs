@@ -554,12 +554,16 @@ test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15
 test('LSP checks the actual value of referenced constants across includes', { timeout: 15000 }, async (t) => {
   const raw = [
     'const string TEXT = "abc"',
+    'const binary DATA = "abc"',
+    'const bool FLAG = true',
     'const i32 WIDE = 128',
     'const list<i32> NUMBERS = [42, WIDE]',
   ].join('\n');
   const bridge = [
     'include "deps/raw.thrift"',
     'const string TEXT = raw.TEXT',
+    'const binary DATA = raw.DATA',
+    'const bool FLAG = raw.FLAG',
     'const i32 CHAIN = raw.WIDE',
     'const list<i32> VALUES = raw.NUMBERS',
   ].join('\n');
@@ -574,6 +578,11 @@ test('LSP checks the actual value of referenced constants across includes', { ti
     'const list<list<i8>> NESTED = [bridge.VALUES]',
     'const string CYCLIC = CYCLIC',
     'const i32 NOT_VERIFIED = CYCLIC',
+    'const i32 FROM_BOOL = bridge.FLAG',
+    'const string FROM_BINARY = bridge.DATA',
+    'const i32 BOOLEAN_LITERAL = true',
+    'const binary FROM_STRING = bridge.TEXT',
+    'const map<i32, i32> FLAG_KEYS = {bridge.FLAG: 1, 1: 2}',
   ];
   const source = lines.join('\n');
   const root = await fixture(t, { 'api.thrift': source, 'bridge.thrift': bridge, 'deps/raw.thrift': raw });
@@ -589,11 +598,18 @@ test('LSP checks the actual value of referenced constants across includes', { ti
     ['integer-out-of-range', 'bridge.CHAIN'],
     ['integer-out-of-range', 'bridge.VALUES'],
     ['integer-out-of-range', 'bridge.VALUES'],
+    ['value-type-mismatch', 'bridge.FLAG'],
+    ['value-type-mismatch', 'bridge.DATA'],
+    ['value-type-mismatch', 'bridge.FLAG'],
     ['cyclic-constant', 'CYCLIC'],
   ]);
-  const updated = nextDiagnostics((message) => current(message) && message.diagnostics.length === 2);
+  const updated = nextDiagnostics((message) => current(message) && message.diagnostics.length === 5);
   await open(connection, rawUri, raw.replace('WIDE = 128', 'WIDE = 127'));
-  assert.deepEqual(observed((await updated).diagnostics), [['value-type-mismatch', 'bridge.TEXT'], ['cyclic-constant', 'CYCLIC']]);
+  assert.deepEqual(observed((await updated).diagnostics), [
+    ['value-type-mismatch', 'bridge.TEXT'], ['value-type-mismatch', 'bridge.FLAG'],
+    ['value-type-mismatch', 'bridge.DATA'], ['value-type-mismatch', 'bridge.FLAG'],
+    ['cyclic-constant', 'CYCLIC'],
+  ]);
 });
 
 test('LSP checks declared container types even for empty referenced values', { timeout: 15000 }, async (t) => {
@@ -819,11 +835,29 @@ test('LSP resolves structured annotations and validates their known fields', { t
   assert.deepEqual(await completion(connection, uri, text, '@vendor.External{unknown', '@vendor.External{'.length), []);
 });
 
+test('LSP completes record keys without duplicating quotes or commented separators', { timeout: 15000 }, async (t) => {
+  const source = [
+    'struct Config { 1: string name }',
+    'const Config CLOSED = {"na"}',
+    'const Config COMMENTED = {na /* keep */ : "x"}',
+    '@Config{na /* keep */ = "x"} struct Annotated {}',
+  ].join('\n');
+  const uri = 'untitled:record-key-completion';
+  const { connection } = await startServer(t);
+  await open(connection, uri, source);
+  const completeName = async (needle, shift) => (await completion(connection, uri, source, needle, shift)).find(({ label }) => label === 'name').textEdit;
+  const apply = (edit) => TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, source), [edit]);
+  assert.match(apply(await completeName('"na"', 3)), /CLOSED = \{"name": \}/);
+  assert.match(apply(await completeName('na \/\* keep \*\/ :', 2)), /COMMENTED = \{"name" \/\* keep \*\/ : "x"\}/);
+  assert.match(apply(await completeName('@Config{na', '@Config{na'.length)), /@Config\{name \/\* keep \*\/ = "x"\}/);
+});
+
 test('LSP completes include paths from local and configured directories without changing quotes', { timeout: 15000 }, async (t) => {
   const source = `include "id"\ninclude 'idl/paStale.thrift'\ninclude "idl/"\n`;
   const root = await fixture(t, {
     'client/api.thrift': source,
     'client/idl/path.thrift': '',
+    'client/idl/UPPER.THRIFT': '',
     "client/idl/path'quoted.thrift": '',
     'client/idl/path.txt': '',
     'shared/idl/path.thrift': '',
@@ -848,7 +882,19 @@ test('LSP completes include paths from local and configured directories without 
     range: { start, end: { ...start, character: start.character + 'idl/paStale.thrift'.length } },
   });
   const all = await completion(connection, uri, source, 'idl/"', 'idl/'.length);
-  assert.deepEqual(all.map((item) => item.label).sort(), ['idl/other.thrift', "idl/path'quoted.thrift", 'idl/path.thrift']);
+  assert.deepEqual(all.map((item) => item.label).sort(), ['idl/other.thrift', "idl/path'quoted.thrift", 'idl/path.thrift', 'idl/UPPER.THRIFT'].sort());
+});
+
+test('LSP resolves uppercase Thrift extensions without changing the include prefix', { timeout: 15000 }, async (t) => {
+  const source = 'include "MODEL.THRIFT"\nstruct Request { 1: MODEL.User user }';
+  const model = 'struct User {}';
+  const root = await fixture(t, { 'api.thrift': source, 'MODEL.THRIFT': model });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const modelUri = pathToFileURL(join(root, 'MODEL.THRIFT')).href;
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  assert.deepEqual((await diagnostics((item) => item.uri === uri)).diagnostics, []);
+  assertTarget(await definition(connection, uri, source, 'MODEL.User', 'MODEL.'.length), modelUri, model, 'User');
 });
 
 test('LSP completes unimported types and parent services with include edits', { timeout: 15000 }, async (t) => {
@@ -1532,6 +1578,32 @@ test('LSP quick fixes add and qualify includes or create a declaration in the co
   assert.deepEqual(await labels('WorkspaceError imported', 'WorkspaceError'.length), ['errors.WorkspaceError']);
 });
 
+test('LSP quick fixes replace missing include paths with same-named workspace files', { timeout: 15000 }, async (t) => {
+  const source = "include 'old/types.thrift'\ninclude \"old/common.thrift\"";
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'new/types.thrift': 'struct User {}',
+    'other/types.thrift': 'struct Other {}',
+    'new/common.thrift': 'struct Common {}',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, { workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'root' }] });
+  await open(connection, uri, source);
+  const found = (await diagnostics((item) => item.uri === uri)).diagnostics;
+  assert.deepEqual(found.map(({ code }) => code), ['unresolved-include', 'unresolved-include']);
+  const actions = (diagnostic) => connection.sendRequest('textDocument/codeAction', {
+    textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic], only: ['quickfix'] },
+  });
+  const types = await actions(found[0]);
+  assert.deepEqual(types.map(({ title }) => title).sort(), ["Change include to 'new/types.thrift'", "Change include to 'other/types.thrift'"]);
+  assert.ok(types.every(({ isPreferred }) => isPreferred === undefined));
+  assert.deepEqual(types.map(({ edit }) => edit.changes[uri][0].newText).sort(), ['new/types.thrift', 'other/types.thrift']);
+  const [common] = await actions(found[1]);
+  assert.equal(common.title, "Change include to 'new/common.thrift'");
+  assert.equal(common.isPreferred, true);
+  assert.equal(common.edit.changes[uri][0].newText, 'new/common.thrift');
+});
+
 test('LSP diagnoses oneway RPCs at the correct severity and span', { timeout: 15000 }, async (t) => {
   const lines = [
     'exception Failure {}',
@@ -1628,7 +1700,7 @@ test('LSP safely updates bound references before a same-directory Thrift file re
     capabilities: { workspace: { fileOperations: { willRename: true }, workspaceEdit: { documentChanges: true } } },
   });
   assert.deepEqual(capabilities.workspace.fileOperations.willRename.filters, [
-    { scheme: 'file', pattern: { glob: '**/*.thrift', matches: 'file' } },
+    { scheme: 'file', pattern: { glob: '**/*.thrift', matches: 'file', options: { ignoreCase: true } } },
     { scheme: 'file', pattern: { glob: '**/*', matches: 'folder' } },
   ]);
   await open(connection, uri, source, 4);
@@ -2343,9 +2415,11 @@ test('LSP type definition follows typedef chains without changing ordinary defin
     'const Holder SAMPLE = {"request": {}, mode: ACTIVE}',
     'const map<string, Local> PLAIN = {"request": {}}',
     'const alias.PublicRequest DEFAULT = {}',
+    'const alias.PublicRequest COPY = DEFAULT',
+    'const alias.PublicRequest IMPORTED_COPY = alias.DEFAULT',
     'service Factory { alias.PublicRequest make() }',
   ].join('\r\n');
-  const alias = 'include "../model.thrift"\ntypedef model.Inner PublicRequest\ntypedef model.Mode PublicMode';
+  const alias = 'include "../model.thrift"\ntypedef model.Inner PublicRequest\ntypedef model.Mode PublicMode\nconst PublicRequest DEFAULT = {}';
   const model = 'struct Request {}\nstruct Replacement {}\nenum Mode { ACTIVE }\ntypedef Request Inner';
   const root = await fixture(t, { 'api.thrift': source, 'layers/alias.thrift': alias, 'model.thrift': model });
   const toUri = (path) => pathToFileURL(join(root, path)).href;
@@ -2380,6 +2454,12 @@ test('LSP type definition follows typedef chains without changing ordinary defin
   assertTarget(await typeDefinition('mode: ACTIVE'), modelUri, model, 'Mode');
   assertTarget(await typeDefinition('issue)'), uri, source, 'Failure');
   assertTarget(await typeDefinition('DEFAULT ='), modelUri, model, 'Request');
+  assertTarget(await definition(connection, uri, source, 'COPY = DEFAULT', 'COPY = '.length), uri, source, 'DEFAULT');
+  assertTarget(await typeDefinition('COPY = DEFAULT', 'COPY = '.length), modelUri, model, 'Request');
+  assertTarget(await typeDefinition('alias.DEFAULT', 'alias.'.length), modelUri, model, 'Request');
+  const [prefix] = await typeDefinition('alias.DEFAULT');
+  assert.equal(prefix.targetUri, toUri('layers/alias.thrift'));
+  assert.deepEqual(prefix.targetSelectionRange.start, { line: 0, character: 0 });
   assertTarget(await typeDefinition('make()'), modelUri, model, 'Request');
   assert.deepEqual(await typeDefinition('execute('), []);
   assert.deepEqual(await typeDefinition('PLAIN ='), []);

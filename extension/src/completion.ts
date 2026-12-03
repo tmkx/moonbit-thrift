@@ -1,11 +1,12 @@
 import { readdir, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CompletionItemKind, SymbolKind, type CancellationToken, type CompletionItem } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
-import { documentKey, documentRange, escapeIncludePath, includeEdit, includePrefix, includePrefixesOverlap, type DocumentAnalysis, type DocumentStore } from './documents';
+import { documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis, type DocumentStore } from './documents';
 import { compatibleTypes, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
+import { isThriftFile } from './workspace';
 import type { WorkspaceSymbols } from './workspace-symbols';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
@@ -44,7 +45,7 @@ async function includePaths(
       const target = entry.isSymbolicLink() ? await stat(resolve(directory, entry.name)).catch(() => undefined) : entry;
       if (cancellation.isCancellationRequested) return [];
       const folder = target?.isDirectory();
-      if (!folder && (!target?.isFile() || !entry.name.endsWith('.thrift'))) continue;
+      if (!folder && (!target?.isFile() || !isThriftFile(entry.name))) continue;
       const label = `${parent}${entry.name}${folder ? '/' : ''}`;
       if (items.has(label)) continue;
       items.set(label, {
@@ -77,20 +78,32 @@ export async function complete(
     const parent = await resolver.expectedType(scope, { ...query.value_context, path: path.slice(0, -1) });
     const record = parent?.declaration?.symbol;
     if (isRecord(record)) {
-      const rest = document.getText().slice(query.span.end);
-      const annotationKey = annotation && (path.length === 1 || /^\s*=/.test(rest));
+      const text = document.getText();
+      const closed = !!query.quote && text[query.span.end] === query.quote;
+      let next = query.span.end + (closed ? 1 : 0);
+      for (const { span } of source.analysis.comments) {
+        if (span.end <= next) continue;
+        if (span.start < next || !/^\s*$/.test(text.slice(next, span.start))) break;
+        next = span.end;
+      }
+      const separator = text.slice(next).match(/^\s*([:=])/)?.[1];
+      const annotationKey = annotation && (path.length === 1 || separator === '=');
       if (annotationKey && query.quote) return [];
+      const hasSeparator = separator === (annotationKey ? '=' : ':');
+      const keyRange = query.quote && closed && !hasSeparator
+        ? documentRange(document, { start: query.span.start, end: query.span.end + 1 })
+        : range;
       const used = new Set(query.used_fields);
       return record.children.filter((field) => field.name !== '<missing>' && !used.has(field.name) && field.name.toLowerCase().startsWith(prefix)).map((field) => ({
         label: field.name,
         kind: CompletionItemKind.Field,
         detail: field.detail,
         documentation: field.documentation || undefined,
-        textEdit: { range, newText: annotationKey
-          ? field.name + (/^\s*=/.test(rest) ? '' : ' = ')
+        textEdit: { range: keyRange, newText: annotationKey
+          ? field.name + (hasSeparator ? '' : ' = ')
           : query.quote
-            ? field.name + (rest.startsWith(query.quote) ? '' : `${query.quote}: `)
-            : JSON.stringify(field.name) + (/^\s*:/.test(rest) ? '' : ': ') },
+            ? field.name + (closed && hasSeparator ? '' : query.quote) + (hasSeparator ? '' : ': ')
+            : JSON.stringify(field.name) + (hasSeparator ? '' : ': ') },
       }));
     }
     if (query.quote) return [];
@@ -189,7 +202,7 @@ export async function completeImports(
         (referenceKind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
         documentKey(uri) === documentKey(document.uri) || !symbol.name.toLowerCase().startsWith(needle)) continue;
     const path = fileURLToPath(uri);
-    const alias = basename(path, '.thrift');
+    const alias = includeFilePrefix(path);
     if (!includePrefix.test(alias) || analysis.includes.some(({ prefix }) => includePrefixesOverlap(prefix, alias))) continue;
     const name = member ? `${symbol.containerName}.${symbol.name}` : symbol.name;
     const label = `${alias}.${name}`;

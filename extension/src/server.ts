@@ -95,7 +95,7 @@ connection.onInitialize((params) => {
         workspaceFolders: { supported: true, changeNotifications: true },
         fileOperations: params.capabilities.workspace?.fileOperations?.willRename ? {
           willRename: { filters: [
-            { scheme: 'file', pattern: { glob: '**/*.thrift', matches: FileOperationPatternKind.file } },
+            { scheme: 'file', pattern: { glob: '**/*.thrift', matches: FileOperationPatternKind.file, options: { ignoreCase: true } } },
             { scheme: 'file', pattern: { glob: '**/*', matches: FileOperationPatternKind.folder } },
           ] },
         } : undefined,

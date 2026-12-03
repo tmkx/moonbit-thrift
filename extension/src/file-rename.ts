@@ -4,9 +4,9 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken, FileRename, TextEdit } from 'vscode-languageserver/node';
 import type { Span } from './core';
-import { documentKey, documentRange, escapeIncludePath, includeCandidateUris, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
+import { documentKey, documentRange, escapeIncludePath, includeCandidateUris, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
 import type { ReferenceResolver } from './navigation';
-import { workspaceThriftFiles } from './workspace';
+import { isThriftFile, workspaceThriftFiles } from './workspace';
 
 type RenamePlan = { edits: Map<string, TextEdit[]> } | { conflict: string };
 
@@ -21,11 +21,6 @@ type Endpoint = 'old' | 'next';
 
 function pathName(path: string): string {
   return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
-}
-
-function prefixFor(path: string): string {
-  const name = pathName(path);
-  return name.endsWith('.thrift') ? name.slice(0, -'.thrift'.length) : name;
 }
 
 function editPrefix({ document, analysis }: DocumentAnalysis, span: Span, previous: string, next: string): TextEdit[] | undefined {
@@ -92,9 +87,9 @@ async function collectMoves(files: FileRename[], folders: readonly string[], can
     }
     const directory = info.isDirectory();
     if (!directory) {
-      if (!oldPath.endsWith('.thrift') ||
+      if (!isThriftFile(oldPath) ||
           !(info.isFile() || (info.isSymbolicLink() && (await stat(oldPath).catch(() => undefined))?.isFile()))) continue;
-      if (!newPath.endsWith('.thrift')) {
+      if (!isThriftFile(newPath)) {
         if (files.length > 1) return { conflict: `'${basename(newPath)}' does not retain the .thrift extension` };
         continue;
       }
@@ -114,8 +109,8 @@ async function collectMoves(files: FileRename[], folders: readonly string[], can
       covers(other, 'next', move.next) || covers(move, 'next', other.next))) {
       return { conflict: `the move to '${name}' overlaps another source or destination` };
     }
-    if (!move.directory && basename(fileURLToPath(move.old)) !== name && !includePrefix.test(prefixFor(name))) {
-      return { conflict: `'${prefixFor(name)}' is not a valid Thrift include prefix` };
+    if (!move.directory && basename(fileURLToPath(move.old)) !== name && !includePrefix.test(includeFilePrefix(name))) {
+      return { conflict: `'${includeFilePrefix(name)}' is not a valid Thrift include prefix` };
     }
     const existing = await lstat(destination).catch(() => undefined);
     if (existing && (existing.dev !== move.info.dev || existing.ino !== move.info.ino) &&
@@ -201,7 +196,7 @@ export async function planFileRename(
       if (path === include.path) continue;
       const quote = document.getText()[include.span.start - 1];
       changes.push({ range: documentRange(document, include.span), newText: escapeIncludePath(path, quote) });
-      const prefix = prefixFor(path);
+      const prefix = includeFilePrefix(path);
       updated.set(include.path, { path, prefix, target: expected });
       if (prefix !== include.prefix) prefixChanges.set(include.path, { old: include.prefix, next: prefix });
     }

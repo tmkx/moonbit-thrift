@@ -143,7 +143,7 @@ export class ValueDiagnostics {
 
   private async scalar(
     scope: ReferenceScope, key: { kind: string; text: string; span: Span }, active = new Set<CoreSymbol>(),
-  ): Promise<(Pick<ValueLiteral, 'kind' | 'text'> & { member?: ResolvedReference }) | undefined> {
+  ): Promise<(Pick<ValueLiteral, 'kind' | 'text'> & { member?: ResolvedReference; declared?: ScopedType }) | undefined> {
     if (this.cancellation.isCancellationRequested) return;
     if (key.kind === 'boolean') return { kind: 'integer', text: key.text };
     if (key.kind === 'string' || key.kind === 'integer' || key.kind === 'double') return { kind: key.kind, text: key.text };
@@ -165,7 +165,7 @@ export class ValueDiagnostics {
       const scalar = await this.scalar(resolved.scope, source, active);
       if (!scalar || checkLiteral({ ...scalar, span: entry.span, context: entry.context }, expected.type, expected.declaration?.symbol)) return;
       if (scalar.member && checkEnumMember({ name: ref.name, kind: 'value', span: entry.span }, scalar.member, expected)) return;
-      return scalar;
+      return { ...scalar, declared: expected };
     } finally {
       active.delete(symbol);
     }
@@ -189,6 +189,7 @@ export class ValueDiagnostics {
       if (this.cancellation.isCancellationRequested) return [];
       const scalar = await this.scalar(scope, key);
       if (!scalar) continue;
+      if (scalar.declared && await compatibleTypes(this.resolver, expected, scalar.declared) === false) continue;
       const { kind, text } = scalar;
       const { span } = key;
       if (checkLiteral({ kind, text, span, context: literal.context }, expected.type, expected.declaration?.symbol)) continue;
@@ -295,7 +296,7 @@ export class ValueDiagnostics {
     }
     if (value.symbol.kind !== 'const' || !value.symbol.value_span || hasSyntaxError(value.scope, value.symbol.value_span)) return;
     const expected = await this.resolver.expectedType(scope, ref.value_context);
-    if (expected && (expected.type.args.length || isRecord(expected.declaration?.symbol))) {
+    if (expected) {
       const actual = await this.resolver.declaredType(value.scope, value.symbol);
       const mismatch = actual && await this.differentRecords(expected, actual);
       if (mismatch) {
@@ -309,7 +310,15 @@ export class ValueDiagnostics {
           })),
         };
       }
-      if (actual && expected.type.args.length && await compatibleTypes(this.resolver, expected, actual) === false) {
+      let verifiedScalar = false;
+      if (actual && !expected.type.args.length && !isRecord(expected.declaration?.symbol)) {
+        const entry = this.entries(value.scope).find(({ span }) => span.start === value.symbol.value_span?.start && span.end === value.symbol.value_span?.end);
+        if (entry) {
+          const source = 'literal' in entry ? entry.literal : { kind: 'reference', text: entry.reference.name, span: entry.span };
+          verifiedScalar = !!await this.scalar(value.scope, source);
+        }
+      }
+      if (actual && (expected.type.args.length || verifiedScalar) && await compatibleTypes(this.resolver, expected, actual) === false) {
         return { code: 'value-type-mismatch', span: ref.span,
           message: `Expected ${displayType(expected.type)}, but constant '${ref.name}' has incompatible type ${displayType(actual.type)}.` };
       }

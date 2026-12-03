@@ -155,13 +155,29 @@ export class Navigation {
         origin = fieldKeyNameSpan(source, fieldKey.key.span);
         target = (await resolver.declaredType(record.scope, field))?.declaration;
       } else {
-        const symbol = symbolAt(analysis.symbols, offset);
-        if (!symbol) return [];
-        origin = symbol.selection;
-        if (symbol.reference_kind === 'type') {
-          target = await resolver.underlyingDeclaration({ scope, symbol, span: origin });
-        } else if (symbol.kind === 'field' || symbol.kind === 'parameter' || symbol.kind === 'throw' || symbol.kind === 'const' || symbol.kind === 'method') {
-          target = (await resolver.declaredType(scope, symbol))?.declaration;
+        const valueReference = analysis.references.find((ref) => ref.kind === 'value' && contains(ref.span, offset));
+        if (valueReference) {
+          const value = await resolver.resolve(scope, valueReference);
+          const imported = valueReference.imported;
+          if (imported && (typeof value === 'string' || value.span === imported.name_span) && contains(imported.prefix_span, offset)) {
+            const included = await resolver.importedScope(scope, valueReference);
+            if (typeof included === 'string' || !this.store.isCurrent(source, version, cancellation)) return [];
+            return [{ originSelectionRange: documentRange(source, imported.prefix_span), targetUri: included.document.uri,
+              targetRange: documentRange(included.document, fileStart), targetSelectionRange: documentRange(included.document, fileStart) }];
+          }
+          if (typeof value === 'string' || value.symbol.kind !== 'const' ||
+              (imported && !contains(imported.name_span, offset))) return [];
+          origin = value.span;
+          target = (await resolver.declaredType(value.scope, value.symbol))?.declaration;
+        } else {
+          const symbol = symbolAt(analysis.symbols, offset);
+          if (!symbol) return [];
+          origin = symbol.selection;
+          if (symbol.reference_kind === 'type') {
+            target = await resolver.underlyingDeclaration({ scope, symbol, span: origin });
+          } else if (symbol.kind === 'field' || symbol.kind === 'parameter' || symbol.kind === 'throw' || symbol.kind === 'const' || symbol.kind === 'method') {
+            target = (await resolver.declaredType(scope, symbol))?.declaration;
+          }
         }
       }
     }
@@ -307,12 +323,14 @@ export async function compatibleTypes(
   if (left?.kind === 'enum' && left.detail !== 'senum' && right?.kind === 'enum' && right.detail !== 'senum') {
     return left === right && expected.scope === actual.scope;
   }
+  if (!left && !right && expected.type.name === 'string' && actual.type.name === 'binary') return false;
   const family = (type: ScopedType): string | undefined => {
     const symbol = type.declaration?.symbol;
     if (symbol?.kind === 'enum') return symbol.detail === 'senum' ? 'text' : 'number';
     if (symbol) return;
     const name = type.type.name;
-    if (['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'double'].includes(name)) return 'number';
+    if (name === 'bool') return 'boolean';
+    if (['byte', 'i8', 'i16', 'i32', 'i64', 'double'].includes(name)) return 'number';
     if (['string', 'binary', 'uuid'].includes(name)) return 'text';
     if (name === 'list' || name === 'set' || name === 'slist') return 'sequence';
     if (name === 'map') return 'map';

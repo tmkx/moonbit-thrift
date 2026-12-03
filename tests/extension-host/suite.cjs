@@ -43,7 +43,7 @@ exports.run = async () => {
 
   const directory = await mkdtemp(join(vscode.workspace.workspaceFolders[0].uri.fsPath, 'mbt-nav-'));
   try {
-    const source = 'include "types.thrift"\nservice Api extends types.Base { types.Resp execute(1: types.Req req) }\nconst i32 BATCH = types.LIMIT\nconst types.Req DEFAULT = {}\nservice Child extends Api {}';
+    const source = 'include "types.thrift"\nservice Api extends types.Base { types.Resp execute(1: types.Req req) }\nconst i32 BATCH = types.LIMIT\nconst types.Req DEFAULT = {}\nconst types.Req COPY = DEFAULT\nservice Child extends Api {}';
     await writeFile(join(directory, 'service.thrift'), source);
     const types = '// 中文 😀\r\ninclude "base.thrift"\r\nstruct Req { 1: base.Id id }\r\nstruct Resp {} // Response documentation.\r\nconst i32 LIMIT = 50\r\nservice Base {}';
     await writeFile(join(directory, 'base.thrift'), 'typedef i64 Id');
@@ -79,14 +79,14 @@ exports.run = async () => {
     const replacement = request.range.replacing ?? request.range;
     assert.equal(service.getText(replacement), 'types.Req');
     const highlights = await vscode.commands.executeCommand('vscode.executeDocumentHighlights', service.uri, service.positionAt(typeOffset + 'types.'.length));
-    assert.deepEqual(highlights?.map(({ range }) => service.getText(range)), ['Req', 'Req']);
+    assert.deepEqual(highlights?.map(({ range }) => service.getText(range)), ['Req', 'Req', 'Req']);
     const target = await vscode.workspace.openTextDocument(targetUri);
     const typeDefinitions = await vscode.commands.executeCommand('vscode.executeTypeDefinitionProvider', service.uri, service.positionAt(source.indexOf('req)')));
     assert.equal(typeDefinitions?.length, 1);
     assert.equal((typeDefinitions[0].targetUri ?? typeDefinitions[0].uri).toString(), targetUri.toString());
     assert.equal(target.getText(typeDefinitions[0].targetSelectionRange ?? typeDefinitions[0].range), 'Req');
-    for (const [needle, name] of [['DEFAULT =', 'Req'], ['execute(', 'Resp']]) {
-      const definitions = await vscode.commands.executeCommand('vscode.executeTypeDefinitionProvider', service.uri, service.positionAt(source.indexOf(needle)));
+    for (const [needle, name, shift = 0] of [['DEFAULT =', 'Req'], ['COPY = DEFAULT', 'Req', 'COPY = '.length], ['execute(', 'Resp']]) {
+      const definitions = await vscode.commands.executeCommand('vscode.executeTypeDefinitionProvider', service.uri, service.positionAt(source.indexOf(needle) + shift));
       assert.equal(target.getText(definitions[0].targetSelectionRange ?? definitions[0].range), name);
     }
 

@@ -91,6 +91,11 @@ export function includeEdit(source: DocumentAnalysis, path: string): TextEdit {
 
 export const includePrefix = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
 
+export function includeFilePrefix(path: string): string {
+  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+  return name.replace(/\.thrift$/i, '');
+}
+
 export function includePrefixesOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
 }

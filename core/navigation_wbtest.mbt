@@ -6,7 +6,7 @@ fn reference_offset(source : String, needle : String) -> Int32 {
 ///|
 test "include and all type reference sites retain precise ranges" {
   let source =
-    #|include "dir/types.thrift"
+    #|include "dir/types.THRIFT"
     #|typedef types.Req ReqAlias
     #|struct Local { 1: list<types.Resp> replies }
     #|service Api extends types.Base {
@@ -29,7 +29,7 @@ test "include and all type reference sites retain precise ranges" {
   let include_ = analysis.includes[0]
   assert_eq(
     source[include_.span.start:include_.span.end].to_owned(),
-    "dir/types.thrift",
+    "dir/types.THRIFT",
   )
 }
 

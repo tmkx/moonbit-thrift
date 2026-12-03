@@ -72,7 +72,7 @@ fn include_from_token(token : Token) -> Include? {
     }
   }
   let basename = path[basename_start:].to_owned()
-  let prefix = if basename.has_suffix(".thrift") {
+  let prefix = if basename.to_lower().has_suffix(".thrift") {
     basename[:basename.length() - 7].to_owned()
   } else {
     basename

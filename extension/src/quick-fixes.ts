@@ -2,7 +2,7 @@ import { basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
 import { isDeclarationName, type Span } from './core';
-import { documentEol, documentKey, documentRange, includeEdit, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
+import { documentEol, documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
 import type { ReferenceResolver, ReferenceScope } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
@@ -12,7 +12,7 @@ function edit({ document }: DocumentAnalysis, span: Span, newText: string): Text
 
 export function isFixableDiagnostic(diagnostic: Diagnostic): boolean {
   return diagnostic.source === 'moonbit-thrift' && (diagnostic.code === 'unresolved-type' || diagnostic.code === 'unresolved-service' ||
-    diagnostic.code === 'unresolved-value' || diagnostic.code === 'optional-rpc-parameter');
+    diagnostic.code === 'unresolved-value' || diagnostic.code === 'unresolved-include' || diagnostic.code === 'optional-rpc-parameter');
 }
 
 export async function quickFixes(
@@ -39,6 +39,31 @@ export async function quickFixes(
       while (text[removeEnd] === ' ' || text[removeEnd] === '\t') removeEnd++;
       actions.push({ title: 'Remove ignored optional keyword', kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
         edit: { changes: { [document.uri]: [edit(source, { start, end: removeEnd }, '')] } } });
+      continue;
+    }
+    if (diagnostic.code === 'unresolved-include') {
+      const entry = analysis.includes.find(({ span }) => span.start === start && span.end === end);
+      if (!entry || !entry.path || !document.uri.startsWith('file:')) continue;
+      const name = entry.path.slice(Math.max(entry.path.lastIndexOf('/'), entry.path.lastIndexOf('\\')) + 1);
+      const from = dirname(fileURLToPath(document.uri));
+      files ??= workspaceThriftFiles(folders, opened, cancellation);
+      const candidates: CodeAction[] = [];
+      for (const uri of await files) {
+        if (cancellation.isCancellationRequested) return [];
+        if (!uri.startsWith('file:') || documentKey(uri) === documentKey(document.uri)) continue;
+        const path = fileURLToPath(uri);
+        if (basename(path) !== name) continue;
+        const replacement = relative(from, path).split(sep).join('/');
+        const target = await resolver.include(scope, replacement);
+        if (!target || documentKey(target.document.uri) !== documentKey(uri)) continue;
+        const quote = document.getText()[entry.span.start - 1] || '"';
+        candidates.push({
+          title: `Change include to '${replacement}'`, kind: CodeActionKind.QuickFix, diagnostics: [diagnostic],
+          edit: { changes: { [document.uri]: [edit(source, entry.span, escapeIncludePath(replacement, quote))] } },
+        });
+      }
+      if (candidates.length === 1) candidates[0].isPreferred = true;
+      actions.push(...candidates);
       continue;
     }
     const ref = scope.referenceStartingAt(start);
@@ -77,7 +102,7 @@ export async function quickFixes(
         if (cancellation.isCancellationRequested) return [];
         if (!uri.startsWith('file:') || documentKey(uri) === documentKey(document.uri)) continue;
         const path = fileURLToPath(uri);
-        const prefix = basename(path, '.thrift');
+        const prefix = includeFilePrefix(path);
         if (!includePrefix.test(prefix) || analysis.includes.some((entry) => includePrefixesOverlap(entry.prefix, prefix))) continue;
         if (qualified && !ref.name.startsWith(`${prefix}.`)) continue;
         const member = qualified ? ref.name.slice(prefix.length + 1) : ref.name;
