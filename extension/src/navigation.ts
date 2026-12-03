@@ -177,12 +177,12 @@ export class Navigation {
   }
 }
 
-export function* referenceEntries(symbols: CoreSymbol[]): Iterable<{ kind: ReferenceKind; name: string; symbol: CoreSymbol }> {
+export function* referenceEntries(symbols: CoreSymbol[]): Iterable<{ kind: ReferenceKind; name: string; symbol: CoreSymbol; enumOwner?: CoreSymbol }> {
   for (const symbol of symbols) {
     if (symbol.name === '<missing>') continue;
     if (symbol.reference_kind) yield { kind: symbol.reference_kind, name: symbol.name, symbol };
     if (symbol.kind === 'enum' && symbol.detail !== 'senum') {
-      for (const member of symbol.children) yield { kind: 'value', name: `${symbol.name}.${member.name}`, symbol: member };
+      for (const member of symbol.children) yield { kind: 'value', name: `${symbol.name}.${member.name}`, symbol: member, enumOwner: symbol };
     }
   }
 }

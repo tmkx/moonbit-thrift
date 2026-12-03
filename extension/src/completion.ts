@@ -104,19 +104,20 @@ export async function complete(
   for (const keyword of query.keywords) add(keyword, CompletionItemKind.Keyword);
   if (queryKind === 'keyword') return [...items.values()];
 
+  const expected = queryKind === 'value' ? await resolver.expectedType(scope, query.value_context) : undefined;
+  if (queryKind === 'value' && !expected && query.value_context?.path.includes('key')) return [];
+  const symbol = expected?.declaration?.symbol;
+  const expectedEnum = symbol?.kind === 'enum' && symbol.detail !== 'senum' ? symbol : undefined;
+  if (expectedEnum && !prefix.includes('.')) {
+    for (const member of expectedEnum.children) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined);
+  }
+
   function addSymbols(symbols: CoreSymbol[], qualifier = ''): void {
     for (const entry of referenceEntries(symbols)) {
       const kind = symbolKinds[entry.symbol.kind];
       if (kind === undefined || entry.kind !== queryKind || (!qualifier && entry.name === query.exclude)) continue;
+      if (entry.enumOwner && expectedEnum && entry.enumOwner !== expectedEnum) continue;
       add(qualifier + entry.name, kind, entry.symbol.documentation || undefined);
-    }
-  }
-  if (queryKind === 'value' && (!prefix.includes('.') || query.value_context?.path.includes('key'))) {
-    const expected = await resolver.expectedType(scope, query.value_context);
-    if (!expected && query.value_context?.path.includes('key')) return [];
-    const symbol = expected?.declaration?.symbol;
-    if (!prefix.includes('.') && symbol?.kind === 'enum' && symbol.detail !== 'senum') {
-      for (const member of symbol.children) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined);
     }
   }
   addSymbols(analysis.symbols);

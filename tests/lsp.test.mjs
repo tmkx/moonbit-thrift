@@ -383,6 +383,7 @@ test('LSP checks resolved enum member ownership and preserves integer compatibil
     'const types.State INTEGER = +0x1',
     'const types.Flavor LEGACY = "vanilla"',
     'const i32 NUMERIC = other.Mode.OFF',
+    'const types.State QUALIFIED = types.Mode.READY',
   ];
   const source = lines.join('\r\n');
   const root = await fixture(t, {
@@ -404,6 +405,13 @@ test('LSP checks resolved enum member ownership and preserves integer compatibil
     ['value-type-mismatch', 7, '3.5'],
   ]);
   assert.match(found[0].message, /Expected a member of enum 'Mode'/);
+
+  const labels = async (needle, shift) => (await completion(connection, uri, source, needle, shift)).map(({ label }) => label);
+  assert.deepEqual(await labels('other.Mode.READY', 'other.Mode.R'.length), []);
+  assert.deepEqual(await labels('types.Mode.READY', 'types.Mode.R'.length), ['types.Mode.READY']);
+  assert.deepEqual(await labels('types.DEFAULT', 'types.D'.length), ['types.DEFAULT']);
+  assert.deepEqual(await labels('NUMERIC = other.Mode.OFF', 'NUMERIC = other.Mode.O'.length), ['other.Mode.OFF']);
+  assert.ok(!(await labels('NESTED = [other.Mode.OFF', 'NESTED = [other.'.length)).includes('other.Mode.OFF'));
 });
 
 test('LSP diagnoses equal string and integer map keys at their repeated occurrences', { timeout: 15000 }, async (t) => {
