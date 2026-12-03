@@ -1408,7 +1408,13 @@ test('LSP plans directory and file moves together and rejects conflicting batche
 });
 
 test('LSP finds includes by resolved file without counting indirect or C++ includes', { timeout: 15000 }, async (t) => {
-  const source = 'include "shared/types.thrift"\ninclude "absent.thrift"';
+  const source = [
+    'include "shared/types.thrift"',
+    'include "absent.thrift"',
+    'struct Uses { 1: types.Shared item }',
+    'enum types { ACTIVE }',
+    'const i32 LOCAL = types.ACTIVE',
+  ].join('\n');
   const root = await fixture(t, {
     'api.thrift': source,
     'shared/types.thrift': 'struct Shared {}',
@@ -1445,6 +1451,14 @@ test('LSP finds includes by resolved file without counting indirect or C++ inclu
   assert.deepEqual(await search(point), expected);
   assert.deepEqual(await search({ ...point, position: position(source, 'absent.thrift') }), []);
   assert.equal(await connection.sendRequest('textDocument/prepareRename', point), null);
+  const prefix = { ...point, position: position(source, 'types.Shared') };
+  assert.deepEqual(await search(prefix), expected);
+  assert.equal(await connection.sendRequest('textDocument/prepareRename', prefix), null);
+  assert.equal(await connection.sendRequest('textDocument/rename', { ...prefix, newName: 'Renamed' }), null);
+  const type = { ...point, position: position(source, 'Shared item') };
+  assert.equal((await connection.sendRequest('textDocument/prepareRename', type)).placeholder, 'Shared');
+  const local = { ...point, position: position(source, 'types.ACTIVE') };
+  assert.equal((await connection.sendRequest('textDocument/prepareRename', local)).placeholder, 'types');
 });
 
 test('LSP finds direct and indirect service implementations by resolved inheritance', { timeout: 15000 }, async (t) => {

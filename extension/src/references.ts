@@ -51,16 +51,26 @@ export class ReferenceSearch {
       return { scope: qualifier.scope, symbol: qualifier.symbol, kind: 'type', range: documentRange(scope.document, qualifier.span) };
     }
     const span = owner ? enumMemberSpan(ref, resolved.symbol) : resolved.span;
-    if (ref.kind === 'value' && !contains(span, offset)) return;
+    if (!contains(span, offset)) return;
     return { scope: resolved.scope, symbol: resolved.symbol, kind: ref.kind, owner, range: documentRange(scope.document, span) };
   }
 
   async includeReferences(loaded: DocumentAnalysis, position: Position, folders: readonly string[], opened: Iterable<string>): Promise<Location[] | undefined> {
     const offset = loaded.document.offsetAt(position);
+    const scope = this.resolver.scope(loaded);
     const selected = loaded.analysis.includes.find((include) => contains(include.span, offset));
-    if (!selected) return undefined;
-    if (this.cancellation.isCancellationRequested) return [];
-    const target = await this.resolver.include(this.resolver.scope(loaded), selected.path);
+    let target: ReferenceScope | undefined;
+    if (selected) {
+      target = await this.resolver.include(scope, selected.path);
+    } else {
+      const ref = loaded.analysis.references.find((item) => item.imported && contains(item.imported.prefix_span, offset));
+      if (!ref?.imported) return undefined;
+      const resolved = await this.resolver.resolve(scope, ref);
+      // A local qualified name may take precedence over the include prefix.
+      if (typeof resolved !== 'string' && resolved.span !== ref.imported.name_span) return undefined;
+      const included = await this.resolver.importedScope(scope, ref);
+      if (typeof included !== 'string') target = included;
+    }
     if (!target || this.cancellation.isCancellationRequested) return [];
     const key = documentKey(target.document.uri);
     const result: Location[] = [];
