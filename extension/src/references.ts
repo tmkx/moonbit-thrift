@@ -169,8 +169,15 @@ export class ReferenceSearch {
     return highlights.sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
   }
 
-  async occurrences(target: Target, folders: readonly string[], opened: Iterable<string>, includeDeclaration: boolean, newName?: string): Promise<Occurrence[]> {
-    const uris = await workspaceThriftFiles(folders, [...opened, target.scope.document.uri], this.cancellation);
+  async occurrences(
+    target: Target, folders: readonly string[], opened: Iterable<string>, includeDeclaration: boolean,
+    { newName, candidates }: { newName?: string; candidates?: readonly string[] } = {},
+  ): Promise<Occurrence[]> {
+    const local = [...opened, target.scope.document.uri];
+    // Rename must not omit a file just because its watcher event has not arrived.
+    const uris = newName === undefined && candidates
+      ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
+      : await workspaceThriftFiles(folders, local, this.cancellation);
     return this.occurrencesIn(target, uris, includeDeclaration, newName);
   }
 

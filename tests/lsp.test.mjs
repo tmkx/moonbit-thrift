@@ -696,6 +696,43 @@ test('LSP reuses the workspace index and refreshes watched files and moved direc
   assert.deepEqual(await search(), [['IndexedOutside', uri('extra/model.thrift')]]);
 });
 
+test('LSP indexes type and service reference candidates without trusting them for rename', { timeout: 15000 }, async (t) => {
+  const shared = 'struct Payload {}\nservice Base {}\nenum State { READY }';
+  const include = 'include "types/schema.thrift"\n';
+  const api = `${include}struct Use { 1: schema /* gap */ . Payload body }\nservice Child extends schema.Base {}`;
+  const alias = `${include}const i32 DEFAULT = schema.State.READY`;
+  const buffer = `${include}@schema.Payload{} struct Buffer {}`;
+  const candidate = `${include}struct New { 1: schema.Payload body }`;
+  const root = await fixture(t, {
+    'types/schema.thrift': shared, 'api.thrift': api, 'enums.thrift': alias, 'buffer.thrift': 'struct Buffer {}',
+    'other/schema.thrift': shared,
+    'other/api.thrift': 'include "schema.thrift"\nstruct Use { 1: schema.Payload body }\nservice Child extends schema.Base {}',
+  });
+  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const target = uri('types/schema.thrift');
+  const { connection } = await startServer(t, { rootUri: pathToFileURL(root).href, initializationOptions: { workspaceFileEvents: true } });
+  await open(connection, target, shared);
+  const point = (name) => ({ textDocument: { uri: target }, position: position(shared, name) });
+  const references = async (name) => (await connection.sendRequest('textDocument/references', {
+    ...point(name), context: { includeDeclaration: false },
+  })).map((item) => item.uri).sort();
+  assert.deepEqual(await references('Payload'), [uri('api.thrift')]);
+  assert.deepEqual(await references('Base'), [uri('api.thrift')]);
+  assert.deepEqual(await references('State'), [uri('enums.thrift')]);
+
+  await open(connection, uri('buffer.thrift'), buffer);
+  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('buffer.thrift')]);
+  await writeFile(join(root, 'new.thrift'), candidate);
+  const renamed = await connection.sendRequest('textDocument/rename', { ...point('Payload'), newName: 'Request' });
+  assert.deepEqual(renamed.changes[uri('new.thrift')].map((edit) => edit.newText), ['Request']);
+  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('buffer.thrift')]);
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri('new.thrift'), type: 1 }] });
+  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('buffer.thrift'), uri('new.thrift')]);
+  await writeFile(join(root, 'api.thrift'), api.replace('schema /* gap */ . Payload', 'i32'));
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri('api.thrift'), type: 2 }] });
+  assert.deepEqual(await references('Payload'), [uri('buffer.thrift'), uri('new.thrift')]);
+});
+
 test('LSP finds and renames only references bound to the selected declaration', { timeout: 15000 }, async (t) => {
   const types = 'struct Entry {}\nstruct Taken {}\nstruct Holder { 1: Entry local }\nservice Base {}';
   const api = 'include "types.thrift"\nconst string TEXT = "types.Entry"\nservice Api extends types.Base { list<types.Entry> read() }';

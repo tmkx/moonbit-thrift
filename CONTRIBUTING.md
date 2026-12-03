@@ -130,7 +130,7 @@ The MoonBit core parses up to the completion position with an artificial end-of-
 
 The language server gets local candidates from the full document analysis and loads directly included files using the same resolver as definition and hover. Path completion lists directories and `.thrift` files using the including directory and configured include paths.
 
-Auto-import completion shares the workspace symbol index. VS Code sends watched file events so the server can refresh changed files and moved directories without rescanning the workspace on every request. Open buffers override indexed disk symbols. A later search reconciles the index if the last full scan was at least 30 seconds ago, covering paths where watchers may miss changes. Clients that do not supply file events scan on demand.
+Auto-import completion shares the workspace symbol index. VS Code sends watched file events so the server can refresh changed files and moved directories without rescanning the workspace on every request. Open buffers override indexed disk symbols. A later search reconciles the index if the last full scan was at least 30 seconds ago, covering paths where watchers may miss changes. Clients that do not supply file events scan on demand. Type and service reference searches use indexed reference names as candidates, then resolve the actual references from current source. Rename still scans the workspace independently of the index.
 
 ### Future Work
 

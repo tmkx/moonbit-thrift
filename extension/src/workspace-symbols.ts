@@ -2,7 +2,7 @@ import { lstat, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { CancellationTokenSource, FileChangeType, SymbolKind, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CoreSymbol } from './core';
+import type { CoreReference, CoreSymbol } from './core';
 import { documentKey, documentRange, type DocumentStore, type DocumentAnalysis } from './documents';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
 
@@ -55,7 +55,26 @@ function matches(name: string, query: string): boolean {
   return true;
 }
 
-type SymbolIndex = Map<string, { stamp: string; symbols: SymbolInformation[] }>;
+function referenceNames(references: CoreReference[]): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const ref of references) {
+    for (const name of [ref.name, ref.imported?.name]) {
+      if (!name) continue;
+      if (ref.kind === 'value') {
+        // Qualified enum values also reference the enum type itself.
+        if (!ref.value_qualifier) continue;
+        for (let dot = name.indexOf('.'); dot > 0; dot = name.indexOf('.', dot + 1)) {
+          keys.add(`type:${name.slice(0, dot)}`);
+        }
+      } else {
+        keys.add(`${ref.kind}:${name}`);
+      }
+    }
+  }
+  return keys;
+}
+
+type SymbolIndex = Map<string, { stamp: string; symbols: SymbolInformation[]; references: ReadonlySet<string> }>;
 
 interface WatchedIndex {
   folders: readonly string[];
@@ -85,7 +104,7 @@ async function indexFile(index: SymbolIndex, uri: string, store: DocumentStore, 
   if (!force && index.get(uri)?.stamp === stamp) return;
   const loaded = await store.loadDisk(uri);
   if (cancellation.isCancellationRequested) return;
-  if (loaded) index.set(uri, { stamp, symbols: indexing(loaded) });
+  if (loaded) index.set(uri, { stamp, symbols: indexing(loaded), references: referenceNames(loaded.analysis.references) });
   else index.delete(uri);
 }
 
@@ -137,6 +156,11 @@ async function refreshWatched(state: WatchedIndex, store: DocumentStore): Promis
   }
 }
 
+function updateWatched(state: WatchedIndex, store: DocumentStore): Promise<void> {
+  // Do not cancel a shared refresh when a newer completion replaces this request.
+  return state.refresh ??= refreshWatched(state, store).finally(() => { state.refresh = undefined; });
+}
+
 export class WorkspaceSymbols {
   private readonly index: SymbolIndex = new Map();
   private watched?: WatchedIndex;
@@ -167,6 +191,20 @@ export class WorkspaceSymbols {
     }
   }
 
+  async referenceFiles(kind: 'type' | 'service', name: string, store: DocumentStore, cancellation: CancellationToken): Promise<string[] | undefined> {
+    const watched = this.watched;
+    if (!watched) return;
+    if (cancellation.isCancellationRequested) return [];
+    await updateWatched(watched, store);
+    if (cancellation.isCancellationRequested) return [];
+    if (watched !== this.watched) return;
+
+    const key = `${kind}:${name}`;
+    const candidates: string[] = [];
+    for (const [uri, entry] of watched.index) if (entry.references.has(key)) candidates.push(uri);
+    return candidates.sort();
+  }
+
   async find(
     query: string,
     folders: readonly string[],
@@ -177,9 +215,7 @@ export class WorkspaceSymbols {
     const watched = this.watched;
     const index = watched?.index ?? this.index;
     if (watched) {
-      // Do not cancel a shared refresh when a newer completion replaces this request.
-      watched.refresh ??= refreshWatched(watched, store).finally(() => { watched.refresh = undefined; });
-      await watched.refresh;
+      await updateWatched(watched, store);
     } else {
       await scan(index, folders, store, cancellation);
     }

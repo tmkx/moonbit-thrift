@@ -346,7 +346,9 @@ connection.onReferences(async ({ textDocument, position, context }, cancellation
   if (includes !== undefined) return store.isCurrent(document, version, cancellation) ? includes : [];
   const target = await search.target(source, position);
   if (!target || !store.isCurrent(document, version, cancellation)) return [];
-  const locations = await search.occurrences(target, workspaceFolders, documents.keys(), context.includeDeclaration);
+  const candidates = target.kind === 'type' || target.kind === 'service'
+    ? await workspaceSymbols.referenceFiles(target.kind, target.symbol.name, store, cancellation) : undefined;
+  const locations = await search.occurrences(target, workspaceFolders, documents.keys(), context.includeDeclaration, { candidates });
   return store.isCurrent(document, version, cancellation) ? locations : [];
 });
 
@@ -395,7 +397,7 @@ connection.onRenameRequest(async ({ textDocument, position, newName }, cancellat
   const target = await search.target({ document, analysis: store.analyze(document) }, position);
   if (!target || cancellation.isCancellationRequested) return null;
   search.ensureRename(target, newName);
-  const locations = await search.occurrences(target, workspaceFolders, documents.keys(), true, newName);
+  const locations = await search.occurrences(target, workspaceFolders, documents.keys(), true, { newName });
   if (cancellation.isCancellationRequested || !versionsAreCurrent(versions)) return null;
   const edits = new Map<string, TextEdit[]>();
   for (const { uri, range, replacement } of locations) {
