@@ -20,7 +20,25 @@ fn Symbol::hover_content(self : Symbol) -> HoverContent {
   let signature = match self.kind {
     "field" | "parameter" | "throw" => self.detail + " " + self.name
     "typedef" | "const" => self.kind + " " + self.detail + " " + self.name
-    "method" => self.detail + " " + self.name + "(...)"
+    "method" => {
+      let parameters = []
+      let exceptions = []
+      for child in self.children {
+        let field = "\{child.detail} \{child.name}"
+        if child.kind == "throw" {
+          exceptions.push(field)
+        } else if child.kind == "parameter" {
+          parameters.push(field)
+        }
+      }
+      let prefix = if self.oneway is Some(_) { "oneway " } else { "" }
+      let throws = if exceptions.is_empty() {
+        ""
+      } else {
+        " throws (\{exceptions.join(", ")})"
+      }
+      "\{prefix}\{self.detail} \{self.name}(\{parameters.join(", ")})\{throws}"
+    }
     "enum-member" => self.name
     "enum" if self.detail == "senum" => "senum " + self.name
     "service" =>

@@ -43,7 +43,7 @@ struct User {
 
 The parser supports `/** ... */`, `/* ... */`, `//`, `///`, and `#` comments. Adjacent leading comment groups belong to the following declaration or field; a blank line separates a comment group from that declaration. Comments on the same line after a declaration belong to the preceding declaration or field. Paragraphs, Markdown emphasis, and code indentation are preserved while comment markers and common indentation are removed.
 
-Hovering over a type reference shows documentation from its definition, including definitions in included files. Changes to comments in open, unsaved files are reflected immediately.
+Hovering over an RPC method name shows its return type, parameter names and types, and any `oneway` modifier or `throws` entries, alongside its documentation. Hovering over a type reference shows documentation from its definition, including definitions in included files. Changes to comments in open, unsaved files are reflected immediately.
 
 ## Go to Definition
 

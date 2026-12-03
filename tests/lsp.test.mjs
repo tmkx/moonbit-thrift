@@ -1997,8 +1997,25 @@ test('LSP gracefully ignores unresolved references and supports clients without 
   for (const needle of ['missing.thrift', 'missing.Resp', 'other.Req', 'string text']) assert.deepEqual(await definition(connection, uri, source, needle), []);
 });
 
-test('LSP hover displays struct and field docs at declarations and type references', { timeout: 15000 }, async (t) => {
-  const source = '/**\r\n * Payload documentation 😀.\r\n *\r\n * Additional details.\r\n */\r\nstruct Req {\r\n // Display name.\r\n string name\r\n}\r\nstruct Resp {}\r\nservice Api { Resp execute(1: Req req) }';
+test('LSP hover displays documentation and RPC signatures', { timeout: 15000 }, async (t) => {
+  const source = [
+    '/**',
+    ' * Payload documentation 😀.',
+    ' *',
+    ' * Additional details.',
+    ' */',
+    'struct Req {',
+    ' // Display name.',
+    ' string name',
+    '}',
+    'struct Resp {}',
+    'exception Failure {}',
+    'service Api {',
+    ' // Run the request.',
+    ' Resp execute(1: Req req, 2: list<i32> ids) throws (1: Failure issue)',
+    ' oneway void ping()',
+    '}',
+  ].join('\r\n');
   const uri = 'untitled:documented-types';
   const { connection } = await startServer(t);
   await open(connection, uri, source);
@@ -2013,6 +2030,9 @@ test('LSP hover displays struct and field docs at declarations and type referenc
   assert.equal(field.contents.value, '```thrift\nstring name\n```\n\nDisplay name.');
   const response = await hover(connection, uri, source, 'Resp execute');
   assert.equal(response.contents.value, '```thrift\nstruct Resp\n```');
+  const method = await hover(connection, uri, source, 'execute(');
+  assert.equal(method.contents.value, '```thrift\nResp execute(Req req, list<i32> ids) throws (Failure issue)\n```\n\nRun the request.');
+  assert.equal((await hover(connection, uri, source, 'ping()')).contents.value, '```thrift\noneway void ping()\n```');
   assert.equal(await hover(connection, uri, source, 'Payload documentation'), null);
   assert.equal(await hover(connection, uri, source, 'string name'), null);
 });
