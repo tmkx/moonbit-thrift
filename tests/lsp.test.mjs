@@ -964,17 +964,20 @@ test('LSP imports constants and fixes exact qualified value references', { timeo
   assert.deepEqual(reused.map(({ label, additionalTextEdits }) => [label, additionalTextEdits]), [['values.DEFAULT_LIMIT', undefined]]);
 });
 
-test('LSP filters value completions', { timeout: 15000 }, async (t) => {
+test('LSP filters value completions and imports explicitly qualified enum members', { timeout: 15000 }, async (t) => {
   const source = [
     'include "known.thrift"', 'enum Local { READY }',
     'const i32 NUMBER = 1', 'const string TEXT = "hello"', 'const bool FLAG = true',
     'const i32 SELF = SE', 'const string NEW_TEXT = ',
     'const list<i32> NUMS = []', 'const list<string> TEXTS = []',
     'const list<string> OUTPUT = TE',
+    'const i32 EXTERNAL = states /* keep */ . State /* member */ . RE',
+    'const Local WRONG_ENUM = states.State.RE', 'const i32 BARE = RE',
   ].join('\r\n');
   const root = await fixture(t, {
     'api.thrift': source,
     'known.thrift': 'const i32 INCLUDED_NUMBER = 1\nconst string INCLUDED_TEXT = "text"\nconst list<i32> INCLUDED_NUMBERS = []',
+    'one/states.thrift': 'enum State { READY }', 'two/states.thrift': 'enum State { READY }',
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection } = await startServer(t, { rootUri: pathToFileURL(root).href });
@@ -983,6 +986,17 @@ test('LSP filters value completions', { timeout: 15000 }, async (t) => {
   assert.ok(!(await items('SELF = SE')).some(({ label }) => label === 'SELF'));
   assert.deepEqual((await items('NEW_TEXT = ')).map(({ label }) => label).sort(), ['TEXT', 'known.INCLUDED_TEXT']);
   assert.deepEqual((await items('OUTPUT = TE')).map(({ label }) => label), ['TEXTS']);
+  const candidates = (await items('EXTERNAL = states /* keep */ . State /* member */ . RE')).filter(({ additionalTextEdits }) => additionalTextEdits);
+  assert.deepEqual(candidates.map(({ label, kind, detail }) => [label, kind, detail]), [
+    ['states.State.READY', 20, 'Add include "one/states.thrift"'],
+    ['states.State.READY', 20, 'Add include "two/states.thrift"'],
+  ]);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const updated = TextDocument.applyEdits(document, [...candidates[0].additionalTextEdits, candidates[0].textEdit]);
+  assert.ok(updated.includes('State /* member */ . READY'));
+  assert.ok(updated.includes('include "one/states.thrift"'));
+  assert.deepEqual((await items('WRONG_ENUM = states.State.RE')).filter(({ additionalTextEdits }) => additionalTextEdits), []);
+  assert.deepEqual((await items('BARE = RE')).filter(({ additionalTextEdits }) => additionalTextEdits), []);
 });
 
 test('LSP workspace symbols search unopened files and refresh disk and editor changes', { timeout: 15000 }, async (t) => {

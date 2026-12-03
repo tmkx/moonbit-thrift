@@ -149,6 +149,7 @@ const importable = new Map<SymbolKind, CompletionItemKind>([
   [SymbolKind.Struct, CompletionItemKind.Struct], [SymbolKind.Enum, CompletionItemKind.Enum],
   [SymbolKind.Class, CompletionItemKind.Class], [SymbolKind.TypeParameter, CompletionItemKind.TypeParameter],
   [SymbolKind.Interface, CompletionItemKind.Interface], [SymbolKind.Constant, CompletionItemKind.Constant],
+  [SymbolKind.EnumMember, CompletionItemKind.EnumMember],
 ]);
 
 export async function completeImports(
@@ -182,22 +183,27 @@ export async function completeImports(
     if (cancellation.isCancellationRequested) return [];
     const kind = importable.get(symbol.kind);
     const uri = symbol.location.uri;
-    if (kind === undefined || symbol.containerName !== undefined ||
-        (referenceKind === 'value') !== (symbol.kind === SymbolKind.Constant) ||
+    const member = referenceKind === 'value' && symbol.kind === SymbolKind.EnumMember && symbol.containerName !== undefined;
+    if (kind === undefined || (symbol.containerName !== undefined && !member) ||
+        (referenceKind === 'value') !== (symbol.kind === SymbolKind.Constant || member) ||
         (referenceKind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
         documentKey(uri) === documentKey(document.uri) || !symbol.name.toLowerCase().startsWith(needle)) continue;
     const path = fileURLToPath(uri);
     const alias = basename(path, '.thrift');
     if (!includePrefix.test(alias) || analysis.includes.some(({ prefix }) => includePrefixesOverlap(prefix, alias))) continue;
-    const label = `${alias}.${symbol.name}`;
+    const name = member ? `${symbol.containerName}.${symbol.name}` : symbol.name;
+    const label = `${alias}.${name}`;
+    if (member && !prefix.startsWith(`${alias}.${symbol.containerName}.`.toLowerCase())) continue;
     if ((dot >= 0 && !label.toLowerCase().startsWith(prefix)) || (query.qualifier && !label.startsWith(query.qualifier))) continue;
     if (analysis.symbols.some((item) => item.reference_kind === referenceKind && item.name === label)) continue;
     if (referenceKind === 'value') {
       const target = await resolver.load(uri);
-      const declaration = target?.find('value', symbol.name);
-      if (!target || !declaration || declaration.kind !== 'const') continue;
+      const declaration = target?.find('value', name);
+      if (!target || !declaration || (member ? declaration.kind !== 'enum-member' : declaration.kind !== 'const')) continue;
       if (expected) {
-        const actual = await resolver.declaredType(target, declaration);
+        const owner = member ? target.find('type', symbol.containerName!) : undefined;
+        const actual = owner ? { scope: target, type: { name: owner.name, args: [] }, declaration: { scope: target, symbol: owner, span: owner.selection } }
+          : await resolver.declaredType(target, declaration);
         if (actual && await compatibleTypes(resolver, expected, actual) === false) continue;
       }
     }
