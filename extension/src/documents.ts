@@ -54,6 +54,19 @@ export function documentEol(text: string): string {
   return text.match(/\r\n|\r|\n/)?.[0] ?? '\n';
 }
 
+function afterLeadingHeader(text: string, comments: Analysis['comments']): number {
+  let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let end = start;
+  for (const { span } of comments) {
+    if (!/^[ \t\r\n]*$/.test(text.slice(end, span.start))) break;
+    end = span.end;
+    // A blank line separates a file header from documentation on the next declaration.
+    const gap = /^[ \t]*(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r(?!\n)|\n))+/.exec(text.slice(end));
+    if (gap) start = end + gap[0].length;
+  }
+  return start;
+}
+
 export function includeEdit(source: DocumentAnalysis, path: string): TextEdit {
   const { document, analysis } = source;
   const text = document.getText();
@@ -63,7 +76,7 @@ export function includeEdit(source: DocumentAnalysis, path: string): TextEdit {
   const end = last ? document.positionAt(last.span.end) : null;
   const after = end ? document.offsetAt({ line: end.line + 1, character: 0 }) : 0;
   const append = after > 0 && (!header || after <= header.span.start);
-  const start = append ? after : text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const start = append ? after : afterLeadingHeader(text, analysis.comments);
   const escaped = escapeIncludePath(path, '"');
   return { range: documentRange(document, { start, end: start }), newText: `include "${escaped}"${newline}${append ? '' : newline}` };
 }

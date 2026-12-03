@@ -748,6 +748,23 @@ test('LSP completes unimported types and parent services with include edits', { 
   assert.equal(updated, 'include "existing.thrift"\ninclude "models/user.thrift"\nstruct Api { 1: user.GetUserRequest request }\nservice Derived extends BaseApi {}');
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: updated }] });
   assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics.map((item) => item.code), ['unresolved-service']);
+
+  const headerUri = pathToFileURL(join(root, 'header.thrift')).href;
+  const header = '\uFEFF/* Copyright Example */\r\n// SPDX-License-Identifier: MIT\r\n\r\n';
+  const docs = '/** Request documentation. */\r\n';
+  const headerSource = header + docs + 'struct Api { 1: GetUserRequest request }';
+  await open(connection, headerUri, headerSource);
+  const headerItems = await completion(connection, headerUri, headerSource, 'GetUserRequest', 'GetUser'.length);
+  const candidate = headerItems.find(({ detail }) => detail === 'Add include "models/user.thrift"');
+  const headerDoc = TextDocument.create(headerUri, 'thrift', 1, headerSource);
+  assert.equal(TextDocument.applyEdits(headerDoc, [...candidate.additionalTextEdits, candidate.textEdit]),
+    header + 'include "models/user.thrift"\r\n\r\n' + docs + 'struct Api { 1: user.GetUserRequest request }');
+  const { diagnostics: [missing] } = await diagnostics((item) => item.uri === headerUri && item.version === 1);
+  const fixes = await connection.sendRequest('textDocument/codeAction', {
+    textDocument: { uri: headerUri }, range: missing.range, context: { diagnostics: [missing] },
+  });
+  assert.deepEqual(fixes.find(({ title }) => title === "Add include 'models/user.thrift'").edit.changes[headerUri][0], candidate.additionalTextEdits[0]);
+
   await writeFile(join(root, 'USER.thrift'), 'struct GetUserRequest {}');
   const reused = await completion(connection, uri, updated, 'user.GetUserRequest', 'user.Get'.length);
   assert.deepEqual(reused.map(({ label, additionalTextEdits }) => [label, additionalTextEdits]), [['user.GetUserRequest', undefined]]);
