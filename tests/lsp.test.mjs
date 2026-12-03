@@ -356,6 +356,7 @@ test('LSP resolves constants and enum members for definition, hover, diagnostics
     ['unresolved-value', "Cannot resolve value 'types.State.UNKNOWN'."],
     ['unresolved-value', "Cannot resolve value 'MissingLimit'."],
     ['unresolved-type', "Cannot resolve type 'MissingType'."],
+    ['unresolved-annotation', "Cannot resolve annotation 'meta.Tag'."],
   ]);
   const find = (needle, shift) => definition(connection, uri, source, needle, shift);
   assertTarget(await find('struct Model', 'struct '.length), uri, source, 'Model');
@@ -860,6 +861,8 @@ test('LSP resolves structured annotations and validates their known fields', { t
   await open(connection, uri, text);
   const { diagnostics: found } = await diagnostics((entry) => entry.uri === uri && entry.version === 1);
   assert.deepEqual(found.map(({ code, range: { start, end } }) => [code, lines[start.line].slice(start.character, end.character)]), [
+    ['unresolved-annotation', 'vendor.External'],
+    ['invalid-annotation-type', 'meta.Opaque'],
     ['value-type-mismatch', '"three"'],
     ['value-type-mismatch', '"wrong"'],
     ['unknown-record-field', 'retreis'],
@@ -2101,6 +2104,10 @@ test('LSP finds direct and indirect service implementations by resolved inherita
   assert.equal(resolvedLens.command.title, '3 implementations');
   assert.equal(resolvedLens.command.command, 'editor.action.showReferences');
   assert.deepEqual(resolvedLens.command.arguments[2], expected);
+  await connection.sendNotification('workspace/didChangeConfiguration', {
+    settings: { moonbitThrift: { codeLens: { serviceImplementations: false } } },
+  });
+  assert.deepEqual(await connection.sendRequest('textDocument/codeLens', { textDocument: { uri: baseUri } }), []);
 
   await connection.sendNotification('textDocument/didChange', {
     textDocument: { uri, version: 2 }, contentChanges: [{ text: api.replace(' extends base.Base', '') }],
@@ -2337,7 +2344,7 @@ test('LSP treats multiple spellings of the same include as one destination', { t
   });
   await open(connection, api, source);
   const codes = async (version) => (await diagnostics((event) => event.uri === api && event.version === version)).diagnostics.map((item) => item.code);
-  assert.deepEqual(await codes(1), []);
+  assert.deepEqual(await codes(1), ['redundant-include', 'redundant-include', 'redundant-include']);
   assertTarget(await definition(connection, api, source, 'types.Payload', 'types.'.length), shared, types, 'Payload');
   assertTarget(await definition(connection, api, source, 'types.COUNT', 'types.'.length), shared, types, 'COUNT');
   assert.equal((await definition(connection, api, source, 'types.Payload'))[0].targetUri, shared);
@@ -2402,7 +2409,7 @@ test('LSP points ambiguous include prefixes at their paths instead of at their u
   await connection.sendNotification('textDocument/didChange', {
     textDocument: { uri, version: 2 }, contentChanges: [{ text: edited }],
   });
-  assert.deepEqual((await result(2)).map(({ code }) => code), ['unresolved-include', 'unresolved-type']);
+  assert.deepEqual((await result(2)).map(({ code }) => code), ['redundant-include', 'unresolved-include', 'unresolved-type']);
   assert.equal((await definition(connection, uri, edited, 'common.User', 'common.'.length))[0].uri,
     pathToFileURL(join(root, 'a/common.thrift')).href);
 });
@@ -2491,6 +2498,110 @@ test('LSP revalidates diagnostics when scoped include paths change', { timeout: 
   assertTarget(await definition(connection, uri, source, 'types.Payload', 'types.'.length), pathToFileURL(join(root, 'shared/types.thrift')).href, shared, 'Payload');
   paths = [join(root, 'other')];
   assertTarget(await definition(connection, uri, source, 'types.Payload', 'types.'.length), pathToFileURL(join(root, 'other/types.thrift')).href, alternative, 'Payload');
+});
+
+test('LSP validates structured annotation types and transitive scopes', { timeout: 15000 }, async (t) => {
+  const scope = [
+    'struct Struct {}', 'struct Field {}', 'struct Transitive {}',
+    '@Struct @Field @Transitive struct Definition {}',
+    '@Definition struct Anywhere { 1: string value }',
+    '@Struct struct StructOnly {}',
+    'enum NotAnnotation { VALUE }',
+  ].join('\n');
+  const source = [
+    'include "scope.thrift"',
+    '@scope.Missing struct MissingTarget {}',
+    '@scope.NotAnnotation struct WrongType {}',
+    '@scope.Anywhere struct Good {}',
+    'struct Holder {',
+    '  @scope.StructOnly 1: string wrong,',
+    '  @scope.Anywhere 2: string good,',
+    '}',
+  ].join('\n');
+  const root = await fixture(t, { 'api.thrift': source, 'scope.thrift': scope });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const scopeUri = pathToFileURL(join(root, 'scope.thrift')).href;
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
+  assert.deepEqual(found.map(({ code }) => code), ['unresolved-annotation', 'invalid-annotation-type', 'invalid-annotation-scope']);
+  assert.ok(found[2].message.includes('allowed scopes: Struct'));
+  const fixes = await connection.sendRequest('textDocument/codeAction', {
+    textDocument: { uri }, range: found[0].range, context: { diagnostics: [found[0]], only: ['quickfix'] },
+  });
+  const create = fixes.find(({ title }) => title === "Create struct 'Missing'");
+  assert.ok(create);
+  assert.ok(create.edit.changes[scopeUri][0].newText.includes('struct Missing {}'));
+});
+
+test('LSP validates unopened workspace files on demand', { timeout: 15000 }, async (t) => {
+  const root = await fixture(t, {
+    'good.thrift': 'struct Good {}',
+    'nested/bad.thrift': 'struct Bad { 1: Missing value }',
+  });
+  const bad = pathToFileURL(join(root, 'nested/bad.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, {
+    workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
+  });
+  const result = await connection.sendRequest('moonbitThrift/validateWorkspace', {});
+  assert.equal(result.files, 2);
+  assert.equal(result.diagnostics, 1);
+  const published = await diagnostics((item) => item.uri === bad && item.version === undefined);
+  assert.deepEqual(published.diagnostics.map(({ code }) => code), ['unresolved-type']);
+
+  const added = pathToFileURL(join(root, 'added.thrift')).href;
+  await writeFile(join(root, 'added.thrift'), 'struct Added { 1: Missing value }');
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: added, type: 1 }] });
+  const addedDiagnostics = await diagnostics((item) => item.uri === added && item.version === undefined);
+  assert.deepEqual(addedDiagnostics.diagnostics.map(({ code }) => code), ['unresolved-type']);
+});
+
+test('LSP supports modern interactions performs and streaming returns', { timeout: 15000 }, async (t) => {
+  const source = [
+    'package "example.dev/chat"',
+    'exception Failure {}',
+    'struct Message {}',
+    'interaction Chat { stream<Message throws (1: Failure issue)> follow() }',
+    'service Api {',
+    '  performs Chat;',
+    '  readonly Message, sink<Message, Message>, stream<Message> sync()',
+    '}',
+    'service Invalid { performs Message; }',
+  ].join('\n');
+  const uri = 'untitled:modern-thrift';
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
+  assert.deepEqual(found.map(({ code }) => code), ['invalid-performs-type']);
+  const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
+  assert.deepEqual(symbols.map(({ name }) => name), ['example.dev/chat', 'Failure', 'Message', 'Chat', 'Api', 'Invalid']);
+  assert.equal(symbols[3].children[0].detail, 'stream<Message>');
+  assert.equal(symbols[4].children[0].kind, 24);
+  assertTarget(await definition(connection, uri, source, 'Chat;'), uri, source, 'Chat');
+  const items = await completion(connection, uri, source, 'Chat;', 2);
+  assert.ok(items.some(({ label }) => label === 'Chat'));
+  const lenses = await connection.sendRequest('textDocument/codeLens', { textDocument: { uri } });
+  const resolved = await connection.sendRequest('codeLens/resolve', lenses[0]);
+  assert.equal(resolved.command, undefined);
+});
+
+test('LSP diagnoses and organizes redundant includes conservatively', { timeout: 15000 }, async (t) => {
+  const source = 'include "z.thrift"\ninclude "./z.thrift"\ninclude "a.thrift"\nstruct Use { 1: z.Z value }\n';
+  const root = await fixture(t, { 'api.thrift': source, 'z.thrift': 'struct Z {}', 'a.thrift': 'struct A {}' });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
+  assert.deepEqual(found.map(({ code }) => code), ['redundant-include']);
+  const [fix] = await connection.sendRequest('textDocument/codeAction', {
+    textDocument: { uri }, range: found[0].range, context: { diagnostics: found, only: ['quickfix'] },
+  });
+  assert.equal(fix.title, 'Remove redundant include');
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  assert.ok(!TextDocument.applyEdits(document, fix.edit.changes[uri]).includes('./z.thrift'));
+  const edits = await connection.sendRequest('moonbitThrift/organizeIncludes', { uri });
+  assert.equal(TextDocument.applyEdits(document, edits),
+    'include "a.thrift"\ninclude "z.thrift"\nstruct Use { 1: z.Z value }\n');
 });
 
 test('LSP includes and imported req/resp resolve unopened files with spaces and UTF-16 ranges', { timeout: 15000 }, async (t) => {

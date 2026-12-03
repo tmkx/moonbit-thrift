@@ -74,8 +74,8 @@ fn Parser::expect(self : Parser, text : String) -> Bool {
 
 ///|
 let definition_keywords : Array[String] = [
-  "include", "cpp_include", "namespace", "typedef", "const", "enum", "struct", "union",
-  "exception", "service", "senum", "php_namespace", "xsd_namespace",
+  "include", "cpp_include", "package", "namespace", "typedef", "const", "enum", "struct",
+  "union", "exception", "service", "interaction", "senum", "php_namespace", "xsd_namespace",
 ]
 
 ///|
@@ -99,7 +99,12 @@ fn is_reserved(text : String) -> Bool {
     | "map"
     | "void"
     | "oneway"
+    | "readonly"
+    | "idempotent"
     | "extends"
+    | "performs"
+    | "stream"
+    | "sink"
     | "throws"
     | "required"
     | "optional"
@@ -158,6 +163,13 @@ fn is_field_keyword(text : String) -> Bool {
     | "list"
     | "set"
     | "oneway"
+    | "readonly"
+    | "idempotent"
+    | "package"
+    | "interaction"
+    | "performs"
+    | "stream"
+    | "sink"
     | "async"
     | "typedef"
     | "struct"
@@ -182,7 +194,8 @@ fn Parser::starts_record_declaration(self : Parser) -> Bool {
     keyword == "exception" ||
     keyword == "enum" ||
     keyword == "senum" ||
-    keyword == "service") ||
+    keyword == "service" ||
+    keyword == "interaction") ||
     self.cursor + 2 >= self.tokens.length() {
     return false
   }
@@ -197,6 +210,7 @@ fn Parser::starts_record_declaration(self : Parser) -> Bool {
   if next == "xsd_all" &&
     keyword != "service" &&
     keyword != "enum" &&
+    keyword != "interaction" &&
     self.cursor + 3 < self.tokens.length() {
     return self.tokens[self.cursor + 3].text == "{"
   }
@@ -539,7 +553,7 @@ fn Parser::document(parser : Parser) -> Array[SyntaxNode] {
       continue
     }
     if parser.definition() is Some(node) {
-      if node.kind != Include && node.kind != Namespace {
+      if node.kind != Include && node.kind != Package && node.kind != Namespace {
         parser.check_name(
           names,
           node.name,

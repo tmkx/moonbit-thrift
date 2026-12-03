@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import type { CancellationToken, DiagnosticRelatedInformation } from 'vscode-languageserver/node';
 import type { CoreDiagnostic, CoreReference, CoreSymbol } from './core';
 import { documentKey, documentRange, type DocumentAnalysis } from './documents';
-import type { ReferenceResolver, ReferenceScope } from './navigation';
+import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { declarationCycles } from './declaration-cycles';
 import { ValueDiagnostics } from './value-diagnostics';
 
@@ -19,6 +19,68 @@ interface ServiceDeclaration {
 interface MethodDeclaration {
   service: ServiceDeclaration;
   method: CoreSymbol;
+}
+
+type AnnotationScope = 'Program' | 'Struct' | 'Union' | 'Exception' | 'ThrownException' | 'Field' |
+  'Typedef' | 'Service' | 'Interaction' | 'Function' | 'FunctionParameter' | 'EnumValue' | 'Const' | 'Enum';
+
+const annotationTargetScopes: Partial<Record<CoreSymbol['kind'], AnnotationScope>> = {
+  package: 'Program',
+  struct: 'Struct', union: 'Union', exception: 'Exception', field: 'Field', typedef: 'Typedef',
+  service: 'Service', interaction: 'Interaction', method: 'Function', parameter: 'FunctionParameter', throw: 'ThrownException',
+  enum: 'Enum', 'enum-member': 'EnumValue', const: 'Const',
+};
+
+function annotationTarget(scope: ReferenceScope, reference: CoreReference): CoreSymbol | undefined {
+  let target: CoreSymbol | undefined;
+  const visit = (symbols: readonly CoreSymbol[]): void => {
+    for (const symbol of symbols) {
+      if (symbol.span.start > reference.span.start || symbol.span.end < reference.span.end) continue;
+      if (symbol.selection.start >= reference.span.end) target = symbol;
+      visit(symbol.children);
+    }
+  };
+  visit(scope.analysis.symbols);
+  return target;
+}
+
+function annotationsOn(scope: ReferenceScope, symbol: CoreSymbol): CoreReference[] {
+  return scope.analysis.references.filter((reference) => reference.annotation && annotationTarget(scope, reference) === symbol);
+}
+
+async function annotationScopeInfo(
+  target: ResolvedReference,
+  resolver: ReferenceResolver,
+  cancellation: CancellationToken,
+  active = new Set<CoreSymbol>(),
+): Promise<{ scopes: Set<AnnotationScope>; transitive: boolean }> {
+  const scopes = new Set<AnnotationScope>();
+  let transitive = false;
+  if (active.has(target.symbol) || active.size >= 64) return { scopes, transitive };
+  active.add(target.symbol);
+  try {
+    for (const reference of annotationsOn(target.scope, target.symbol)) {
+      if (cancellation.isCancellationRequested) break;
+      const resolved = await resolver.resolve(target.scope, reference);
+      if (typeof resolved === 'string') continue;
+      const declaration = await resolver.underlyingDeclaration(resolved);
+      if (typeof declaration === 'string' || !isRecord(declaration.symbol)) continue;
+      const name = declaration.symbol.name as AnnotationScope | 'Transitive';
+      if (name === 'Transitive') {
+        transitive = true;
+        continue;
+      }
+      if (Object.values(annotationTargetScopes).includes(name as AnnotationScope) || name === 'Program') {
+        scopes.add(name as AnnotationScope);
+        continue;
+      }
+      const inherited = await annotationScopeInfo(declaration, resolver, cancellation, active);
+      if (inherited.transitive) for (const scope of inherited.scopes) scopes.add(scope);
+    }
+  } finally {
+    active.delete(target.symbol);
+  }
+  return { scopes, transitive };
 }
 
 async function serviceInheritance(root: ReferenceScope, resolver: ReferenceResolver, cancellation: CancellationToken): Promise<SemanticDiagnostic[]> {
@@ -150,10 +212,29 @@ export async function validateReferences(
   const values = new ValueDiagnostics(resolver, cancellation);
   const diagnostics: SemanticDiagnostic[] = [];
   if (source.document.uri.startsWith('file:')) {
+    const included = new Map<string, typeof root.analysis.includes[number]>();
     for (const entry of root.analysis.includes) {
       if (cancellation.isCancellationRequested) return [];
-      if (entry.path && !await resolver.include(root, entry.path)) {
+      const target = entry.path ? await resolver.include(root, entry.path) : undefined;
+      if (entry.path && !target) {
         diagnostics.push({ code: 'unresolved-include', message: `Cannot find include '${entry.path}'.`, span: entry.span });
+      } else if (target) {
+        const key = `${entry.prefix}:${documentKey(target.document.uri)}`;
+        const first = included.get(key);
+        if (first && (await resolver.includeTargets(root, entry.prefix)).targets.size === 1) {
+          diagnostics.push({
+            code: 'redundant-include',
+            message: `Include '${entry.path}' is redundant; the same file is already included as '${first.path}'.`,
+            span: entry.span,
+            severity: 'warning',
+            relatedInformation: [{
+              location: { uri: source.document.uri, range: documentRange(source.document, first.span) },
+              message: 'First include of this file.',
+            }],
+          });
+        } else {
+          included.set(key, entry);
+        }
       }
     }
   }
@@ -179,10 +260,42 @@ export async function validateReferences(
   for (const reference of root.analysis.references) {
     if (cancellation.isCancellationRequested) return [];
     const resolved = await resolver.resolve(root, reference);
-    if (resolved === 'unresolved' && !reference.annotation) {
+    if (resolved === 'unresolved') {
       diagnostics.push({
-        code: `unresolved-${reference.kind}`,
-        message: `Cannot resolve ${reference.kind} '${reference.name}'.`,
+        code: reference.annotation ? 'unresolved-annotation' : `unresolved-${reference.kind}`,
+        message: reference.annotation
+          ? `Cannot resolve annotation '${reference.name}'.`
+          : `Cannot resolve ${reference.kind} '${reference.name}'.`,
+        span: reference.span,
+      });
+    } else if (reference.annotation && typeof resolved !== 'string') {
+      const declaration = await resolver.underlyingDeclaration(resolved);
+      if (typeof declaration === 'string' || !isRecord(declaration.symbol)) {
+        diagnostics.push({
+          code: 'invalid-annotation-type',
+          message: `Annotation '${reference.name}' must resolve to a struct, union, or exception.`,
+          span: reference.span,
+        });
+        continue;
+      }
+      const target = annotationTarget(root, reference);
+      const targetScope = target && annotationTargetScopes[target.kind];
+      if (target && targetScope) {
+        const allowed = await annotationScopeInfo(declaration, resolver, cancellation);
+        if (allowed.scopes.size && !allowed.scopes.has(targetScope)) {
+          diagnostics.push({
+            code: 'invalid-annotation-scope',
+            message: `Annotation '${reference.name}' cannot be applied to a ${target.kind}; allowed scopes: ${[...allowed.scopes].join(', ')}.`,
+            span: reference.span,
+          });
+        }
+      }
+    } else if (typeof resolved !== 'string' && root.analysis.symbols.some((symbol) => symbol.kind === 'service' &&
+      symbol.children.some((child) => child.kind === 'performs' && child.type_span?.start === reference.span.start)) &&
+      resolved.symbol.kind !== 'interaction') {
+      diagnostics.push({
+        code: 'invalid-performs-type',
+        message: `'${reference.name}' is not an interaction.`,
         span: reference.span,
       });
     } else if (typeof resolved !== 'string' && reference.kind === 'value') {

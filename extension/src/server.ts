@@ -1,6 +1,8 @@
+import { fileURLToPath } from 'node:url';
 import {
   CancellationTokenSource,
   CodeActionKind,
+  CodeLensRefreshRequest,
   createConnection,
   FileChangeType,
   DidChangeConfigurationNotification,
@@ -29,23 +31,29 @@ import { planFileRename } from './file-rename';
 import { formatDocument, formatSelection } from './formatting';
 import { Navigation, ReferenceResolver } from './navigation';
 import { isFixableDiagnostic, quickFixes } from './quick-fixes';
+import { organizeIncludes } from './includes';
 import { ReferenceSearch } from './references';
 import { semanticTokenModifiers, semanticTokenTypes, semanticTokens, inlayHints } from './semantic';
 import { ServiceHierarchy } from './service-hierarchy';
 import { documentSelectionRanges, documentSymbols, WorkspaceSymbols } from './workspace-symbols';
+import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
 
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
 const openFiles = new Map<string, string>();
 const workspaceSymbols = new WorkspaceSymbols();
 const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; cancellation: CancellationTokenSource }>();
+const workspaceDiagnosticUris = new Set<string>();
+let workspaceDiagnosticsEnabled = false;
 const dependencies = new IncludeDependencies(scheduleDiagnostics);
 const store = new DocumentStore((uri) => documents.get(uri) ?? documents.get(openFiles.get(documentKey(uri)) ?? uri));
 const navigation = new Navigation(store, configuredDirectories);
 let workspaceFolders: string[] = [];
 let initialIncludePaths: string[] = [];
+let initialServiceCodeLens = true;
 let supportsConfiguration = false;
 let supportsConfigurationChanges = false;
+let supportsCodeLensRefresh = false;
 let supportsDefinitionLinks = false;
 let supportsTypeDefinitionLinks = false;
 let supportsDiagnosticRelatedInformation = false;
@@ -63,10 +71,12 @@ function configuredPaths(settings: { includePaths?: unknown } | undefined): stri
 connection.onInitialize((params) => {
   workspaceFolders = params.workspaceFolders?.map((folder) => folder.uri) ?? (params.rootUri ? [params.rootUri] : []);
   initialIncludePaths = configuredPaths(params.initializationOptions);
+  initialServiceCodeLens = params.initializationOptions?.serviceCodeLens !== false;
   workspaceFileEvents = params.initializationOptions?.workspaceFileEvents === true;
   if (workspaceFileEvents) workspaceSymbols.watch(workspaceFolders);
   supportsConfiguration = params.capabilities.workspace?.configuration === true;
   supportsConfigurationChanges = params.capabilities.workspace?.didChangeConfiguration?.dynamicRegistration === true;
+  supportsCodeLensRefresh = params.capabilities.workspace?.codeLens?.refreshSupport === true;
   supportsDefinitionLinks = params.capabilities.textDocument?.definition?.linkSupport === true;
   supportsTypeDefinitionLinks = params.capabilities.textDocument?.typeDefinition?.linkSupport === true;
   supportsDiagnosticRelatedInformation = params.capabilities.textDocument?.publishDiagnostics?.relatedInformation === true;
@@ -114,8 +124,8 @@ connection.onInitialize((params) => {
 
 connection.onInitialized(() => {
   if (supportsConfigurationChanges) {
-    void connection.client.register(DidChangeConfigurationNotification.type, { section: 'moonbitThrift.includePaths' }).catch((error) => {
-      connection.console.warn(`Failed to subscribe to include path changes: ${String(error)}`);
+    void connection.client.register(DidChangeConfigurationNotification.type, { section: 'moonbitThrift' }).catch((error) => {
+      connection.console.warn(`Failed to subscribe to MoonBit Thrift configuration changes: ${String(error)}`);
     });
   }
   if (supportsWorkspaceFolders) connection.workspace.onDidChangeWorkspaceFolders(({ added, removed }) => {
@@ -138,8 +148,8 @@ function clearPending(uri: string): void {
 function scheduleDiagnostics(uri: string): void {
   clearPending(uri);
   const cancellation = new CancellationTokenSource();
-  const timer = setTimeout(() => {
-    const document = documents.get(uri);
+  const timer = setTimeout(async () => {
+    const document = documents.get(uri) ?? (workspaceDiagnosticUris.has(uri) ? (await store.loadDisk(uri))?.document : undefined);
     if (!document) {
       clearPending(uri);
       return;
@@ -158,27 +168,36 @@ function refreshDiagnostics(): void {
 }
 
 connection.onDidChangeConfiguration(({ settings }) => {
-  if (!supportsConfiguration && settings?.moonbitThrift) initialIncludePaths = configuredPaths(settings.moonbitThrift);
+  if (!supportsConfiguration && settings?.moonbitThrift) {
+    initialIncludePaths = configuredPaths(settings.moonbitThrift);
+    initialServiceCodeLens = settings.moonbitThrift.codeLens?.serviceImplementations !== false;
+  }
   refreshDiagnostics();
+  if (supportsCodeLensRefresh) void connection.sendRequest(CodeLensRefreshRequest.type).catch((error) => {
+    connection.console.warn(`Failed to refresh CodeLens: ${String(error)}`);
+  });
 });
 
-async function publishDiagnostics(document: TextDocument, cancellation: CancellationToken): Promise<void> {
+async function publishDiagnostics(document: TextDocument, cancellation: CancellationToken): Promise<number> {
   const version = document.version;
-  const current = () => store.isCurrent(document, version, cancellation);
+  const opened = documents.get(document.uri);
+  const current = () => !cancellation.isCancellationRequested && (opened
+    ? store.isCurrent(document, version, cancellation)
+    : !documents.get(document.uri));
   const candidates = new Set<string>();
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, (uri) => {
-    if (!current()) return;
+    if (!current()) return 0;
     candidates.add(uri);
     dependencies.watch(document.uri, uri);
   });
   try {
     const analysis = store.analyze(document);
     const semantic = await validateReferences({ document, analysis }, resolver, cancellation);
-    if (!current()) return;
+    if (!current()) return 0;
     dependencies.keep(document.uri, candidates);
     void connection.sendDiagnostics({
       uri: document.uri,
-      version,
+      version: opened ? version : undefined,
       diagnostics: [...analysis.diagnostics, ...semantic].map((diagnostic: SemanticDiagnostic) => ({
         range: documentRange(document, diagnostic.span),
         message: diagnostic.message,
@@ -188,13 +207,14 @@ async function publishDiagnostics(document: TextDocument, cancellation: Cancella
         relatedInformation: supportsDiagnosticRelatedInformation ? diagnostic.relatedInformation : undefined,
       })),
     });
+    return analysis.diagnostics.length + semantic.length;
   } catch (error) {
-    if (!current()) return;
+    if (!current()) return 0;
     dependencies.keep(document.uri, candidates);
     connection.console.error(`Failed to analyze ${document.uri}: ${String(error)}`);
     void connection.sendDiagnostics({
       uri: document.uri,
-      version,
+      version: opened ? version : undefined,
       diagnostics: [{
         range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
         severity: DiagnosticSeverity.Error,
@@ -203,10 +223,20 @@ async function publishDiagnostics(document: TextDocument, cancellation: Cancella
         message: 'Thrift analysis failed. See the MoonBit Thrift output for details.',
       }],
     });
+    return 1;
   }
 }
 
-documents.onDidOpen(({ document }) => openFiles.set(documentKey(document.uri), document.uri));
+function isWorkspaceThriftUri(uri: string): boolean {
+  if (!uri.startsWith('file:')) return false;
+  const path = fileURLToPath(uri);
+  return isThriftFile(path) && isWorkspacePath(path, workspaceFolders);
+}
+
+documents.onDidOpen(({ document }) => {
+  openFiles.set(documentKey(document.uri), document.uri);
+  if (workspaceDiagnosticsEnabled && isWorkspaceThriftUri(document.uri)) workspaceDiagnosticUris.add(document.uri);
+});
 documents.onDidChangeContent(({ document }) => {
   scheduleDiagnostics(document.uri);
   dependencies.changed(document.uri);
@@ -218,10 +248,55 @@ documents.onDidClose(({ document }) => {
   dependencies.keep(document.uri, new Set());
   dependencies.changed(document.uri);
   workspaceSymbols.changed([{ uri: document.uri, type: FileChangeType.Changed }]);
-  void connection.sendDiagnostics({ uri: document.uri, diagnostics: [] });
+  if (workspaceDiagnosticUris.has(document.uri)) scheduleDiagnostics(document.uri);
+  else void connection.sendDiagnostics({ uri: document.uri, diagnostics: [] });
 });
 
-connection.onDidChangeWatchedFiles(({ changes }) => workspaceSymbols.changed(changes));
+connection.onDidChangeWatchedFiles(({ changes }) => {
+  workspaceSymbols.changed(changes);
+  for (const change of changes) {
+    if (change.type === FileChangeType.Deleted && workspaceDiagnosticUris.delete(change.uri)) {
+      void connection.sendDiagnostics({ uri: change.uri, diagnostics: [] });
+    } else if (workspaceDiagnosticsEnabled && change.type === FileChangeType.Created && isWorkspaceThriftUri(change.uri)) {
+      workspaceDiagnosticUris.add(change.uri);
+      scheduleDiagnostics(change.uri);
+    } else if (workspaceDiagnosticUris.has(change.uri) && change.uri.startsWith('file:') && isThriftFile(fileURLToPath(change.uri))) {
+      scheduleDiagnostics(change.uri);
+    }
+  }
+});
+
+connection.onRequest('moonbitThrift/validateWorkspace', async (_params, cancellation) => {
+  const files = (await workspaceThriftFiles(workspaceFolders, documents.keys(), cancellation)).filter((uri) => uri.startsWith('file:'));
+  if (cancellation.isCancellationRequested) return { files: 0, diagnostics: 0 };
+  workspaceDiagnosticsEnabled = true;
+  const found = new Set(files);
+  for (const uri of workspaceDiagnosticUris) {
+    if (found.has(uri)) continue;
+    workspaceDiagnosticUris.delete(uri);
+    void connection.sendDiagnostics({ uri, diagnostics: [] });
+  }
+  let diagnostics = 0;
+  for (let index = 0; index < files.length && !cancellation.isCancellationRequested; index += 8) {
+    const batch = files.slice(index, index + 8);
+    for (const uri of batch) workspaceDiagnosticUris.add(uri);
+    diagnostics += (await Promise.all(batch.map(async (uri) => {
+      const loaded = await store.load(uri);
+      return loaded ? publishDiagnostics(loaded.document, cancellation) : 0;
+    }))).reduce((sum, count) => sum + count, 0);
+  }
+  return { files: files.length, diagnostics };
+});
+
+connection.onRequest('moonbitThrift/organizeIncludes', async ({ uri }: { uri: string }, cancellation) => {
+  const document = documents.get(uri);
+  if (!document || cancellation.isCancellationRequested) return [];
+  const version = document.version;
+  const source = { document, analysis: store.analyze(document) };
+  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
+  const edits = await organizeIncludes(source, resolver, cancellation);
+  return store.isCurrent(document, version, cancellation) ? edits : [];
+});
 
 connection.onWorkspaceSymbol(({ query }, cancellation) => workspaceSymbols.find(query, workspaceFolders, documents.keys(), store, cancellation));
 
@@ -389,9 +464,13 @@ connection.languages.typeHierarchy.onPrepare(({ textDocument, position }, cancel
 connection.languages.typeHierarchy.onSupertypes(({ item }, cancellation) => serviceHierarchy(cancellation).supertypes(item));
 connection.languages.typeHierarchy.onSubtypes(({ item }, cancellation) => serviceHierarchy(cancellation).subtypes(item));
 
-connection.onCodeLens(({ textDocument }) => {
+connection.onCodeLens(async ({ textDocument }) => {
   const document = documents.get(textDocument.uri);
   if (!document) return [];
+  const enabled = supportsConfiguration
+    ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift.codeLens.serviceImplementations' }) !== false
+    : initialServiceCodeLens;
+  if (!enabled) return [];
   return store.analyze(document).symbols.filter(({ kind }) => kind === 'service').map((symbol): CodeLens => ({
     range: documentRange(document, symbol.selection),
     data: { uri: document.uri, position: document.positionAt(symbol.selection.start), version: document.version },
@@ -407,6 +486,7 @@ connection.onCodeLensResolve(async (lens, cancellation) => {
     (name) => workspaceSymbols.referenceFiles('service', name, store, cancellation),
   );
   if (!store.isCurrent(document, data.version, cancellation)) return lens;
+  if (!locations.length) return { ...lens, command: undefined };
   return {
     ...lens,
     command: {

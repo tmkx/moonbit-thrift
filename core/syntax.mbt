@@ -5,6 +5,9 @@ pub(all) enum TypeExpr {
   List(TypeExpr)
   Set(TypeExpr)
   Map(TypeExpr, TypeExpr)
+  Stream(TypeExpr)
+  Sink(TypeExpr, TypeExpr?)
+  Response(Array[TypeExpr])
   Invalid
 }
 
@@ -15,6 +18,10 @@ fn TypeExpr::display(self : TypeExpr) -> String {
     List(item) => "list<\{item.display()}>"
     Set(item) => "set<\{item.display()}>"
     Map(key, value) => "map<\{key.display()}, \{value.display()}>"
+    Stream(item) => "stream<\{item.display()}>"
+    Sink(item, Some(final_)) => "sink<\{item.display()}, \{final_.display()}>"
+    Sink(item, None) => "sink<\{item.display()}>"
+    Response(items) => items.map(fn(item) { item.display() }).join(", ")
     Invalid => "?"
   }
 }
@@ -23,6 +30,7 @@ fn TypeExpr::display(self : TypeExpr) -> String {
 #derive(Debug, Eq)
 pub(all) enum NodeKind {
   Include
+  Package
   Namespace
   Typedef
   Const
@@ -33,6 +41,8 @@ pub(all) enum NodeKind {
   Union
   Exception
   Service
+  Interaction
+  Performs
   Method
   Field
   Parameter
@@ -43,6 +53,7 @@ pub(all) enum NodeKind {
 fn NodeKind::label(self : NodeKind) -> String {
   match self {
     Include => "include"
+    Package => "package"
     Namespace => "namespace"
     Typedef => "typedef"
     Const => "const"
@@ -52,6 +63,8 @@ fn NodeKind::label(self : NodeKind) -> String {
     Union => "union"
     Exception => "exception"
     Service => "service"
+    Interaction => "interaction"
+    Performs => "performs"
     Method => "method"
     Field => "field"
     Parameter => "parameter"
@@ -86,6 +99,7 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     reference_kind: match self.kind {
       Struct | Union | Exception | Enum | StringEnum | Typedef => Some("type")
       Service => Some("service")
+      Interaction => Some("type")
       Const => Some("value")
       _ => None
     },

@@ -66,14 +66,14 @@
           "name": "meta.const.thrift",
           "begin": "(?<![A-Za-z0-9_.])(const)(?![A-Za-z0-9_.])",
           "beginCaptures": { "1": { "name": "keyword.control.thrift" } },
-          "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service)(?![A-Za-z0-9_.]))",
+          "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|package|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service|interaction)(?![A-Za-z0-9_.]))",
           "patterns": [
             { "include": "#comments" },
             { "include": "#parentheses" },
             {
               "begin": "([A-Za-z_][A-Za-z0-9_.]*)",
               "beginCaptures": { "1": { "patterns": [{ "include": "#type-name" }] } },
-              "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service)(?![A-Za-z0-9_.]))|\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
+              "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|package|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service|interaction)(?![A-Za-z0-9_.]))|\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
               "endCaptures": { "1": { "name": "variable.other.constant.thrift" } },
               "applyEndPatternLast": true,
               "patterns": [{ "include": "#type-signature-tail" }]
@@ -84,14 +84,14 @@
           "name": "meta.typedef.thrift",
           "begin": "(?<![A-Za-z0-9_.])(typedef)(?![A-Za-z0-9_.])",
           "beginCaptures": { "1": { "name": "keyword.control.thrift" } },
-          "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service)(?![A-Za-z0-9_.]))",
+          "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|package|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service|interaction)(?![A-Za-z0-9_.]))",
           "patterns": [
             { "include": "#comments" },
             { "include": "#parentheses" },
             {
               "begin": "([A-Za-z_][A-Za-z0-9_.]*)",
               "beginCaptures": { "1": { "patterns": [{ "include": "#type-name" }] } },
-              "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service)(?![A-Za-z0-9_.]))|\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
+              "end": "(?=[=,;)}]|(?<![A-Za-z0-9_.])(?:include|cpp_include|package|namespace|php_namespace|xsd_namespace|const|typedef|struct|union|exception|enum|senum|service|interaction)(?![A-Za-z0-9_.]))|\\b([A-Za-z_][A-Za-z0-9_]*)\\b",
               "endCaptures": { "1": { "name": "entity.name.type.alias.thrift" } },
               "applyEndPatternLast": true,
               "patterns": [{ "include": "#type-signature-tail" }]
@@ -186,7 +186,7 @@
     },
     "services": {
       "name": "meta.service.thrift",
-      "begin": "(?<![A-Za-z0-9_.])(service)(?![A-Za-z0-9_.])",
+      "begin": "(?<![A-Za-z0-9_.])(service|interaction)(?![A-Za-z0-9_.])",
       "end": "(?<=\\})",
       "beginCaptures": {
         "1": { "name": "keyword.declaration.thrift" }
@@ -212,6 +212,13 @@
             { "include": "#comments" },
             { "include": "#strings" },
             { "include": "#structured-annotations" },
+            {
+              "match": "\\b(performs)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+              "captures": {
+                "1": { "name": "keyword.control.thrift" },
+                "2": { "name": "entity.name.type.thrift" }
+              }
+            },
             { "include": "#keywords" },
             { "include": "#parentheses" },
             { "include": "#method-signatures" },
@@ -225,7 +232,7 @@
     },
     "method-signatures": {
       "name": "meta.function.signature.thrift",
-      "begin": "\\b(?:(void|bool|byte|i8|i16|i32|i64|double|string|binary|uuid|slist|list|set|map)(?![A-Za-z0-9_.])|([A-Za-z_][A-Za-z0-9_.]*))",
+      "begin": "\\b(?:(void|bool|byte|i8|i16|i32|i64|double|string|binary|uuid|slist|list|set|map|stream|sink)(?![A-Za-z0-9_.])|([A-Za-z_][A-Za-z0-9_.]*))",
       "end": "\\b([A-Za-z_][A-Za-z0-9_]*)\\b|(?=\\})",
       "applyEndPatternLast": true,
       "beginCaptures": {
@@ -242,6 +249,7 @@
         { "include": "#structured-annotations" },
         { "include": "#type-parameters" },
         { "include": "#parentheses" },
+        { "include": "#types" },
         { "match": "\\bcpp_type\\b", "name": "keyword.control.thrift" }
       ]
     },
@@ -335,13 +343,13 @@
     "punctuation": { "match": "[{}\\[\\]()<>,;:=]", "name": "punctuation.separator.thrift" },
     "keywords": {
       "patterns": [{
-        "match": "(?<![A-Za-z0-9_.])(?:include|cpp_include|namespace|php_namespace|xsd_namespace|typedef|const|enum|senum|struct|union|exception|service|extends|oneway|throws|required|optional|cpp_type|xsd_all|xsd_optional|xsd_nillable|xsd_attrs)(?![A-Za-z0-9_.])",
+        "match": "(?<![A-Za-z0-9_.])(?:include|cpp_include|package|namespace|php_namespace|xsd_namespace|typedef|const|enum|senum|struct|union|exception|service|interaction|extends|performs|oneway|readonly|idempotent|throws|required|optional|cpp_type|xsd_all|xsd_optional|xsd_nillable|xsd_attrs)(?![A-Za-z0-9_.])",
         "name": "keyword.control.thrift"
       }]
     },
     "types": {
       "patterns": [{
-        "match": "(?<![A-Za-z0-9_.])(?:void|bool|byte|i8|i16|i32|i64|double|string|binary|uuid|slist|list|set|map)(?![A-Za-z0-9_.])",
+        "match": "(?<![A-Za-z0-9_.])(?:void|bool|byte|i8|i16|i32|i64|double|string|binary|uuid|slist|list|set|map|stream|sink)(?![A-Za-z0-9_.])",
         "name": "storage.type.thrift"
       }]
     },

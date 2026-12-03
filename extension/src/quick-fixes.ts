@@ -4,6 +4,7 @@ import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnosti
 import { isDeclarationName, type Span } from './core';
 import { documentEol, documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
 import { fieldKeyNameSpan, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
+import { redundantIncludeEdit } from './includes';
 import { workspaceThriftFiles } from './workspace';
 
 function edit({ document }: DocumentAnalysis, span: Span, newText: string): TextEdit {
@@ -12,8 +13,8 @@ function edit({ document }: DocumentAnalysis, span: Span, newText: string): Text
 
 export function isFixableDiagnostic(diagnostic: Diagnostic): boolean {
   return diagnostic.source === 'moonbit-thrift' && (diagnostic.code === 'unresolved-type' || diagnostic.code === 'unresolved-service' ||
-    diagnostic.code === 'unresolved-value' || diagnostic.code === 'unresolved-include' || diagnostic.code === 'unknown-record-field' ||
-    diagnostic.code === 'optional-rpc-parameter');
+    diagnostic.code === 'unresolved-value' || diagnostic.code === 'unresolved-annotation' || diagnostic.code === 'unresolved-include' || diagnostic.code === 'unknown-record-field' ||
+    diagnostic.code === 'optional-rpc-parameter' || diagnostic.code === 'redundant-include');
 }
 
 function editDistance(left: string, right: string): number {
@@ -67,6 +68,12 @@ export async function quickFixes(
     if (!isFixableDiagnostic(diagnostic)) continue;
     const start = document.offsetAt(diagnostic.range.start);
     const end = document.offsetAt(diagnostic.range.end);
+    if (diagnostic.code === 'redundant-include') {
+      const removal = redundantIncludeEdit(source, { start, end });
+      if (removal) actions.push({ title: 'Remove redundant include', kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
+        edit: { changes: { [document.uri]: [removal] } } });
+      continue;
+    }
     if (diagnostic.code === 'optional-rpc-parameter') {
       if (!analysis.diagnostics.some((item) => item.code === diagnostic.code && item.span.start === start && item.span.end === end)) continue;
       const text = document.getText();
@@ -115,16 +122,23 @@ export async function quickFixes(
       continue;
     }
     const ref = scope.referenceStartingAt(start);
-    if (!ref || ref.span.end !== end || diagnostic.code !== `unresolved-${ref.kind}` || scope.find(ref.kind, ref.name)) continue;
+    const unresolvedCode = ref?.annotation ? 'unresolved-annotation' : `unresolved-${ref?.kind}`;
+    if (!ref || ref.span.end !== end || diagnostic.code !== unresolvedCode || scope.find(ref.kind, ref.name)) continue;
     const createIn = ref.imported ? await resolver.importedScope(scope, ref) : scope;
     if (typeof createIn === 'string') continue;
     const isThrow = analysis.symbols.some((symbol) => symbol.kind === 'service' && symbol.children.some((method) =>
       method.children.some((field) => field.kind === 'throw' && field.type_span?.start === start)));
-    const declaration = ref.kind === 'service' ? 'service' : isThrow ? 'exception' : 'struct';
+    const isPerforms = analysis.symbols.some((symbol) => symbol.kind === 'service' &&
+      symbol.children.some((child) => child.kind === 'performs' && child.type_span?.start === start));
+    const declaration = ref.kind === 'service' ? 'service' : isPerforms ? 'interaction' : isThrow ? 'exception' : 'struct';
     const canUse = async (target: ReferenceScope | undefined, name: string): Promise<boolean> => {
       if (!target) return false;
       const symbol = target.find(ref.kind, name);
-      return !!symbol && (!isThrow || await resolver.isExceptionType(target, symbol) === true);
+      if (!symbol || (isThrow && await resolver.isExceptionType(target, symbol) !== true)) return false;
+      if (isPerforms && symbol.kind !== 'interaction') return false;
+      if (!ref.annotation) return true;
+      const declaration = await resolver.underlyingDeclaration({ scope: target, symbol, span: ref.span });
+      return typeof declaration !== 'string' && ['struct', 'union', 'exception'].includes(declaration.symbol.kind);
     };
     const candidates: CodeAction[] = [];
     const name = ref.imported?.name ?? ref.name;
@@ -134,7 +148,12 @@ export async function quickFixes(
     const suggest = async (target: ReferenceScope, qualifier = ''): Promise<void> => {
       const names: string[] = [];
       for (const entry of referenceEntries(target.analysis.symbols)) {
-        if (entry.kind !== ref.kind || (isThrow && !await resolver.isExceptionType(target, entry.symbol))) continue;
+        if (entry.kind !== ref.kind || (isThrow && !await resolver.isExceptionType(target, entry.symbol)) ||
+            (isPerforms && entry.symbol.kind !== 'interaction')) continue;
+        if (ref.annotation) {
+          const declaration = await resolver.underlyingDeclaration({ scope: target, symbol: entry.symbol, span: ref.span });
+          if (typeof declaration === 'string' || !['struct', 'union', 'exception'].includes(declaration.symbol.kind)) continue;
+        }
         names.push(entry.name);
       }
       const replacement = closestName(name, names);

@@ -22,7 +22,8 @@ function symbolToken(symbol: CoreSymbol): { type: TokenType; modifiers?: TokenMo
   switch (symbol.kind) {
     case 'typedef': case 'struct': case 'union': case 'exception': return { type: 'type' };
     case 'enum': return { type: 'enum', modifiers: symbol.detail === 'senum' ? ['deprecated'] : undefined };
-    case 'service': return { type: 'interface' };
+    case 'service': case 'interaction': return { type: 'interface' };
+    case 'performs': return { type: 'interface' };
     case 'method': return { type: 'method' };
     case 'field': case 'throw': return { type: 'property' };
     case 'parameter': return { type: 'parameter' };

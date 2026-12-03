@@ -10,6 +10,7 @@ priv enum CompletionSite {
   AfterParameters
   ServiceHeader
   ParentService(String)
+  InteractionType
   IncludePath
   CppIncludePath
   AnnotationType
@@ -221,6 +222,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     Some(TopLevel) => ("keyword", definition_keywords, "")
     Some(ServiceHeader) => ("keyword", ["extends"], "")
     Some(ParentService(name)) => ("service", [], name)
+    Some(InteractionType) => ("interaction", [], "")
     Some(AnnotationType) => ("annotation", [], "")
     Some(NamespaceScope) =>
       (
@@ -235,9 +237,17 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     Some(Type) => ("type", [], "")
     Some(FieldType) => ("type", ["required", "optional"], "")
     Some(ThrowType) => ("exception", [], "")
-    Some(ReturnType) => ("type", ["void"], "")
-    Some(MethodStart) => ("type", ["void", "oneway"], "")
-    Some(AfterParameters) => ("type", ["void", "oneway", "throws"], "")
+    Some(ReturnType) => ("type", ["void", "stream", "sink"], "")
+    Some(MethodStart) =>
+      (
+        "type",
+        [
+          "void", "oneway", "readonly", "idempotent", "stream", "sink", "performs",
+        ],
+        "",
+      )
+    Some(AfterParameters) =>
+      ("type", ["void", "oneway", "readonly", "idempotent", "throws"], "")
     _ => return None
   }
   let keywords = if kind == "type" {

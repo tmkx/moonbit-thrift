@@ -181,19 +181,91 @@ fn Parser::fields(
 }
 
 ///|
+fn Parser::streaming_type(self : Parser) -> (TypeExpr, Array[SyntaxNode]) {
+  let keyword = self.bump()
+  ignore(self.expect("<"))
+  let item = self.type_expr(0)
+  let children = if self.take("throws") && self.expect("(") {
+    self.fields(")", Throw)
+  } else {
+    []
+  }
+  let final_ = if keyword.text == "sink" && self.take(",") {
+    let value = self.type_expr(0)
+    if self.take("throws") && self.expect("(") {
+      for child in self.fields(")", Throw) {
+        children.push(child)
+      }
+    }
+    Some(value)
+  } else {
+    None
+  }
+  ignore(self.expect(">"))
+  (
+    if keyword.text == "stream" {
+      Stream(item)
+    } else {
+      Sink(item, final_)
+    },
+    children,
+  )
+}
+
+///|
+fn Parser::return_clause(self : Parser) -> (TypeExpr, Array[SyntaxNode]) {
+  let types : Array[TypeExpr] = []
+  let children : Array[SyntaxNode] = []
+  if self.take("void") {
+    types.push(Named("void"))
+  } else if self.at("stream") || self.at("sink") {
+    let (type_, nested) = self.streaming_type()
+    types.push(type_)
+    for child in nested {
+      children.push(child)
+    }
+  } else {
+    types.push(self.type_expr(0))
+  }
+  while self.take(",") {
+    if self.at("stream") || self.at("sink") {
+      let (type_, nested) = self.streaming_type()
+      types.push(type_)
+      for child in nested {
+        children.push(child)
+      }
+    } else {
+      self.error(
+        "expected-streaming-type", "Expected a stream or sink return type.",
+      )
+      break
+    }
+  }
+  (if types.length() == 1 { types[0] } else { Response(types) }, children)
+}
+
+///|
 fn Parser::parse_method(self : Parser) -> SyntaxNode {
   let (start, documentation) = self.documented_start()
-  let is_oneway = self.take("oneway")
+  let qualifier = self.current().text
+  let is_oneway = qualifier == "oneway"
+  if is_oneway || qualifier == "readonly" || qualifier == "idempotent" {
+    ignore(self.bump())
+  }
   self.complete(ReturnType)
-  let (type_, nonvoid_return) = if self.take("void") {
-    (Named("void"), None)
-  } else if is_oneway {
-    self.root_type()
+  let return_start = self.current().span.start
+  let (type_, children) = self.return_clause()
+  let nonvoid_return = if is_oneway && type_ != Named("void") {
+    Some({ start: return_start, end: self.last_end, })
   } else {
-    (self.type_expr(0), None)
+    None
   }
   let name = self.identifier()
-  let children = if self.expect("(") { self.fields(")", Parameter) } else { [] }
+  if self.expect("(") {
+    for child in self.fields(")", Parameter) {
+      children.push(child)
+    }
+  }
   self.complete(AfterParameters)
   let throws_start = self.current().span.start
   let mut throws_clause = None
@@ -226,6 +298,35 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
   } else {
     node
   }
+}
+
+///|
+fn Parser::parse_performs(self : Parser) -> SyntaxNode {
+  let (start, documentation) = self.documented_start()
+  ignore(self.take("performs"))
+  self.complete(InteractionType)
+  let name = self.qualified()
+  if name.text != "<missing>" && !name.text.has_suffix(".") {
+    self.references.push({
+      name: name.text,
+      kind: "type",
+      span: name.span,
+      imported: None,
+      value_context: None,
+      value_qualifier: None,
+      annotation: None,
+    })
+  }
+  self.separator()
+  self.node(
+    Performs,
+    start,
+    name,
+    Some(Named(name.text)),
+    [],
+    documentation~,
+    type_span=Some(name.span),
+  )
 }
 
 ///|
@@ -281,6 +382,17 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       } else {
         None
       }
+    }
+    "package" => {
+      let name = self.current()
+      if name.kind == Quoted {
+        self.string_literal()
+      } else if !self.at(";") {
+        self.error("expected-package", "Expected a package string or ';'.")
+      }
+      self.separator()
+      let documentation = self.documented_separator(documentation)
+      Some(self.node(Package, start, name, None, [], documentation~))
     }
     "namespace" => {
       let before = self.diagnostics.length()
@@ -466,10 +578,11 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       }
       Some(self.node(kind, start, name, None, children, documentation~))
     }
-    "service" => {
+    "service" | "interaction" => {
+      let interaction = keyword.text == "interaction"
       let name = self.identifier()
       self.complete(ServiceHeader)
-      let (parent, type_span) = if self.take("extends") {
+      let (parent, type_span) = if !interaction && self.take("extends") {
         self.complete(ParentService(name.text))
         let base = self.qualified()
         if base.text != "<missing>" && !base.text.has_suffix(".") {
@@ -496,7 +609,11 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
               !self.at("}") &&
               !is_definition(self.current().text) {
           let before = self.cursor
-          let operation = self.parse_method()
+          let operation = if !interaction && self.at("performs") {
+            self.parse_performs()
+          } else {
+            self.parse_method()
+          }
           if operation.name != "<missing>" {
             self.check_name(
               names,
@@ -518,7 +635,11 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       let documentation = self.documented_separator(documentation)
       Some(
         self.node(
-          Service,
+          if interaction {
+            Interaction
+          } else {
+            Service
+          },
           start,
           name,
           parent,

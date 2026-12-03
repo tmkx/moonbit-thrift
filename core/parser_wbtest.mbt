@@ -36,6 +36,51 @@ test "typed syntax tree retains container types" {
 }
 
 ///|
+test "modern packages interactions performs and streaming methods" {
+  let source =
+    #|@scope.Program
+    #|package "example.dev/chat"
+    #|exception Failure {}
+    #|struct Message {}
+    #|struct Ack {}
+    #|interaction Chat {
+    #|  readonly stream<Message throws (1: Failure failure)> subscribe(1: i64 cursor)
+    #|}
+    #|service Api {
+    #|  performs Chat;
+    #|  idempotent Message, sink<Message throws (1: Failure input), Ack>, stream<Message> sync()
+    #|}
+  let result = analyze(source)
+  assert_eq(result.diagnostics.length(), 0)
+  assert_eq(result.symbols[0].kind, "package")
+  assert_eq(result.symbols[4].kind, "interaction")
+  assert_eq(result.symbols[4].children[0].detail, "stream<Message>")
+  assert_eq(
+    result.symbols[4].children[0].children.map(fn(child) { child.kind }),
+    ["throw", "parameter"],
+  )
+  assert_eq(result.symbols[5].children[0].kind, "performs")
+  assert_eq(
+    result.symbols[5].children[1].detail,
+    "Message, sink<Message, Ack>, stream<Message>",
+  )
+  assert_eq(
+    result.references.map(fn(reference) { (reference.kind, reference.name) }),
+    [
+      ("type", "scope.Program"),
+      ("type", "Message"),
+      ("type", "Failure"),
+      ("type", "Chat"),
+      ("type", "Message"),
+      ("type", "Message"),
+      ("type", "Failure"),
+      ("type", "Ack"),
+      ("type", "Message"),
+    ],
+  )
+}
+
+///|
 test "Apache FieldName keyword alternatives work after a field type" {
   let names = [
     "namespace", "cpp_include", "include", "void", "bool", "byte", "i8", "i16", "i32",

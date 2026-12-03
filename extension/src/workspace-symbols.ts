@@ -9,6 +9,7 @@ import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace
 
 const symbolKinds: Record<CoreSymbol['kind'], SymbolKind> = {
   include: SymbolKind.File,
+  package: SymbolKind.Package,
   namespace: SymbolKind.Namespace,
   typedef: SymbolKind.TypeParameter,
   const: SymbolKind.Constant,
@@ -18,6 +19,8 @@ const symbolKinds: Record<CoreSymbol['kind'], SymbolKind> = {
   union: SymbolKind.Struct,
   exception: SymbolKind.Class,
   service: SymbolKind.Interface,
+  interaction: SymbolKind.Interface,
+  performs: SymbolKind.Event,
   method: SymbolKind.Method,
   field: SymbolKind.Field,
   parameter: SymbolKind.Variable,
@@ -26,13 +29,22 @@ const symbolKinds: Record<CoreSymbol['kind'], SymbolKind> = {
 
 function documentSymbol(document: TextDocument, symbol: CoreSymbol): DocumentSymbol {
   return {
-    name: symbol.name,
+    name: outlineName(symbol),
     detail: symbol.detail,
     kind: symbolKinds[symbol.kind],
     range: documentRange(document, symbol.span),
     selectionRange: documentRange(document, symbol.selection),
     children: symbol.children.map((child) => documentSymbol(document, child)),
   };
+}
+
+function outlineName(symbol: CoreSymbol): string {
+  if (symbol.kind !== 'package') return symbol.name;
+  const quote = symbol.name[0];
+  if (symbol.name.length < 2 || (quote !== '"' && quote !== "'") || symbol.name.at(-1) !== quote) return 'package';
+  return symbol.name.slice(1, -1).replace(/\\([\\'"nrt])/g, (_match, escaped: string) => ({
+    '\\': '\\', "'": "'", '"': '"', n: '\n', r: '\r', t: '\t',
+  })[escaped] ?? _match);
 }
 
 export function documentSymbols({ document, analysis }: DocumentAnalysis): DocumentSymbol[] {
@@ -88,7 +100,7 @@ export function documentSelectionRanges({ document, analysis }: DocumentAnalysis
 function indexing({ document, analysis }: DocumentAnalysis): SymbolInformation[] {
   const result: SymbolInformation[] = [];
   function add(symbol: CoreSymbol, containerName?: string): void {
-    if (symbol.kind === 'include' || symbol.kind === 'namespace' || symbol.name === '<missing>') return;
+    if (symbol.kind === 'include' || symbol.kind === 'package' || symbol.kind === 'namespace' || symbol.name === '<missing>') return;
     result.push({ name: symbol.name, kind: symbolKinds[symbol.kind], containerName,
       location: { uri: document.uri, range: documentRange(document, symbol.selection) } });
     for (const child of symbol.children) add(child, containerName ? `${containerName}.${symbol.name}` : symbol.name);

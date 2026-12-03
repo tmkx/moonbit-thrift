@@ -183,3 +183,26 @@ test('TextMate highlights legacy types and does not mistake structured annotatio
   assertNotMethod(source, 'notAMethod');
   assertMethod(source, 'run(');
 });
+
+test('TextMate highlights packages interactions performs and streaming methods', () => {
+  const source = [
+    'package "example.dev/chat"',
+    'struct Message {}',
+    'interaction Chat {',
+    '  readonly stream<Message> follow()',
+    '}',
+    'service Api {',
+    '  performs Chat;',
+    '  idempotent Message, sink<Message, Message>, stream<Message> sync()',
+    '}',
+  ].join('\n');
+  for (const keyword of ['package', 'interaction', 'performs', 'readonly', 'idempotent']) {
+    assert.ok(scopesAt(source, keyword).includes('keyword.control.thrift') ||
+      scopesAt(source, keyword).includes('keyword.declaration.thrift'), keyword);
+  }
+  for (const type of ['stream<Message', 'sink<Message']) assert.ok(scopesAt(source, type).includes('storage.type.thrift'));
+  assert.ok(scopesAt(source, 'Chat;').includes('entity.name.type.thrift'));
+  assertMethod(source, 'follow()');
+  assertMethod(source, 'sync()');
+  assertNotMethod(source, 'Message, sink');
+});

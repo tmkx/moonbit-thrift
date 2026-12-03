@@ -4,8 +4,8 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 
 ## Features
 
-- Parses `include`, `cpp_include`, `namespace`, `typedef`, `const`, `enum`, `struct`, `union`, `exception`, and `service` declarations.
-- Supports primitive types, nested containers, field defaults, method parameters, `throws`, `extends`, `oneway`, and traditional annotations.
+- Parses `include`, `cpp_include`, `package`, `namespace`, `typedef`, `const`, `enum`, `struct`, `union`, `exception`, `service`, and `interaction` declarations.
+- Supports primitive types, nested containers, field defaults, method parameters, `throws`, `extends`, `performs`, `oneway`, `readonly`, `idempotent`, streaming and sink returns, and traditional annotations.
 - Highlights service method names, including signatures with qualified return types, nested containers, multiline declarations, and RPC annotations.
 - Uses consistent custom type highlighting for return types, parameters, record fields, and nested container types.
 - Handles all three comment styles, single- and double-quoted strings, floating-point numbers, hexadecimal integers, and legacy `cpp_type` / XSD syntax. For thriftgo compatibility, it also recognizes explicit `0o` octal constants and enum values, but not octal field IDs; a leading zero alone does not change the decimal radix.
@@ -21,7 +21,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Adds semantic highlighting for resolved declarations and references, inferred field ID and enum value hints, and service type hierarchies.
 - Suggests conservative spelling corrections for unresolved symbols and unknown record fields.
 
-The parser and highlighter support legacy `senum`, `slist`, `php_namespace` and `xsd_namespace`, as well as structured `@Annotation` and `@module.Annotation{key = value}` before declarations and members. Traditional parenthesized annotations are unchanged. For structured annotations, use completion or auto-import on the annotation name, Go to Definition to open its declaration, and completion inside `{…}` for field names. When the annotation type resolves to a record, the extension checks unknown fields, duplicate fields, and field values; unknown annotation names are left unverified. Legacy `slist` values are checked as lists of strings, and `senum` values offer their declared strings as completion candidates and participate in value type checking.
+The parser and highlighter support modern fbthrift syntax including `package`, `interaction`, `performs`, `readonly`, `idempotent`, `stream`, and `sink`, plus legacy `senum`, `slist`, `php_namespace`, and `xsd_namespace`. They also support structured `@Annotation` and `@module.Annotation{key = value}` before declarations and members. Traditional parenthesized annotations are unchanged. For structured annotations, use completion or auto-import on the annotation name, Go to Definition to open its declaration, and completion inside `{…}` for field names. The annotation must resolve to a record. The extension checks unknown and duplicate fields, field values, and fbthrift annotation scopes such as `Struct`, `Field`, and `Function`; composed scope annotations marked with `Transitive` are followed. Unknown annotation names and annotations used on an unsupported target are reported. Legacy `slist` values are checked as lists of strings, and `senum` values offer their declared strings as completion candidates and participate in value type checking.
 
 ## Installation
 
@@ -79,7 +79,7 @@ Use **Go to Type Definition** on a type name, constant declaration or use, RPC m
 
 Use **Go to Implementation** on a service declaration or a service name in an `extends` clause to find services that inherit from it. Results include direct and indirect descendants in the workspace and open buffers, nearest first. This searches Thrift declarations, not generated source code.
 
-Services also participate in VS Code's **Show Type Hierarchy** view. Supertypes follow the resolved `extends` declaration, while subtypes list direct children and can be expanded independently. A CodeLens above each service shows its implementation count and opens the same descendant list.
+Services also participate in VS Code's **Show Type Hierarchy** view. Supertypes follow the resolved `extends` declaration, while subtypes list direct children and can be expanded independently. A CodeLens above each service with at least one descendant shows its implementation count and opens the same descendant list. Set `moonbitThrift.codeLens.serviceImplementations` to `false` to hide these lenses.
 
 ## Intelligent Completion
 
@@ -112,6 +112,8 @@ Enum values outside the signed 32-bit range are errors, including implicit value
 Constant initializers and field defaults are checked for primitive literal types, signed integer bounds, the finite range of `double`, and the shapes and contents of `list`, `set`, and `map` literals. When a value comes from a constant reference, the extension checks both its declared scalar type and underlying value, including across files and through chains of constants. This catches invalid boolean-to-number and binary-to-string references without rejecting Thrift's accepted direct boolean literals, numeric conversions, or string-to-binary references. Referenced container types are compared as well, so incompatible element types are diagnosed even for empty containers. Numeric conversions still use the existing value and range checks. Diagnostics point at the incompatible literal or reference. Unresolved types are not checked further. Constant cycles are reported only at references that participate in the cycle, including inside containers and across files. `struct`, `union`, and `exception` values must be record literals (`{...}`), including through typedefs and inside containers. Record literals report invalid, unknown, and duplicate keys and check each known field value against its declared type. Field keys may be quoted strings or bare names; omitted fields are not diagnosed. In `map` literals with string, binary, signed integer, double, boolean, or enum keys, duplicate keys are marked and linked to the first occurrence. Equivalent spellings such as `1` and `0x1` count as the same key, as do enum members and integer literals with the same value. Double keys are compared as 64-bit floating-point values, so `1`, `1.0`, and `1.0e0` are equal. Boolean keys treat `true` and `1`, and `false` and `0`, as equivalent. Named `const` keys are resolved through local and included declarations and constant chains before comparison. Cyclic or invalid keys stay unverified.
 
 Include diagnostics use the same search paths as navigation and refresh when an included file changes on disk or in an unsaved editor. If an include cannot be found, its path is flagged. When a prefix resolves to different files, such as `a/common.thrift` and `b/common.thrift`, diagnostics point to the conflicting paths and link them together. Different spellings that resolve to the same file, such as `types.thrift` and `./types.thrift`, share one destination. Neither issue is repeated on references using the affected prefix.
+
+Live diagnostics cover open files. Run **Thrift: Validate Workspace** from the Command Palette to validate unopened `.thrift` files as well. Those diagnostics remain available after editors close and stay current when tracked files are created, changed, or deleted for the rest of the language-server session. Running the command again reconciles the complete workspace and reports the number of files and diagnostics.
 
 A record-typed constant cannot be assigned to a different record type, even if the two records have identical fields. This also applies to record types inside lists, sets, and maps. Typedefs of the same record remain compatible.
 
@@ -146,6 +148,8 @@ Use VS Code's **Expand Selection** to select an identifier or basic type, its qu
 ## Formatting
 
 Use **Format Document** to normalize indentation, spacing, and declaration and member line breaks. **Format Selection** formats complete declarations or members wholly inside the selection without changing other text. The formatter respects VS Code’s tabs or spaces setting, preserves comments, string literals, and existing commas and semicolons, and leaves documents with syntax errors unchanged.
+
+Use **Thrift: Organize Includes** to sort consecutive groups of plain `include` lines and remove duplicate paths that use the same prefix and resolve to the same file. The command deliberately leaves groups containing comments or other statements untouched, so it does not move documentation or change ambiguous include prefixes.
 
 ## Quick Fixes
 

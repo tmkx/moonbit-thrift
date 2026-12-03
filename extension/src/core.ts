@@ -14,8 +14,8 @@ export interface Span {
 }
 
 export type SymbolKind =
-  | 'include' | 'namespace' | 'typedef' | 'const' | 'enum' | 'enum-member'
-  | 'struct' | 'union' | 'exception' | 'service' | 'method' | 'field'
+  | 'include' | 'package' | 'namespace' | 'typedef' | 'const' | 'enum' | 'enum-member'
+  | 'struct' | 'union' | 'exception' | 'service' | 'interaction' | 'performs' | 'method' | 'field'
   | 'parameter' | 'throw';
 
 export interface CoreDiagnostic {
@@ -114,7 +114,7 @@ export interface HoverQuery {
 }
 
 export interface CompletionQuery {
-  kind: 'keyword' | ReferenceKind | 'include' | 'cpp-include' | 'map-key' | 'exception' | 'annotation' | 'namespace';
+  kind: 'keyword' | ReferenceKind | 'include' | 'cpp-include' | 'map-key' | 'exception' | 'annotation' | 'interaction' | 'namespace';
   keywords: string[];
   prefix: string;
   qualifier?: string | null;

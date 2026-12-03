@@ -18,6 +18,7 @@ const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   union: CompletionItemKind.Struct,
   exception: CompletionItemKind.Class,
   service: CompletionItemKind.Interface,
+  interaction: CompletionItemKind.Interface,
 };
 
 async function includePaths(
@@ -112,7 +113,7 @@ export async function complete(
     if (query.quote) return [];
   }
   const queryKind = query.kind === 'map-key' ? 'value'
-    : query.kind === 'exception' || query.kind === 'annotation' ? 'type' : query.kind;
+    : query.kind === 'exception' || query.kind === 'annotation' || query.kind === 'interaction' ? 'type' : query.kind;
   const items = new Map<string, CompletionItem>();
   function add(label: string, kind: CompletionItemKind, documentation?: string): void {
     if (!label.toLowerCase().startsWith(prefix) || items.has(label) || (query.qualifier && !label.startsWith(query.qualifier))) return;
@@ -145,6 +146,7 @@ export async function complete(
         const declaration = await resolver.underlyingDeclaration({ scope: target, symbol: entry.symbol, span: entry.symbol.selection });
         if (typeof declaration === 'string' || !isRecord(declaration.symbol)) continue;
       }
+      if (query.kind === 'interaction' && entry.symbol.kind !== 'interaction') continue;
       if (entry.enumOwner && expectedEnum && entry.enumOwner !== expectedEnum) continue;
       if (queryKind === 'value' && expected) {
         const actual = entry.enumOwner
@@ -188,7 +190,7 @@ export async function completeImports(
   cancellation: CancellationToken,
 ): Promise<CompletionItem[]> {
   const { document, analysis } = source;
-  const referenceKind = query.kind === 'exception' || query.kind === 'annotation' ? 'type'
+  const referenceKind = query.kind === 'exception' || query.kind === 'annotation' || query.kind === 'interaction' ? 'type'
     : query.kind === 'map-key' && !query.quote ? 'value' : query.kind;
   if ((referenceKind !== 'type' && referenceKind !== 'service' && referenceKind !== 'value') || !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
   if (query.kind === 'map-key' && query.value_context) {
@@ -246,6 +248,10 @@ export async function completeImports(
       const resolved = target && declaration
         ? await resolver.underlyingDeclaration({ scope: target, symbol: declaration, span: declaration.selection }) : undefined;
       if (!resolved || typeof resolved === 'string' || !isRecord(resolved.symbol)) continue;
+    }
+    if (query.kind === 'interaction') {
+      const target = await resolver.load(uri);
+      if (target?.find('type', symbol.name)?.kind !== 'interaction') continue;
     }
     const include = relative(from, path).split(sep).join('/');
     const key = `${include}:${label}`;

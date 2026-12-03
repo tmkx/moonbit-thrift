@@ -9,6 +9,16 @@
     "body": ["service ${1:Name} {", "  ${2:void} ${3:method}(${4:1: string argument})", "}"],
     "description": "Thrift service"
   },
+  "Interaction": {
+    "prefix": "interaction",
+    "body": ["interaction ${1:Name} {", "  ${2:void} ${3:method}(${4:1: string argument})", "}"],
+    "description": "Thrift interaction"
+  },
+  "Streaming Method": {
+    "prefix": "stream",
+    "body": "stream<${1:string}> ${2:method}(${3:1: string argument})",
+    "description": "Thrift streaming method"
+  },
   "Enum": {
     "prefix": "enum",
     "body": ["enum ${1:Name} {", "  ${2:VALUE} = ${3:0}", "}"],
