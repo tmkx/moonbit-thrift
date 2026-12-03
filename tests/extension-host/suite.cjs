@@ -105,6 +105,13 @@ exports.run = async () => {
     assert.equal(service.getText(), source.replace('types.thrift', 'nested/definitions.thrift').replaceAll('types.', 'definitions.'));
     const moved = await vscode.workspace.openTextDocument(movedUri);
     assert.equal(moved.getText(), types.replace('"base.thrift"', '"../base.thrift"'));
+    await mkdir(join(directory, 'outer'));
+    const folderMove = new vscode.WorkspaceEdit();
+    folderMove.renameFile(vscode.Uri.file(join(directory, 'nested')), vscode.Uri.file(join(directory, 'outer', 'deeper')));
+    assert.ok(await vscode.workspace.applyEdit(folderMove));
+    assert.equal(service.getText(), source.replace('types.thrift', 'outer/deeper/definitions.thrift').replaceAll('types.', 'definitions.'));
+    const relocated = await vscode.workspace.openTextDocument(vscode.Uri.file(join(directory, 'outer', 'deeper', 'definitions.thrift')));
+    assert.equal(relocated.getText(), types.replace('"base.thrift"', '"../../base.thrift"'));
     await vscode.window.showTextDocument(service);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     console.log('Extension host smoke test passed: activation, outline, definition, hover, completion, and dependent diagnostics.');

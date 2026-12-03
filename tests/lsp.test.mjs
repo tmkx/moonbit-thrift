@@ -1175,7 +1175,10 @@ test('LSP safely updates bound references before a same-directory Thrift file re
     rootUri: pathToFileURL(root).href, initializationOptions: { includePaths: ['shared', 'fallback'] },
     capabilities: { workspace: { fileOperations: { willRename: true }, workspaceEdit: { documentChanges: true } } },
   });
-  assert.deepEqual(capabilities.workspace.fileOperations.willRename.filters, [{ scheme: 'file', pattern: { glob: '**/*.thrift', matches: 'file' } }]);
+  assert.deepEqual(capabilities.workspace.fileOperations.willRename.filters, [
+    { scheme: 'file', pattern: { glob: '**/*.thrift', matches: 'file' } },
+    { scheme: 'file', pattern: { glob: '**/*', matches: 'folder' } },
+  ]);
   await open(connection, uri, source, 4);
   const request = (newUri) => connection.sendRequest('workspace/willRenameFiles', { files: [{ oldUri, newUri }] });
   const messages = [];
@@ -1243,6 +1246,51 @@ test('LSP preserves incoming and outgoing includes when moving a Thrift file', {
   assert.equal((await definition(connection, uri, files.get(uri), 'User user'))[0].uri, newUri);
   assert.equal((await definition(connection, newUri, files.get(oldUri), 'Id id'))[0].uri, toUri('shared/base.thrift'));
   assert.equal((await definition(connection, newUri, files.get(oldUri), 'Id tenant'))[0].uri, toUri('legacy/ids.thrift'));
+});
+
+test('LSP plans directory and file moves together and rejects conflicting batches', { timeout: 15000 }, async (t) => {
+  const source = 'include "models/item.thrift"\ninclude "legacy/state.thrift"\nstruct Api { 1: item.Item item, 2: state.Status state }';
+  const item = 'include "id.thrift"\ninclude "../legacy/state.thrift"\ninclude "../common.thrift"\nstruct Item { 1: id.Id id, 2: state.Status state }';
+  const state = 'include "../models/id.thrift"\nstruct Status { 1: id.Id id }';
+  const root = await fixture(t, {
+    'api.thrift': source, 'models/item.thrift': item, 'models/id.thrift': 'typedef i64 Id',
+    'legacy/state.thrift': state, 'common.thrift': 'struct Common {}', 'archive/domain/marker': '',
+  });
+  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const { connection, diagnostics } = await startServer(t, {
+    rootUri: pathToFileURL(root).href,
+    capabilities: { workspace: { fileOperations: { willRename: true }, workspaceEdit: { documentChanges: true } } },
+  });
+  await open(connection, uri('api.thrift'), source);
+  const move = (stateName) => connection.sendRequest('workspace/willRenameFiles', { files: [
+    { oldUri: uri('models'), newUri: uri('archive/domain/models') },
+    { oldUri: uri('legacy/state.thrift'), newUri: uri(`archive/${stateName}.thrift`) },
+  ] });
+  const messages = [];
+  connection.onNotification('window/showMessage', ({ message }) => messages.push(message));
+  assert.equal(await move('item'), null);
+  assert.ok(messages.some((message) => message.includes("include prefix 'item'")));
+
+  const { documentChanges } = await move('state_v2');
+  const original = new Map([[uri('api.thrift'), source], [uri('models/item.thrift'), item], [uri('legacy/state.thrift'), state]]);
+  const next = new Map(documentChanges.map(({ textDocument, edits }) => [textDocument.uri, TextDocument.applyEdits(
+    TextDocument.create(textDocument.uri, 'thrift', textDocument.version ?? 0, original.get(textDocument.uri)), edits,
+  )]));
+  assert.deepEqual(next, new Map([
+    [uri('api.thrift'), source.replace('models/item.thrift', 'archive/domain/models/item.thrift').replace('legacy/state.thrift', 'archive/state_v2.thrift').replace('state.Status', 'state_v2.Status')],
+    [uri('models/item.thrift'), item.replace('../legacy/state.thrift', '../../state_v2.thrift').replace('../common.thrift', '../../../common.thrift').replace('state.Status', 'state_v2.Status')],
+    [uri('legacy/state.thrift'), state.replace('../models/id.thrift', 'domain/models/id.thrift')],
+  ]));
+  await rename(join(root, 'models'), join(root, 'archive/domain/models'));
+  await rename(join(root, 'legacy/state.thrift'), join(root, 'archive/state_v2.thrift'));
+  await open(connection, uri('archive/domain/models/item.thrift'), next.get(uri('models/item.thrift')));
+  await open(connection, uri('archive/state_v2.thrift'), next.get(uri('legacy/state.thrift')));
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri: uri('api.thrift'), version: 2 }, contentChanges: [{ text: next.get(uri('api.thrift')) }],
+  });
+  for (const [path, version] of [['api.thrift', 2], ['archive/domain/models/item.thrift', 1], ['archive/state_v2.thrift', 1]]) {
+    assert.deepEqual((await diagnostics((event) => event.uri === uri(path) && event.version === version)).diagnostics, []);
+  }
 });
 
 test('LSP finds includes by resolved file without counting indirect or C++ includes', { timeout: 15000 }, async (t) => {
