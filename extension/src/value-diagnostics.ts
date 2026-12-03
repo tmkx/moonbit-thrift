@@ -151,7 +151,7 @@ export class ValueDiagnostics {
     const boolKey = !expected.declaration && expected.type.name === 'bool';
     const doubleKey = !expected.declaration && expected.type.name === 'double';
     const bits = enumKey ? enumBits : integerBits.get(expected.type.name);
-    if (!boolKey && !doubleKey && expected.type.name !== 'string' && bits === undefined) return [];
+    if (!boolKey && !doubleKey && expected.type.name !== 'string' && expected.type.name !== 'binary' && bits === undefined) return [];
 
     const diagnostics: SemanticDiagnostic[] = [];
     const seen = new Map<string | bigint | number, Span>();

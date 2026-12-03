@@ -462,6 +462,7 @@ test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15
     'const maps.ByMode ENUMS = {maps.Mode.READY: 1, READY: 2, 0x6: 3, maps.Mode.START: 4, LocalMode.READY: 5}',
     'const maps.ByFlag FLAGS = {true: 1, +0x1: 2, false: 3, -0: 4}',
     'const maps.ByDouble DOUBLES = {1: 1, 1.0: 2, 1.0e0: 3, -0.0: 4, 0: 5, 1.5: 6}',
+    `const map<binary, i32> BYTES = {"same": 1, 'same': 2, "different": 3}`,
   ];
   const source = lines.join('\r\n');
   const root = await fixture(t, {
@@ -496,9 +497,10 @@ test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15
     ['duplicate-map-key', '1.0'],
     ['duplicate-map-key', '1.0e0'],
     ['duplicate-map-key', '0'],
+    ['duplicate-map-key', "'same'"],
   ]);
   assert.deepEqual(found.filter(({ code }) => code === 'duplicate-map-key').map(({ relatedInformation: [{ location }] }) => [location.uri, text(location.range)]),
-    ['"a\\t"', '"a\\t"', '1', '9007199254740993', '"x"', 'maps.Mode.READY', 'maps.Mode.READY', 'true', 'false', '1', '1', '-0.0'].map((key) => [uri, key]));
+    ['"a\\t"', '"a\\t"', '1', '9007199254740993', '"x"', 'maps.Mode.READY', 'maps.Mode.READY', 'true', 'false', '1', '1', '-0.0', '"same"'].map((key) => [uri, key]));
 });
 
 test('LSP checks the actual value of referenced constants across includes', { timeout: 15000 }, async (t) => {
