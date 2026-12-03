@@ -398,11 +398,11 @@ export class ReferenceResolver {
     return found ? found.declaration ?? 'builtin' : 'unverified';
   }
 
-  async underlyingType(scope: ReferenceScope, ref: CoreReference | undefined): Promise<ResolvedReference | 'builtin' | 'unverified'> {
-    if (!ref) return 'builtin';
-    if (ref.kind !== 'type') return 'unverified';
-    const target = await this.resolve(scope, ref);
-    return typeof target === 'string' ? 'unverified' : this.underlyingDeclaration(target);
+  async isExceptionType(scope: ReferenceScope, symbol: CoreSymbol): Promise<boolean | undefined> {
+    if (symbol.kind === 'exception') return true;
+    if (symbol.kind !== 'typedef' && symbol.kind !== 'throw') return false;
+    const type = await this.declaredType(scope, symbol);
+    return type && type.declaration?.symbol.kind === 'exception';
   }
 
   async expectedType(scope: ReferenceScope, context: ValueContext | null | undefined): Promise<ScopedType | undefined> {

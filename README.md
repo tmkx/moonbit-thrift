@@ -79,7 +79,7 @@ Use **Go to Implementation** on a service declaration or a service name in an `e
 
 ## Intelligent Completion
 
-Use **Trigger Suggest** to see keywords and types valid at the cursor. For example, in `list<...>` the extension suggests types, and after `extends` it suggests only services. Type `types.` to see declarations from an included `types.thrift`, including unsaved edits.
+Use **Trigger Suggest** to see keywords and types valid at the cursor. For example, in `list<...>` the extension suggests types, after `extends` it suggests services, and in `throws` it suggests exceptions and typedefs that resolve to exceptions. Type `types.` to see declarations from an included `types.thrift`, including unsaved edits.
 
 Inside an `include` string, the opening quote or `/` triggers folder and `.thrift` file suggestions. Completion searches relative to the current file and in `moonbitThrift.includePaths`. For a type or parent service not yet imported, workspace suggestions show the source path. Accepting one inserts the qualified name and adds the corresponding `include`. Existing includes take precedence; conflicting include prefixes are not suggested. Typing a qualifier already declared by an `include` skips the workspace auto-import search.
 
@@ -135,7 +135,7 @@ Use **Format Document** to normalize indentation, spacing, and declaration and m
 
 ## Quick Fixes
 
-On an unresolved type or service, open **Quick Fix** to create the declaration or add an include for a matching workspace declaration. The extension qualifies an unqualified reference when needed, can reuse an existing include, and creates an `exception` instead of a `struct` for a missing type used directly in `throws`. It does not offer a new include when its prefix overlaps an existing one.
+On an unresolved type or service, open **Quick Fix** to create the declaration or add an include for a matching workspace declaration. The extension qualifies an unqualified reference when needed and can reuse an existing include. It does not offer a new include when its prefix overlaps an existing one. In `throws`, it can use an exception or an alias to one, and creates an `exception` instead of a `struct` if you choose to create the missing type.
 
 ## Roadmap
 

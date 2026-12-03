@@ -146,13 +146,6 @@ export async function validateReferences(
   resolver: ReferenceResolver,
   cancellation: CancellationToken,
 ): Promise<SemanticDiagnostic[]> {
-  async function isException(scope: ReferenceScope, symbol: CoreSymbol): Promise<boolean | undefined> {
-    if (!symbol.type_span) return undefined;
-    const target = await resolver.underlyingType(scope, scope.referenceStartingAt(symbol.type_span.start));
-    if (target === 'unverified') return undefined;
-    return target !== 'builtin' && target.symbol.kind === 'exception';
-  }
-
   const root = resolver.scope(source);
   const values = new ValueDiagnostics(resolver, cancellation);
   const diagnostics: SemanticDiagnostic[] = [];
@@ -216,7 +209,7 @@ export async function validateReferences(
       }
       for (const field of method.children) {
         if (cancellation.isCancellationRequested) return [];
-        if (field.kind !== 'throw' || !field.type_span || await isException(root, field) !== false) continue;
+        if (field.kind !== 'throw' || !field.type_span || await resolver.isExceptionType(root, field) !== false) continue;
         diagnostics.push({ code: 'invalid-throws-type', message: `'${field.detail}' is not an exception type.`, span: field.type_span });
       }
     }

@@ -4,6 +4,7 @@ priv enum CompletionSite {
   TopLevel
   Type
   FieldType
+  ThrowType
   ReturnType
   MethodStart
   AfterParameters
@@ -166,6 +167,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     Some(ParentService(name)) => ("service", [], name)
     Some(Type) => ("type", [], "")
     Some(FieldType) => ("type", ["required", "optional"], "")
+    Some(ThrowType) => ("exception", [], "")
     Some(ReturnType) => ("type", ["void"], "")
     Some(MethodStart) => ("type", ["void", "oneway"], "")
     Some(AfterParameters) => ("type", ["void", "oneway", "throws"], "")

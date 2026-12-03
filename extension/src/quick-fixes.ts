@@ -1,17 +1,13 @@
 import { basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
-import { isDeclarationName, type CoreSymbol, type Span } from './core';
+import { isDeclarationName, type Span } from './core';
 import { documentEol, documentKey, documentRange, includeEdit, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
-import type { ReferenceResolver } from './navigation';
+import type { ReferenceResolver, ReferenceScope } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
 function edit({ document }: DocumentAnalysis, span: Span, newText: string): TextEdit {
   return { range: documentRange(document, span), newText };
-}
-
-function canUse(symbol: CoreSymbol | undefined, isThrow: boolean): boolean {
-  return !!symbol && (!isThrow || symbol.kind === 'exception');
 }
 
 export function isUnresolvedDiagnostic(diagnostic: Diagnostic): boolean {
@@ -42,6 +38,11 @@ export async function quickFixes(
     const isThrow = analysis.symbols.some((symbol) => symbol.kind === 'service' && symbol.children.some((method) =>
       method.children.some((field) => field.kind === 'throw' && field.type_span?.start === start)));
     const declaration = ref.kind === 'service' ? 'service' : isThrow ? 'exception' : 'struct';
+    const canUse = async (target: ReferenceScope | undefined, name: string): Promise<boolean> => {
+      if (!target) return false;
+      const symbol = target.find(ref.kind, name);
+      return !!symbol && (!isThrow || await resolver.isExceptionType(target, symbol) === true);
+    };
     const candidates: CodeAction[] = [];
     const name = ref.imported?.name ?? ref.name;
     const action = (title: string, target: DocumentAnalysis, edits: TextEdit[]): CodeAction => ({
@@ -53,7 +54,7 @@ export async function quickFixes(
       for (const prefix of scope.includesByPrefix.keys()) {
         if (qualified || !includePrefix.test(prefix)) continue;
         const target = await resolver.prefixTarget(scope, prefix);
-        if (typeof target !== 'string' && canUse(target.find(ref.kind, ref.name), isThrow)) {
+        if (typeof target !== 'string' && await canUse(target, ref.name)) {
           const qualifiedName = `${prefix}.${ref.name}`;
           if (!scope.find(ref.kind, qualifiedName) && !candidates.some((item) => item.title === `Use '${qualifiedName}'`)) {
             candidates.push(action(`Use '${qualifiedName}'`, source, [edit(source, ref.span, qualifiedName)]));
@@ -73,7 +74,7 @@ export async function quickFixes(
         const replacement = `${prefix}.${member}`;
         if (scope.find(ref.kind, replacement)) continue;
         const target = await resolver.load(uri);
-        if (!canUse(target?.find(ref.kind, member), isThrow)) continue;
+        if (!await canUse(target, member)) continue;
         const include = relative(from, path).split(sep).join('/');
         const edits = [includeEdit(source, include)];
         if (!qualified) edits.push(edit(source, ref.span, replacement));

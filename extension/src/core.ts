@@ -106,7 +106,7 @@ export interface HoverQuery {
 }
 
 export interface CompletionQuery {
-  kind: 'keyword' | ReferenceKind | 'include' | 'map-key';
+  kind: 'keyword' | ReferenceKind | 'include' | 'map-key' | 'exception';
   keywords: string[];
   prefix: string;
   span: Span;

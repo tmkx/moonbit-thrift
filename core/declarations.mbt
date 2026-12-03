@@ -46,7 +46,9 @@ fn Parser::field(
   } else {
     None
   }
-  self.complete(FieldType)
+  if kind != Throw {
+    self.complete(FieldType)
+  }
   let required = self.current().span
   let required_span = if self.take("required") {
     Some(required)
@@ -55,6 +57,7 @@ fn Parser::field(
     None
   }
   let (type_, type_span) = if kind == Throw {
+    self.complete(ThrowType)
     self.root_type()
   } else {
     (self.type_expr(0), None)
@@ -142,7 +145,7 @@ fn Parser::fields(
       ignore(self.bump())
     }
   }
-  self.complete(FieldType)
+  self.complete(if kind == Throw { ThrowType } else { FieldType })
   ignore(self.expect(close))
   fields
 }

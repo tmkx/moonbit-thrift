@@ -315,7 +315,7 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   const source = { document, analysis: store.analyze(document) };
   const items = await complete(source, offset, query, resolver, directories, cancellation);
   if (!store.isCurrent(document, version, cancellation)) return [];
-  const imported = await completeImports(source, query, workspaceSymbols, workspaceFolders, documents.keys(), store, cancellation);
+  const imported = await completeImports(source, query, workspaceSymbols, workspaceFolders, documents.keys(), store, resolver, cancellation);
   return store.isCurrent(document, version, cancellation) ? [...items, ...imported] : [];
 });
 

@@ -106,7 +106,9 @@ test('completion follows parser context and uses UTF-16 replacement spans', () =
   assert.ok(query('service API { oneway | }').keywords.includes('void'));
   assert.ok(query('service API { void get(|) }').keywords.includes('required'));
   assert.ok(query('service API { void get() th| }').keywords.includes('throws'));
-  assert.ok(query('service API { void get() throws (1: |) }').keywords.includes('string'));
+  const exception = query('service API { void get() throws (1: |) }');
+  assert.equal(exception.kind, 'exception');
+  assert.deepEqual(exception.keywords, []);
   assert.deepEqual(query('service API ex| {}').keywords, ['extends']);
   assert.equal(query('service API extends | {}').exclude, 'API');
   assert.equal(query('service API extends | {}').kind, 'service');

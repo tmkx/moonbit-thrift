@@ -1166,22 +1166,24 @@ test('LSP quick fixes add and qualify includes or create a declaration in the co
     'include "common.thrift" // keep',
     'const i32 CURRENT = common.v2.ACTIVE',
     'struct Api { 1: Model value; 2: common.New extra }',
-    'service Handler { void run() throws (1: LocalError fail) }',
+    'exception LocalFailure {}',
+    'service Handler { void run() throws (1: LocalError fail, 2: RemoteErrorAlias remote, 3: WorkspaceError imported) }',
   ].join('\r\n');
   const root = await fixture(t, {
     'api.thrift': source,
     'models/data.thrift': 'struct Model {}',
     'models/common.v2.thrift': 'struct Model {}\nconst i32 ACTIVE = 2',
-    'common.thrift': 'struct Existing {}\nenum v2 { ACTIVE = 1 }\n',
+    'models/errors.thrift': 'include "../common.thrift"\ntypedef common.RemoteErrorAlias WorkspaceError\ntypedef common.Existing WorkspaceErrorRecord',
+    'common.thrift': 'struct Existing {}\nenum v2 { ACTIVE = 1 }\nexception Failure {}\ntypedef Failure RemoteErrorAlias\ntypedef Existing RemoteInvalid\n',
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const common = pathToFileURL(join(root, 'common.thrift')).href;
   const { connection, diagnostics } = await startServer(t, { workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'root' }] });
   await open(connection, uri, source);
   const published = await diagnostics((item) => item.uri === uri && item.version === 1);
-  assert.deepEqual(published.diagnostics.map((item) => item.code), ['unresolved-type', 'unresolved-type', 'unresolved-type']);
+  assert.deepEqual(published.diagnostics.map((item) => item.code), Array(5).fill('unresolved-type'));
   const actions = (diagnostic) => connection.sendRequest('textDocument/codeAction', { textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic], only: ['quickfix'] } });
-  const [forModel, forNew, forError] = await Promise.all(published.diagnostics.map(actions));
+  const [forModel, forNew, forError, forAlias, forImport] = await Promise.all(published.diagnostics.map(actions));
   assert.deepEqual(forModel.map((item) => item.title), ["Add include 'models/data.thrift'", "Create struct 'Model'"]);
   assert.equal(forModel[0].isPreferred, true);
   assert.deepEqual(forModel[0].edit.changes[uri], [
@@ -1192,6 +1194,14 @@ test('LSP quick fixes add and qualify includes or create a declaration in the co
   assert.equal(forNew[0].edit.changes[common][0].newText, '\nstruct New {}\n');
   assert.equal(forError[0].title, "Create exception 'LocalError'");
   assert.equal(forError[0].edit.changes[uri][0].newText, '\r\n\r\nexception LocalError {}\r\n');
+  assert.equal(forAlias[0].title, "Use 'common.RemoteErrorAlias'");
+  assert.equal(forAlias[0].isPreferred, true);
+  assert.equal(forImport[0].title, "Add include 'models/errors.thrift'");
+  assert.equal(forImport[0].edit.changes[uri][1].newText, 'errors.WorkspaceError');
+
+  const labels = async (needle, shift = 0) => (await completion(connection, uri, source, needle, shift)).map(({ label }) => label);
+  assert.deepEqual(await labels('LocalError fail'), ['LocalFailure', 'common.Failure', 'common.RemoteErrorAlias']);
+  assert.deepEqual(await labels('WorkspaceError imported', 'WorkspaceError'.length), ['errors.WorkspaceError']);
 });
 
 test('LSP diagnoses oneway RPCs at the correct severity and span', { timeout: 15000 }, async (t) => {

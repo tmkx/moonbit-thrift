@@ -5,7 +5,7 @@ import { CompletionItemKind, SymbolKind, type CancellationToken, type Completion
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
 import { documentKey, documentRange, escapeIncludePath, includeEdit, includePrefix, includePrefixesOverlap, type DocumentAnalysis, type DocumentStore } from './documents';
-import { isRecord, referenceEntries, type ReferenceResolver } from './navigation';
+import { isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import type { WorkspaceSymbols } from './workspace-symbols';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
@@ -67,7 +67,7 @@ export async function complete(
   directories: readonly string[],
   cancellation: CancellationToken,
 ): Promise<CompletionItem[]> {
-  const { document, analysis } = source;
+  const { document } = source;
   if (query.kind === 'include') return includePaths(document, offset, query, directories, cancellation);
   const range = documentRange(document, query.span);
   const prefix = query.prefix.toLowerCase();
@@ -95,7 +95,7 @@ export async function complete(
     }
     if (query.quote) return [];
   }
-  const queryKind = query.kind === 'map-key' ? 'value' : query.kind;
+  const queryKind = query.kind === 'map-key' ? 'value' : query.kind === 'exception' ? 'type' : query.kind;
   const items = new Map<string, CompletionItem>();
   function add(label: string, kind: CompletionItemKind, documentation?: string): void {
     if (!label.toLowerCase().startsWith(prefix) || items.has(label)) return;
@@ -112,22 +112,25 @@ export async function complete(
     for (const member of expectedEnum.children) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined);
   }
 
-  function addSymbols(symbols: CoreSymbol[], qualifier = ''): void {
-    for (const entry of referenceEntries(symbols)) {
+  async function addSymbols(target: ReferenceScope, qualifier = ''): Promise<void> {
+    for (const entry of referenceEntries(target.analysis.symbols)) {
       const kind = symbolKinds[entry.symbol.kind];
       if (kind === undefined || entry.kind !== queryKind || (!qualifier && entry.name === query.exclude)) continue;
       if (entry.enumOwner && expectedEnum && entry.enumOwner !== expectedEnum) continue;
-      add(qualifier + entry.name, kind, entry.symbol.documentation || undefined);
+      const label = qualifier + entry.name;
+      if (query.kind === 'exception' && (!label.toLowerCase().startsWith(prefix) ||
+          !await resolver.isExceptionType(target, entry.symbol))) continue;
+      add(label, kind, entry.symbol.documentation || undefined);
     }
   }
-  addSymbols(analysis.symbols);
+  await addSymbols(scope);
   for (const name of scope.includesByPrefix.keys()) {
     const qualifier = `${name}.`;
     const candidate = qualifier.toLowerCase();
     if (!candidate.startsWith(prefix) && !prefix.startsWith(candidate)) continue;
     const target = await resolver.prefixTarget(scope, name);
     if (cancellation.isCancellationRequested) return [];
-    if (typeof target !== 'string') addSymbols(target.analysis.symbols, qualifier);
+    if (typeof target !== 'string') await addSymbols(target, qualifier);
   }
   return [...items.values()];
 }
@@ -145,10 +148,12 @@ export async function completeImports(
   folders: readonly string[],
   opened: Iterable<string>,
   store: DocumentStore,
+  resolver: ReferenceResolver,
   cancellation: CancellationToken,
 ): Promise<CompletionItem[]> {
   const { document, analysis } = source;
-  if ((query.kind !== 'type' && query.kind !== 'service') || !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
+  const referenceKind = query.kind === 'exception' ? 'type' : query.kind;
+  if ((referenceKind !== 'type' && referenceKind !== 'service') || !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
   if (analysis.includes.some(({ prefix }) => query.prefix.startsWith(`${prefix}.`))) return [];
   const prefix = query.prefix.toLowerCase();
   const dot = prefix.lastIndexOf('.');
@@ -162,14 +167,20 @@ export async function completeImports(
     if (cancellation.isCancellationRequested) return [];
     const kind = importable.get(symbol.kind);
     const uri = symbol.location.uri;
-    if (kind === undefined || (query.kind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
+    if (kind === undefined || (referenceKind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
         documentKey(uri) === documentKey(document.uri) || !symbol.name.toLowerCase().startsWith(needle)) continue;
     const path = fileURLToPath(uri);
     const alias = basename(path, '.thrift');
     if (!includePrefix.test(alias) || analysis.includes.some(({ prefix }) => includePrefixesOverlap(prefix, alias))) continue;
     const label = `${alias}.${symbol.name}`;
     if (dot >= 0 && !label.toLowerCase().startsWith(prefix)) continue;
-    if (analysis.symbols.some((item) => item.reference_kind === query.kind && item.name === label)) continue;
+    if (analysis.symbols.some((item) => item.reference_kind === referenceKind && item.name === label)) continue;
+    if (query.kind === 'exception') {
+      if (symbol.kind !== SymbolKind.Class && symbol.kind !== SymbolKind.TypeParameter) continue;
+      const target = await resolver.load(uri);
+      const declaration = target?.find('type', symbol.name);
+      if (!target || !declaration || !await resolver.isExceptionType(target, declaration)) continue;
+    }
     const include = relative(from, path).split(sep).join('/');
     const key = `${include}:${label}`;
     if (seen.has(key)) continue;
