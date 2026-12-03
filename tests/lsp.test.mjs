@@ -440,6 +440,7 @@ test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15
     'const map<i8, i32> TOO_WIDE = {128: 1, 0x80: 2}',
     'enum LocalMode { READY = 6 }',
     'const maps.ByMode ENUMS = {maps.Mode.READY: 1, READY: 2, 0x6: 3, maps.Mode.START: 4, LocalMode.READY: 5}',
+    'const maps.ByFlag FLAGS = {true: 1, +0x1: 2, false: 3, -0: 4}',
   ];
   const source = lines.join('\r\n');
   const root = await fixture(t, {
@@ -447,6 +448,7 @@ test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15
     'maps.thrift': [
       'typedef string Name', 'typedef i64 Id', 'typedef map<Name, i32> ByName', 'typedef map<Id, i32> ById',
       'enum Mode { START = 5, READY }', 'typedef Mode KeyMode', 'typedef map<KeyMode, i32> ByMode',
+      'typedef bool Flag', 'typedef map<Flag, i32> ByFlag',
     ].join('\n'),
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
@@ -467,9 +469,11 @@ test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15
     ['integer-out-of-range', '0x80'],
     ['duplicate-map-key', 'READY'],
     ['duplicate-map-key', '0x6'],
+    ['duplicate-map-key', '+0x1'],
+    ['duplicate-map-key', '-0'],
   ]);
   assert.deepEqual(found.filter(({ code }) => code === 'duplicate-map-key').map(({ relatedInformation: [{ location }] }) => [location.uri, text(location.range)]),
-    ['"a\\t"', '"a\\t"', '1', '9007199254740993', '"x"', 'maps.Mode.READY', 'maps.Mode.READY'].map((key) => [uri, key]));
+    ['"a\\t"', '"a\\t"', '1', '9007199254740993', '"x"', 'maps.Mode.READY', 'maps.Mode.READY', 'true', 'false'].map((key) => [uri, key]));
 });
 
 test('LSP checks the actual value of referenced constants across includes', { timeout: 15000 }, async (t) => {

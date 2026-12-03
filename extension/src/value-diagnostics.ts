@@ -129,8 +129,9 @@ export class ValueDiagnostics {
     if (!expected) return [];
     const enumKey = isEnum(expected.declaration?.symbol);
     if (expected.declaration && !enumKey) return [];
+    const boolKey = !expected.declaration && expected.type.name === 'bool';
     const bits = enumKey ? enumBits : integerBits.get(expected.type.name);
-    if (expected.type.name !== 'string' && bits === undefined) return [];
+    if (!boolKey && expected.type.name !== 'string' && bits === undefined) return [];
 
     const diagnostics: SemanticDiagnostic[] = [];
     const seen = new Map<string | bigint, Span>();
@@ -144,6 +145,11 @@ export class ValueDiagnostics {
         if (typeof member === 'string' || member.symbol.kind !== 'enum-member' || member.symbol.enum_value == null ||
             checkEnumMember(ref, member, expected)) continue;
         value = BigInt(member.symbol.enum_value);
+      } else if (boolKey) {
+        const number = kind === 'boolean' || kind === 'integer' ? integerValue(text) : undefined;
+        // The portable numeric spellings for Boolean keys are 0 and 1.
+        if (number !== 0n && number !== 1n) continue;
+        value = number;
       } else if (bits === undefined) {
         if (kind !== 'string') continue;
         value = text;

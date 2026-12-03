@@ -163,6 +163,16 @@ fn Parser::const_value(
               text: key.name,
               span: key.span,
             })
+          } else if token.text == "true" || token.text == "false" {
+            literal_keys.push({
+              kind: "boolean",
+              text: if token.text == "true" {
+                "1"
+              } else {
+                "0"
+              },
+              span: token.span,
+            })
           } else if (
               token.kind == Number || token.text == "+" || token.text == "-"
             ) &&
