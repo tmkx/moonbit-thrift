@@ -139,7 +139,7 @@ export async function complete(
 const importable = new Map<SymbolKind, CompletionItemKind>([
   [SymbolKind.Struct, CompletionItemKind.Struct], [SymbolKind.Enum, CompletionItemKind.Enum],
   [SymbolKind.Class, CompletionItemKind.Class], [SymbolKind.TypeParameter, CompletionItemKind.TypeParameter],
-  [SymbolKind.Interface, CompletionItemKind.Interface],
+  [SymbolKind.Interface, CompletionItemKind.Interface], [SymbolKind.Constant, CompletionItemKind.Constant],
 ]);
 
 export async function completeImports(
@@ -153,8 +153,12 @@ export async function completeImports(
   cancellation: CancellationToken,
 ): Promise<CompletionItem[]> {
   const { document, analysis } = source;
-  const referenceKind = query.kind === 'exception' ? 'type' : query.kind;
-  if ((referenceKind !== 'type' && referenceKind !== 'service') || !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
+  const referenceKind = query.kind === 'exception' ? 'type' : query.kind === 'map-key' && !query.quote ? 'value' : query.kind;
+  if ((referenceKind !== 'type' && referenceKind !== 'service' && referenceKind !== 'value') || !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
+  if (query.kind === 'map-key' && query.value_context) {
+    const parent = await resolver.expectedType(resolver.scope(source), { ...query.value_context, path: query.value_context.path.slice(0, -1) });
+    if (isRecord(parent?.declaration?.symbol)) return [];
+  }
   if (analysis.includes.some(({ prefix }) => query.prefix.startsWith(`${prefix}.`))) return [];
   const prefix = query.prefix.toLowerCase();
   const dot = prefix.lastIndexOf('.');
@@ -168,7 +172,9 @@ export async function completeImports(
     if (cancellation.isCancellationRequested) return [];
     const kind = importable.get(symbol.kind);
     const uri = symbol.location.uri;
-    if (kind === undefined || symbol.containerName !== undefined || (referenceKind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
+    if (kind === undefined || symbol.containerName !== undefined ||
+        (referenceKind === 'value') !== (symbol.kind === SymbolKind.Constant) ||
+        (referenceKind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
         documentKey(uri) === documentKey(document.uri) || !symbol.name.toLowerCase().startsWith(needle)) continue;
     const path = fileURLToPath(uri);
     const alias = basename(path, '.thrift');

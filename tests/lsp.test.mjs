@@ -845,6 +845,65 @@ test('LSP completes unimported types and parent services with include edits', { 
   assert.deepEqual(unknown.filter((item) => item.additionalTextEdits).map(({ label, textEdit }) => [label, textEdit.newText]), [['USER.GetUserRequest', 'GetUserRequest']]);
 });
 
+test('LSP imports constants and fixes exact qualified value references', { timeout: 15000 }, async (t) => {
+  const source = [
+    'include "common.thrift"',
+    'const i32 BARE = DEFAULT_LIMIT',
+    'const i32 QUALIFIED = values.DEFAULT_LIMIT',
+    'const i32 INCLUDED = CURRENT_LIMIT',
+    'const i32 MEMBER = states.State.READY',
+    'const i32 UNKNOWN = NO_SUCH_VALUE',
+    'const i32 BARE_MEMBER = READY',
+    'const map<i32, i32> BY_LIMIT = {DEFAULT_LIMIT: 1}',
+    'const common.Record RECORD = {DEFAULT_LIMIT: 1}',
+  ].join('\r\n');
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'common.thrift': 'const i32 CURRENT_LIMIT = 3\nstruct Record { 1: i32 field }',
+    'one/values.thrift': 'const i32 DEFAULT_LIMIT = 10\nstruct DEFAULT_TYPE {}',
+    'two/values.thrift': 'const i32 DEFAULT_LIMIT = 20',
+    'states.thrift': 'enum State { READY }',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  await open(connection, uri, source);
+  const imports = async (needle, shift) => (await completion(connection, uri, source, needle, shift)).filter(({ additionalTextEdits }) => additionalTextEdits);
+  const bare = await imports('BARE = DEFAULT_LIMIT', 'BARE = DEFAULT'.length);
+  assert.deepEqual(bare.map(({ label, kind, detail }) => [label, kind, detail]), [
+    ['values.DEFAULT_LIMIT', 21, 'Add include "one/values.thrift"'],
+    ['values.DEFAULT_LIMIT', 21, 'Add include "two/values.thrift"'],
+  ]);
+  const qualified = await imports('values.DEFAULT_LIMIT', 'values.DEFAULT'.length);
+  assert.deepEqual(qualified.map(({ label }) => label), ['values.DEFAULT_LIMIT', 'values.DEFAULT_LIMIT']);
+  assert.equal((await imports('BY_LIMIT = {DEFAULT_LIMIT', 'BY_LIMIT = {DEFAULT'.length)).length, 2);
+  assert.deepEqual(await imports('RECORD = {DEFAULT_LIMIT', 'RECORD = {DEFAULT'.length), []);
+  assert.deepEqual(await imports('BARE_MEMBER = READY', 'BARE_MEMBER = RE'.length), []);
+
+  const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const fixes = async (text) => {
+    const diagnostic = found.find(({ code, range }) => code === 'unresolved-value' && document.getText(range) === text);
+    assert.ok(diagnostic, 'Missing unresolved value diagnostic for ' + text);
+    return connection.sendRequest('textDocument/codeAction', { textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] } });
+  };
+  const bareFixes = await fixes('DEFAULT_LIMIT');
+  assert.deepEqual(bareFixes.map(({ title }) => title).sort(), ["Add include 'one/values.thrift'", "Add include 'two/values.thrift'"]);
+  assert.equal(TextDocument.applyEdits(document, bareFixes.find(({ title }) => title === "Add include 'one/values.thrift'").edit.changes[uri]),
+    TextDocument.applyEdits(document, [...bare[0].additionalTextEdits, bare[0].textEdit]));
+  const qualifiedFixes = await fixes('values.DEFAULT_LIMIT');
+  assert.ok(qualifiedFixes.every(({ edit }) => edit.changes[uri].length === 1));
+  const [included] = await fixes('CURRENT_LIMIT');
+  assert.equal(included.title, "Use 'common.CURRENT_LIMIT'");
+  const [member] = await fixes('states.State.READY');
+  assert.equal(member.title, "Add include 'states.thrift'");
+  assert.deepEqual(await fixes('NO_SUCH_VALUE'), []);
+
+  const imported = source.replace('include "common.thrift"', 'include "common.thrift"\r\ninclude "one/values.thrift"');
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: imported }] });
+  const reused = await completion(connection, uri, imported, 'values.DEFAULT_LIMIT', 'values.DEFAULT'.length);
+  assert.deepEqual(reused.map(({ label, additionalTextEdits }) => [label, additionalTextEdits]), [['values.DEFAULT_LIMIT', undefined]]);
+});
+
 test('LSP workspace symbols search unopened files and refresh disk and editor changes', { timeout: 15000 }, async (t) => {
   const root = await fixture(t, {
     'one/first.thrift': 'namespace go example\nstruct CustomerProfile {}',

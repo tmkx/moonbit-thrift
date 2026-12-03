@@ -10,8 +10,9 @@ function edit({ document }: DocumentAnalysis, span: Span, newText: string): Text
   return { range: documentRange(document, span), newText };
 }
 
-export function isUnresolvedDiagnostic(diagnostic: Diagnostic): boolean {
-  return diagnostic.source === 'moonbit-thrift' && (diagnostic.code === 'unresolved-type' || diagnostic.code === 'unresolved-service');
+export function isFixableDiagnostic(diagnostic: Diagnostic): boolean {
+  return diagnostic.source === 'moonbit-thrift' && (diagnostic.code === 'unresolved-type' || diagnostic.code === 'unresolved-service' ||
+    diagnostic.code === 'unresolved-value');
 }
 
 export async function quickFixes(
@@ -28,7 +29,7 @@ export async function quickFixes(
   let files: Promise<string[]> | undefined;
   for (const diagnostic of selected) {
     if (cancellation.isCancellationRequested) return [];
-    if (!isUnresolvedDiagnostic(diagnostic)) continue;
+    if (!isFixableDiagnostic(diagnostic)) continue;
     const start = document.offsetAt(diagnostic.range.start);
     const end = document.offsetAt(diagnostic.range.end);
     const ref = scope.referenceStartingAt(start);
@@ -83,7 +84,7 @@ export async function quickFixes(
     }
     if (candidates.length === 1) candidates[0].isPreferred = true;
     actions.push(...candidates);
-    if (createIn && isDeclarationName(name) && !createIn.analysis.symbols.some((symbol) => symbol.kind !== 'namespace' && symbol.kind !== 'include' && symbol.name === name)) {
+    if (ref.kind !== 'value' && createIn && isDeclarationName(name) && !createIn.analysis.symbols.some((symbol) => symbol.kind !== 'namespace' && symbol.kind !== 'include' && symbol.name === name)) {
       const text = createIn.document.getText();
       const newline = documentEol(text);
       const separator = text.length ? (/[\r\n]$/.test(text) ? newline : newline + newline) : '';

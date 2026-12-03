@@ -27,7 +27,7 @@ import { DocumentStore, documentKey, documentRange, includeDirectories } from '.
 import { planFileRename } from './file-rename';
 import { formatDocument, formatSelection } from './formatting';
 import { Navigation, ReferenceResolver } from './navigation';
-import { isUnresolvedDiagnostic, quickFixes } from './quick-fixes';
+import { isFixableDiagnostic, quickFixes } from './quick-fixes';
 import { ReferenceSearch } from './references';
 import { documentSymbols, WorkspaceSymbols } from './workspace-symbols';
 
@@ -429,7 +429,7 @@ connection.onRenameRequest(async ({ textDocument, position, newName }, cancellat
 connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
   if (context.only && !context.only.includes(CodeActionKind.QuickFix)) return [];
   const document = documents.get(textDocument.uri);
-  if (!document || cancellation.isCancellationRequested || !context.diagnostics.some(isUnresolvedDiagnostic)) return [];
+  if (!document || cancellation.isCancellationRequested || !context.diagnostics.some(isFixableDiagnostic)) return [];
   const version = document.version;
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
   const result = await quickFixes({ document, analysis: store.analyze(document) }, context.diagnostics, workspaceFolders, documents.keys(), resolver, cancellation);
