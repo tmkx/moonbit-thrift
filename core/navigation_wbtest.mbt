@@ -45,7 +45,7 @@ test "include query navigates the literal rather than the keyword" {
 
 ///|
 test "local request and response types resolve to their declarations" {
-  let source = "struct Req {} struct Resp {} service Api { Resp execute(1: Req req) }"
+  let source = "struct Req { 1: i32 id } struct Resp {} service Api { Resp execute(1: Req req) } enum State { READY }"
   let analysis = analyze(source)
   let request = definition_query(analysis, reference_offset(source, "Req req")).unwrap()
   let response = definition_query(
@@ -56,6 +56,15 @@ test "local request and response types resolve to their declarations" {
     analysis,
     reference_offset(source, "struct Req") + "struct ".length(),
   ).unwrap()
+  for (owner, child) in [(0, 0), (3, 0)] {
+    let symbol = analysis.symbols[owner].children[child]
+    let query = definition_query(analysis, symbol.selection.start).unwrap()
+    assert_eq(query.origin, symbol.selection)
+    assert_eq(
+      query.target,
+      Some({ span: symbol.span, selection: symbol.selection, }),
+    )
+  }
   assert_eq(declaration.origin, analysis.symbols[0].selection)
   assert_eq(
     declaration.target.unwrap().selection,

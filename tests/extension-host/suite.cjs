@@ -32,6 +32,9 @@ exports.run = async () => {
     return symbols?.[0]?.name === 'User';
   }, 'The VS Code outline did not receive MoonBit symbols.');
   assert.deepEqual(symbols[0].children.map((field) => field.name), ['name', 'namespace']);
+  const fieldPosition = document.positionAt(document.getText().indexOf('string name') + 'string '.length);
+  const self = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', document.uri, fieldPosition);
+  assert.equal(document.getText(self[0].targetSelectionRange ?? self[0].range), 'name');
   await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 
   const directory = await mkdtemp(join(vscode.workspace.workspaceFolders[0].uri.fsPath, 'mbt-nav-'));

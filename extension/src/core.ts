@@ -88,7 +88,7 @@ export interface DefinitionTarget {
 export interface DefinitionQuery {
   path: string | null;
   name: string;
-  kind: 'include' | 'type' | 'service';
+  kind: 'include' | ReferenceKind | 'field';
   origin: Span;
   target: DefinitionTarget | null;
 }

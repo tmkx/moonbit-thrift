@@ -305,6 +305,8 @@ test('LSP resolves constants and enum members for definition, hover, diagnostics
   ]);
   const find = (needle, shift) => definition(connection, uri, source, needle, shift);
   assertTarget(await find('struct Model', 'struct '.length), uri, source, 'Model');
+  assertTarget(await find('OPEN = 1'), uri, source, 'OPEN');
+  assertTarget(await find('state = types.State.UNKNOWN'), uri, source, 'state');
   assertTarget(await find('types.LIMIT', 'types.'.length), importedUri, target, 'LIMIT');
   assertTarget(await find('CAP:'), uri, source, 'CAP');
   assertTarget(await find('BARE = READY', 'BARE = '.length), importedUri, target, 'READY');

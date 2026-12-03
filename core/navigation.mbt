@@ -180,6 +180,24 @@ fn navigation_query(
         target: Some(target),
       })
     }
+    let child_kind = match symbol.kind {
+      "struct" | "union" | "exception" => Some("field")
+      "enum" if symbol.detail != "senum" => Some("value")
+      _ => None
+    }
+    if child_kind is Some(kind) {
+      for child in symbol.children {
+        if child.selection.contains(offset) {
+          return Some({
+            path: None,
+            name: child.name,
+            kind,
+            origin: child.selection,
+            target: Some({ span: child.span, selection: child.selection, }),
+          })
+        }
+      }
+    }
   }
   None
 }
