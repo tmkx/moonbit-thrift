@@ -209,6 +209,27 @@ async function completion(connection, uri, source, needle, shift = 0) {
   return connection.sendRequest('textDocument/completion', { textDocument: { uri }, position: point });
 }
 
+test('LSP checks implicit field IDs', { timeout: 15000 }, async (t) => {
+  const source = [
+    'exception Failure {}',
+    'struct Item { string first, 1: i32 collision, 32767: i32 high, string overflow }',
+    'union Choice { i32 first, 1: i32 collision }',
+    'exception Clash { string first, 1: string collision }',
+    'service Api { void run(i32 first, 1: i32 collision) throws (Failure first, 1: Failure collision) }',
+    'struct Ordinary { 1: optional string name }',
+  ].join('\r\n');
+  const uri = 'untitled:implicit-fields';
+  const { connection, diagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
+  assert.deepEqual(found.map(({ code, severity, range }) => [code, severity, document.getText(range)]), [
+    ['duplicate-field-id', 1, '1'], ['field-id-out-of-range', 2, 'overflow'],
+    ['duplicate-field-id', 1, '1'], ['duplicate-field-id', 1, '1'], ['duplicate-field-id', 1, '1'],
+    ['duplicate-field-id', 1, '1'],
+  ]);
+});
+
 test('LSP completes local and included types and filters service inheritance candidates', { timeout: 15000 }, async (t) => {
   const source = '// 中文 😀\r\ninclude "types.thrift"\r\ninclude "missing.thrift"\r\nstruct Local {}\r\nservice LocalBase {}\r\nservice Api extends types.Base {\r\n  list<types.Request> execute(1: Local input, 2: types /* keep */ . ReStale second)\r\n}\r\n';
   const root = await fixture(t, { 'api.thrift': source, 'types.thrift': '// Request documentation.\nstruct Request {}\nexception Failure {}\nservice Base {}\nconst i32 COUNT = 1' });

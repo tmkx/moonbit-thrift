@@ -107,27 +107,35 @@ fn Parser::fields(
   }
   let names = self.duplicate_scope()
   let ids = self.duplicate_scope()
+  let mut next_id = Some(1N)
   while !self.eof() &&
         !self.at(close) &&
         !self.at("}") &&
         !is_definition(self.current().text) {
     let before = self.cursor
+    let explicit_id = self.current().kind == Number ||
+      self.at("-") ||
+      self.at("+")
     let (field, id) = self.field(kind, depth)
     if field.name != "<missing>" {
       if !(field.type_ is Some(Invalid)) {
-        if self.check_semantics && id is Some(id) && id.value() is Some(value) {
-          self.check_number(
-            ids,
-            value,
-            id.span,
-            "duplicate-field-id",
-            "field ID",
-          )
+        let value = if explicit_id {
+          id.bind(fn(id) { id.value() })
+        } else {
+          next_id
+        }
+        next_id = value.map(fn(value) { value + 1N })
+        if self.check_semantics && value is Some(value) {
+          let span = match id {
+            Some(id) => id.span
+            None => field.selection
+          }
+          self.check_number(ids, value, span, "duplicate-field-id", "field ID")
           if value < -32768N || value > 32767N {
             self.diagnostics.push({
               code: "field-id-out-of-range",
               message: "Field IDs must fit in the signed 16-bit range (-32768..32767).",
-              span: id.span,
+              span,
               severity: Some("warning"),
             })
           }
@@ -139,8 +147,12 @@ fn Parser::fields(
           "duplicate-field-name",
           "field name",
         )
+      } else {
+        next_id = None
       }
       fields.push(field)
+    } else {
+      next_id = None
     }
     if self.cursor == before {
       ignore(self.bump())

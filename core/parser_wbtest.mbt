@@ -285,7 +285,7 @@ test "duplicate checks keep fields, methods, and enums in their own scopes" {
     #|namespace java shared
     #|include "missing.thrift"
     #|include "missing.thrift"
-    #|struct Item { 1: i32 name xsd_attrs { 1: i32 name }, string a, string b, 2: i32 Name }
+    #|struct Item { 1: i32 name xsd_attrs { 1: i32 name }, string a, string b, 4: i32 Name }
     #|union U { 1: i32 name }
     #|exception Failure { 1: string name }
     #|enum State { FIRST, SECOND = 1 }
@@ -303,6 +303,38 @@ test "duplicate checks keep fields, methods, and enums in their own scopes" {
     "duplicate-field-id", "duplicate-field-name",
   ])
   assert_eq(nested.symbols[0].children.length(), 1)
+}
+
+///|
+test "implicit field IDs follow the previous ID and reset in each scope" {
+  let source =
+    #|struct Item { string first, 1: i32 repeated, 4: i32 pivot, string next, 5: bool repeated_again, 32767: i32 high, string overflow }
+    #|union Choice { i32 first, 1: i32 repeated }
+    #|exception Failure { string first, 1: string repeated }
+    #|service Api { void run(i32 first, 1: i32 repeated) throws (Failure first, 1: Failure repeated) }
+  assert_eq(parse(source).diagnostics.length(), 0)
+  assert_eq(
+    analyze(source).diagnostics.map(fn(d) {
+      (d.code, source[d.span.start:d.span.end].to_owned())
+    }),
+    [
+      ("duplicate-field-id", "1"),
+      ("duplicate-field-id", "5"),
+      ("field-id-out-of-range", "overflow"),
+      ("duplicate-field-id", "1"),
+      ("duplicate-field-id", "1"),
+      ("duplicate-field-id", "1"),
+      ("duplicate-field-id", "1"),
+    ],
+  )
+  let implicit = "struct Backwards { 2: i32 before, 1: i32 reset, string repeated }"
+  let result = analyze(implicit)
+  assert_eq(
+    result.diagnostics.map(fn(d) {
+      (d.code, implicit[d.span.start:d.span.end].to_owned())
+    }),
+    [("duplicate-field-id", "repeated")],
+  )
 }
 
 ///|
