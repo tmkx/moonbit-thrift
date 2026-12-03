@@ -342,6 +342,8 @@ test('LSP checks literals and resolves enum members inside cross-file container 
     'const Unknown UNVERIFIED = ["v"]',
     'const Req RECORD = {ids: [1]}',
     'const list<i32> WRONG_CONTAINER = {1: 2}',
+    'const double OVERFLOW = 1e400',
+    'const list<double> RANGES = [-1.0e400, 1e-400, 1e300, 9007199254740993]',
   ];
   const text = lines.join('\n');
   const root = await fixture(t, { 'types.thrift': types, 'api.thrift': text });
@@ -361,6 +363,8 @@ test('LSP checks literals and resolves enum members inside cross-file container 
     ['value-type-mismatch', '"bad key"'],
     ['value-type-mismatch', '"not a list"'],
     ['value-type-mismatch', '{1: 2}'],
+    ['double-out-of-range', '1e400'],
+    ['double-out-of-range', '-1.0e400'],
   ]);
   const target = await definition(connection, uri, text, '[READY]', 1);
   assertTarget(target, typesUri, types, 'READY');

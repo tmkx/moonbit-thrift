@@ -81,7 +81,14 @@ function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: Core
   switch (type.name) {
     case 'byte': case 'i8': case 'i16': case 'i32': case 'i64': case 'bool':
       matches = kind === 'integer'; break;
-    case 'double': matches = kind === 'integer' || kind === 'double'; break;
+    case 'double': {
+      const number = doubleValue(kind, literal.text);
+      if (number === Infinity || number === -Infinity) {
+        return { code: 'double-out-of-range', message: 'Numeric literal is out of range for double.', span };
+      }
+      matches = number !== undefined;
+      break;
+    }
     case 'string': case 'binary': case 'uuid':
       matches = kind === 'string'; break;
     case 'list': case 'set': matches = kind === 'list'; break;
