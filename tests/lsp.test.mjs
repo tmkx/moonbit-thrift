@@ -406,10 +406,11 @@ test('LSP checks the actual value of referenced constants across includes', { ti
     ['integer-out-of-range', 'bridge.CHAIN'],
     ['integer-out-of-range', 'bridge.VALUES'],
     ['integer-out-of-range', 'bridge.VALUES'],
+    ['cyclic-constant', 'CYCLIC'],
   ]);
-  const updated = nextDiagnostics((message) => current(message) && message.diagnostics.length === 1);
+  const updated = nextDiagnostics((message) => current(message) && message.diagnostics.length === 2);
   await open(connection, rawUri, raw.replace('WIDE = 128', 'WIDE = 127'));
-  assert.deepEqual(observed((await updated).diagnostics), [['value-type-mismatch', 'bridge.TEXT']]);
+  assert.deepEqual(observed((await updated).diagnostics), [['value-type-mismatch', 'bridge.TEXT'], ['cyclic-constant', 'CYCLIC']]);
 });
 
 test('LSP checks, completes, and navigates record keys without treating map keys as fields', { timeout: 15000 }, async (t) => {
@@ -1357,6 +1358,45 @@ test('LSP detects only typedef references that participate in an alias cycle', {
   const cleared = nextDiagnostics((event) => current(event) && !event.diagnostics.some(crossFile));
   await open(connection, toUri('shared/aliases.thrift'), dependency.replace('api.Cross', 'i32'));
   assert.deepEqual((await cleared).diagnostics, found.filter((item) => !crossFile(item)));
+});
+
+test('LSP diagnoses only constant references participating in cycles and refreshes transitive edits', { timeout: 15000 }, async (t) => {
+  const lines = [
+    'include "deps/bridge.thrift"',
+    'const i32 A = B',
+    'const i32 B = A',
+    'const i32 TAIL = A',
+    'struct Node { 1: optional Node next, 2: optional i32 seed }',
+    'const Node SELF = {"seed": SAFE, "next": SELF}',
+    'const Node OUTER = {"next": SELF}',
+    'const i32 CROSS = bridge.LINK',
+    'const i32 CROSS_TAIL = CROSS',
+    'const i32 SAFE = 3',
+  ];
+  const source = lines.join('\r\n');
+  const bridge = 'include "leaf.thrift"\nconst i32 LINK = leaf.LINK';
+  const leaf = 'include "../api.thrift"\nconst i32 LINK = api.CROSS';
+  const root = await fixture(t, { 'api.thrift': source, 'deps/bridge.thrift': bridge, 'deps/leaf.thrift': leaf });
+  const toUri = (path) => pathToFileURL(join(root, path)).href;
+  const uri = toUri('api.thrift');
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const current = (event) => event.uri === uri && event.version === 1;
+  const { diagnostics: found } = await diagnostics(current);
+  assert.deepEqual(found.map(({ code, range: { start, end } }) => [code, start.line, lines[start.line].slice(start.character, end.character)]), [
+    ['cyclic-constant', 1, 'B'],
+    ['cyclic-constant', 2, 'A'],
+    ['cyclic-constant', 5, 'SELF'],
+    ['cyclic-constant', 7, 'bridge.LINK'],
+  ]);
+  const leafUri = toUri('deps/leaf.thrift');
+  const stable = found.slice(0, -1);
+  const cleared = nextDiagnostics((event) => current(event) && event.diagnostics.length === stable.length);
+  await open(connection, leafUri, leaf.replace('api.CROSS', '42'));
+  assert.deepEqual((await cleared).diagnostics, stable);
+  const restored = nextDiagnostics((event) => current(event) && event.diagnostics.length === found.length);
+  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: leafUri } });
+  assert.deepEqual((await restored).diagnostics, found);
 });
 
 test('LSP diagnoses unresolved includes, type and service references, and non-exception throws', { timeout: 15000 }, async (t) => {

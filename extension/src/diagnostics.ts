@@ -4,7 +4,7 @@ import type { CancellationToken, DiagnosticRelatedInformation } from 'vscode-lan
 import type { CoreDiagnostic, CoreReference, CoreSymbol } from './core';
 import { documentKey, documentRange, type DocumentAnalysis } from './documents';
 import type { ReferenceResolver, ReferenceScope } from './navigation';
-import { typedefCycles } from './typedef-diagnostics';
+import { declarationCycles } from './declaration-cycles';
 import { ValueDiagnostics } from './value-diagnostics';
 
 export interface SemanticDiagnostic extends CoreDiagnostic {
@@ -220,7 +220,8 @@ export async function validateReferences(
     }
   }
   diagnostics.push(...await serviceInheritance(root, resolver, cancellation));
-  diagnostics.push(...await typedefCycles(root, resolver, cancellation));
+  diagnostics.push(...await declarationCycles(root, 'typedef', resolver, cancellation));
+  diagnostics.push(...await declarationCycles(root, 'const', resolver, cancellation));
   return diagnostics;
 }
 
