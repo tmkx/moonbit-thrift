@@ -7,6 +7,16 @@ function contains(span: Span, offset: number): boolean {
   return span.start < span.end && span.start <= offset && offset <= span.end;
 }
 
+function symbolAt(symbols: CoreSymbol[], offset: number): CoreSymbol | undefined {
+  for (const symbol of symbols) {
+    if (contains(symbol.selection, offset)) return symbol;
+    if (contains(symbol.span, offset)) {
+      const child = symbolAt(symbol.children, offset);
+      if (child) return child;
+    }
+  }
+}
+
 export function fieldKeyAt(literals: ValueLiteral[], offset: number) {
   for (const literal of literals) {
     if (!contains(literal.span, offset)) continue;
@@ -129,24 +139,39 @@ export class Navigation {
     const resolver = new ReferenceResolver(this.store, this.configuredDirectories, cancellation);
     const scope = resolver.scope({ document: source, analysis });
     const reference = analysis.references.find((ref) => ref.kind === 'type' && contains(ref.span, offset));
-    let target: ResolvedReference;
+    let origin: Span;
+    let target: ResolvedReference | 'builtin' | 'unverified' | undefined;
     if (reference) {
       const resolved = await resolver.resolve(scope, reference);
       if (typeof resolved === 'string' || !contains(resolved.span, offset)) return [];
-      target = resolved;
+      origin = resolved.span;
+      target = await resolver.underlyingDeclaration(resolved);
     } else {
-      const symbol = analysis.symbols.find((item) => item.reference_kind === 'type' && contains(item.selection, offset));
-      if (!symbol) return [];
-      target = { scope, symbol, span: symbol.selection };
+      const fieldKey = fieldKeyAt(analysis.value_literals, offset);
+      if (fieldKey) {
+        const record = await resolver.recordFor(scope, fieldKey.context);
+        const field = record?.symbol.children.find(({ name }) => name === fieldKey.key.name);
+        if (!record || !field) return [];
+        origin = fieldKeyNameSpan(source, fieldKey.key.span);
+        target = (await resolver.declaredType(record.scope, field))?.declaration;
+      } else {
+        const symbol = symbolAt(analysis.symbols, offset);
+        if (!symbol) return [];
+        origin = symbol.selection;
+        if (symbol.reference_kind === 'type') {
+          target = await resolver.underlyingDeclaration({ scope, symbol, span: origin });
+        } else if (symbol.kind === 'field' || symbol.kind === 'parameter' || symbol.kind === 'throw') {
+          target = (await resolver.declaredType(scope, symbol))?.declaration;
+        }
+      }
     }
-    const underlying = await resolver.underlyingDeclaration(target);
-    if (typeof underlying === 'string' || !this.store.isCurrent(source, version, cancellation)) return [];
-    const { document } = underlying.scope;
+    if (!target || typeof target === 'string' || !this.store.isCurrent(source, version, cancellation)) return [];
+    const { document } = target.scope;
     return [{
-      originSelectionRange: documentRange(source, target.span),
+      originSelectionRange: documentRange(source, origin),
       targetUri: document.uri,
-      targetRange: documentRange(document, underlying.symbol.span),
-      targetSelectionRange: documentRange(document, underlying.symbol.selection),
+      targetRange: documentRange(document, target.symbol.span),
+      targetSelectionRange: documentRange(document, target.symbol.selection),
     }];
   }
 

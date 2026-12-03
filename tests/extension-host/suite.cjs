@@ -74,7 +74,7 @@ exports.run = async () => {
     const highlights = await vscode.commands.executeCommand('vscode.executeDocumentHighlights', service.uri, service.positionAt(typeOffset + 'types.'.length));
     assert.deepEqual(highlights?.map(({ range }) => service.getText(range)), ['Req']);
     const target = await vscode.workspace.openTextDocument(targetUri);
-    const typeDefinitions = await vscode.commands.executeCommand('vscode.executeTypeDefinitionProvider', service.uri, service.positionAt(typeOffset + 'types.'.length));
+    const typeDefinitions = await vscode.commands.executeCommand('vscode.executeTypeDefinitionProvider', service.uri, service.positionAt(source.indexOf('req)')));
     assert.equal(typeDefinitions?.length, 1);
     assert.equal((typeDefinitions[0].targetUri ?? typeDefinitions[0].uri).toString(), targetUri.toString());
     assert.equal(target.getText(typeDefinitions[0].targetSelectionRange ?? typeDefinitions[0].range), 'Req');
