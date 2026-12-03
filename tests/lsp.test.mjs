@@ -1434,6 +1434,34 @@ test('LSP safely updates bound references before a same-directory Thrift file re
   assert.equal(result[0].uri, newUri);
 });
 
+test('LSP renames dotted Thrift include prefixes without editing their comments', { timeout: 15000 }, async (t) => {
+  const source = 'include "v1.types.thrift"\r\nstruct Api { 1: v1 /* retain v1 */ . types.Payload data }';
+  const peer = 'include "v1.types.thrift"\nstruct Peer { 1: v1.types.Payload data }';
+  const root = await fixture(t, { 'api.thrift': source, 'peer.thrift': peer, 'v1.types.thrift': 'struct Payload {}' });
+  const uriFor = (name) => pathToFileURL(join(root, name)).href;
+  const uri = uriFor('api.thrift');
+  const { connection, diagnostics } = await startServer(t, {
+    rootUri: pathToFileURL(root).href,
+    capabilities: { workspace: { fileOperations: { willRename: true } } },
+  });
+  const messages = [];
+  connection.onNotification('window/showMessage', ({ message }) => messages.push(message));
+  await open(connection, uri, source);
+  const request = (name) => connection.sendRequest('workspace/willRenameFiles', {
+    files: [{ oldUri: uriFor('v1.types.thrift'), newUri: uriFor(name) }],
+  });
+  assert.equal(await request('v2.thrift'), null);
+  assert.ok(messages.some((message) => message.includes('without changing its comments')));
+  const { changes } = await request('v2.models.thrift');
+  const apply = (name, text) => TextDocument.applyEdits(TextDocument.create(uriFor(name), 'thrift', 1, text), changes[uriFor(name)]);
+  const rewritten = apply('api.thrift', source);
+  assert.equal(rewritten, 'include "v2.models.thrift"\r\nstruct Api { 1: v2 /* retain v1 */ . models.Payload data }');
+  assert.equal(apply('peer.thrift', peer), peer.replaceAll('v1.types', 'v2.models'));
+  await rename(join(root, 'v1.types.thrift'), join(root, 'v2.models.thrift'));
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: rewritten }] });
+  assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics, []);
+});
+
 test('LSP preserves incoming and outgoing includes when moving a Thrift file', { timeout: 15000 }, async (t) => {
   const source = 'include "shared/types.thrift"\nstruct Api { 1: types.User user }';
   const buffer = 'include "base.thrift"\ninclude "ids.thrift"\nstruct User { 1: base.Id id; 2: ids.Id tenant }';

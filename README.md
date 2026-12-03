@@ -121,7 +121,7 @@ Use **Find All References** or **Rename Symbol** on types, services, constants, 
 
 ## Rename or Move a Thrift File
 
-When you rename or move `.thrift` files or directories containing them within the workspace using VS Code, the extension updates incoming `include` paths and checks relative includes inside moved files. For a batch, it resolves includes against the final layout of all moves. Qualified prefixes only change when a filename changes.
+When you rename or move `.thrift` files or directories containing them within the workspace using VS Code, the extension updates incoming `include` paths and checks relative includes inside moved files. For a batch, it resolves includes against the final layout of all moves. Qualified prefixes only change when a filename changes. When the number of prefix segments stays the same, the extension rewrites those segments without removing spaces or comments between them.
 
 If a conflicting destination or include would make the edits unsafe, the extension warns and returns no edits for the batch. It does not block the file operation itself. Changes made outside VS Code are not handled.
 
