@@ -398,10 +398,10 @@ connection.onRenameRequest(async ({ textDocument, position, newName }, cancellat
   const locations = await search.occurrences(target, workspaceFolders, documents.keys(), true, newName);
   if (cancellation.isCancellationRequested || !versionsAreCurrent(versions)) return null;
   const edits = new Map<string, TextEdit[]>();
-  for (const { uri, range } of locations) {
+  for (const { uri, range, replacement } of locations) {
     let documentEdits = edits.get(uri);
     if (!documentEdits) edits.set(uri, documentEdits = []);
-    documentEdits.push({ range, newText: newName });
+    documentEdits.push({ range, newText: replacement ?? newName });
   }
   return workspaceEdit(edits, versions);
 });

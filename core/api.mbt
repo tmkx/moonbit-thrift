@@ -96,6 +96,7 @@ pub(all) struct ValueContext {
 pub(all) struct ValueField {
   name : String
   span : Span
+  assignment : Bool?
 }
 
 ///|

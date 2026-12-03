@@ -864,6 +864,7 @@ test('LSP finds and safely renames constants, enum members, and record fields', 
     'enum State { READY = 1, IDLE = 2 }',
     'const string TOKEN = "x"',
     'struct Config { 1: string name; 2: State mode; 3: string kept }',
+    'struct Envelope { 1: Config nested }',
     'const State DEFAULT = State.READY',
   ].join('\n');
   const api = [
@@ -875,17 +876,19 @@ test('LSP finds and safely renames constants, enum members, and record fields', 
     'const types.State BARE = READY',
     'const string TEXT = types.TOKEN',
     'const types.Config OBJECT = {"name": types.TOKEN, "mode": READY}',
+    'const types.Config BARE_KEY = {name: "bare"}',
     'const Config OTHER = {"name": "local"}',
     'const map<string, string> MAP = {"name": "ordinary"}',
     'const i32 CAPTURE = 3',
     'const types.State EXISTING = CAPTURE',
     '@types.Config{name = types.TOKEN} struct Marker {}',
+    '@types.Envelope{nested = {name /* keep */ : "nested"}} struct Wrapper {}',
   ].join('\n');
   const root = await fixture(t, { 'api.thrift': api, 'types.thrift': types });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const typesUri = pathToFileURL(join(root, 'types.thrift')).href;
   const texts = new Map([[uri, api], [typesUri, types]]);
-  const { connection } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  const { connection, diagnostics } = await startServer(t, { rootUri: pathToFileURL(root).href });
   await open(connection, uri, api);
   function point(needle, shift = 0) {
     const start = position(api, needle);
@@ -897,11 +900,13 @@ test('LSP finds and safely renames constants, enum members, and record fields', 
   const references = (point) => connection.sendRequest('textDocument/references', { ...point, context: { includeDeclaration: false } });
   const rename = (point, newName) => connection.sendRequest('textDocument/rename', { ...point, newName });
   assert.equal((await references(member)).length, 4);
-  assert.equal((await references(field)).length, 2);
+  assert.equal((await references(field)).length, 4);
   assert.equal((await references(constant)).length, 3);
   await assert.rejects(rename(member, 'CAPTURE'), /shadow a reference/);
   await assert.rejects(rename(point('CAPTURE = 3'), 'READY'), /shadow a reference/);
   await assert.rejects(rename(field, 'kept'), /already exists/);
+  await assert.rejects(rename(field, 'true'), /not a valid Thrift field name/);
+  await assert.rejects(rename(constant, 'namespace'), /not a valid Thrift declaration name/);
 
   const apply = ({ changes }, uri) => TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, texts.get(uri)), changes[uri]);
   const memberEdits = await rename(member, 'AVAILABLE');
@@ -910,10 +915,23 @@ test('LSP finds and safely renames constants, enum members, and record fields', 
     .replace('BARE = READY', 'BARE = AVAILABLE').replace('"mode": READY', '"mode": AVAILABLE'));
   const fieldEdits = await rename(field, 'title');
   assert.equal(apply(fieldEdits, typesUri), types.replace('string name', 'string title'));
-  assert.equal(apply(fieldEdits, uri), api.replace('"name": types.TOKEN', '"title": types.TOKEN').replace('{name = types.TOKEN}', '{title = types.TOKEN}'));
+  assert.equal(apply(fieldEdits, uri), api.replace('"name": types.TOKEN', '"title": types.TOKEN').replace('{name = types.TOKEN}', '{title = types.TOKEN}')
+    .replace('{name: "bare"}', '{title: "bare"}').replace('name /* keep */', 'title /* keep */'));
   const constantEdits = await rename(constant, 'KEY');
   assert.equal(apply(constantEdits, typesUri), types.replace('TOKEN', 'KEY'));
   assert.equal(apply(constantEdits, uri), api.replaceAll('types.TOKEN', 'types.KEY'));
+
+  const keywordEdits = await rename(field, 'namespace');
+  const renamedTypes = apply(keywordEdits, typesUri);
+  const renamedApi = apply(keywordEdits, uri);
+  assert.equal(renamedTypes, types.replace('string name', 'string namespace'));
+  assert.equal(renamedApi, api.replace('"name": types.TOKEN', '"namespace": types.TOKEN').replace('{name = types.TOKEN}', '{namespace = types.TOKEN}')
+    .replace('{name: "bare"}', '{"namespace": "bare"}').replace('name /* keep */', '"namespace" /* keep */'));
+  await open(connection, typesUri, renamedTypes, 2);
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri, version: 2 }, contentChanges: [{ text: renamedApi }],
+  });
+  assert.deepEqual((await diagnostics((entry) => entry.uri === uri && entry.version === 2)).diagnostics, []);
 });
 
 test('LSP folds syntax blocks and comments without interpreting quoted delimiters', { timeout: 15000 }, async (t) => {

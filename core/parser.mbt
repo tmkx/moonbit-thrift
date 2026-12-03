@@ -444,7 +444,11 @@ fn Parser::structured_annotations(self : Parser) -> Unit {
         let before = self.cursor
         let field = self.field_name()
         let value = if self.expect("=") && field.text != "<missing>" {
-          fields.push({ name: field.text, span: field.span, })
+          fields.push({
+            name: field.text,
+            span: field.span,
+            assignment: Some(true),
+          })
           value_child(context, "field:" + field.text)
         } else {
           None

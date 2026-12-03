@@ -58,7 +58,7 @@ fn Parser::value_literal(
 }
 
 ///|
-fn value_field(token : Token) -> ValueField? {
+fn value_field(token : Token, assignment~ : Bool? = None) -> ValueField? {
   let text = token.text
   let length = text.length()
   let name = if token.kind == Ident {
@@ -70,7 +70,7 @@ fn value_field(token : Token) -> ValueField? {
   } else {
     return None
   }
-  Some({ name, span: token.span, })
+  Some({ name, span: token.span, assignment, })
 }
 
 ///|
@@ -136,7 +136,7 @@ fn Parser::const_value(
       let before = self.cursor
       let token = self.current()
       let field = if structured && self.structured_key() {
-        let field = value_field(self.bump())
+        let field = value_field(self.bump(), assignment=Some(true))
         ignore(self.bump())
         field
       } else {

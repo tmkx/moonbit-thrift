@@ -216,6 +216,7 @@ pub(all) struct ValueContext {
 pub(all) struct ValueField {
   name : String
   span : Span
+  assignment : Bool?
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)

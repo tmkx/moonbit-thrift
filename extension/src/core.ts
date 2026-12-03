@@ -65,7 +65,7 @@ export interface ValueLiteral {
   kind: 'integer' | 'double' | 'string' | 'list' | 'map';
   span: Span;
   text: string;
-  fields?: { name: string; span: Span }[] | null;
+  fields?: { name: string; span: Span; assignment?: boolean }[] | null;
 }
 
 export interface Analysis {
@@ -120,6 +120,10 @@ export function analyzeDocument(source: string): Analysis {
 
 export function isDeclarationName(name: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !analyzeDocument(`struct ${name} {}`).diagnostics.length;
+}
+
+export function isFieldName(name: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !analyzeDocument(`struct Record { 1: string ${name} }`).diagnostics.length;
 }
 
 export function queryCompletion(source: string, offset: number): CompletionQuery | null {

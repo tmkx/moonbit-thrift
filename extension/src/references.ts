@@ -1,10 +1,11 @@
 import { DocumentHighlightKind, ErrorCodes, ResponseError, type CancellationToken, type DocumentHighlight, type Location, type Position, type Range } from 'vscode-languageserver/node';
-import { isDeclarationName, type CoreSymbol, type ReferenceKind, type Span } from './core';
+import { isDeclarationName, isFieldName, type CoreSymbol, type ReferenceKind, type Span } from './core';
 import { documentKey, documentRange, type DocumentAnalysis } from './documents';
 import { enumMemberSpan, enumOwner, enumQualifier, fieldKeyAt, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
 type Target = Omit<ResolvedReference, 'span'> & { kind: ReferenceKind | 'field'; range: Range; owner?: CoreSymbol };
+type Occurrence = Location & { replacement?: string };
 
 function contains(span: Span, offset: number): boolean {
   return span.start < span.end && span.start <= offset && offset <= span.end;
@@ -134,7 +135,12 @@ export class ReferenceSearch {
     if (target.owner && target.scope.analysis.symbols.some((symbol) => symbol !== target.owner && symbol.reference_kind && symbol.name === target.owner?.name)) {
       throw new ResponseError(ErrorCodes.InvalidParams, `Owner '${target.owner.name}' is ambiguous.`);
     }
-    if (name !== undefined && !isDeclarationName(name)) throw new ResponseError(ErrorCodes.InvalidParams, `'${name}' is not a valid Thrift declaration name.`);
+    if (name !== undefined) {
+      const isField = target.kind === 'field';
+      if (!(isField ? isFieldName(name) : isDeclarationName(name))) {
+        throw new ResponseError(ErrorCodes.InvalidParams, `'${name}' is not a valid Thrift ${isField ? 'field' : 'declaration'} name.`);
+      }
+    }
     const siblings = target.owner?.children ?? target.scope.analysis.symbols;
     for (const symbol of siblings) {
       if (symbol === target.symbol || symbol.kind === 'namespace' || symbol.kind === 'include') continue;
@@ -163,16 +169,18 @@ export class ReferenceSearch {
     return highlights.sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
   }
 
-  async occurrences(target: Target, folders: readonly string[], opened: Iterable<string>, includeDeclaration: boolean, newName?: string): Promise<Location[]> {
+  async occurrences(target: Target, folders: readonly string[], opened: Iterable<string>, includeDeclaration: boolean, newName?: string): Promise<Occurrence[]> {
     const uris = await workspaceThriftFiles(folders, [...opened, target.scope.document.uri], this.cancellation);
     return this.occurrencesIn(target, uris, includeDeclaration, newName);
   }
 
-  private async occurrencesIn(target: Target, uris: readonly string[], includeDeclaration: boolean, newName?: string): Promise<Location[]> {
+  private async occurrencesIn(target: Target, uris: readonly string[], includeDeclaration: boolean, newName?: string): Promise<Occurrence[]> {
     const declaration = { uri: target.scope.document.uri, range: documentRange(target.scope.document, target.symbol.selection) };
-    const result: Location[] = includeDeclaration ? [declaration] : [];
+    const result: Occurrence[] = includeDeclaration ? [declaration] : [];
     const name = target.symbol.name;
     if (newName === name) newName = undefined;
+    const quotedFieldName = target.kind === 'field' && newName !== undefined && !isDeclarationName(newName)
+      ? JSON.stringify(newName) : undefined;
     const enumPrefix = target.symbol.kind === 'enum' ? `${name}.` : undefined;
     const renamedMember = target.owner?.kind === 'enum' && newName !== undefined ? `${target.owner.name}.${newName}` : undefined;
     const newEnumValues = enumPrefix && target.symbol.detail !== 'senum' && newName !== undefined
@@ -191,7 +199,9 @@ export class ReferenceSearch {
           if (record?.scope !== target.scope || record.symbol !== target.owner) continue;
           for (const key of keys) {
             if (key.name !== name) conflict(key.name);
-            result.push({ uri: scope.document.uri, range: documentRange(scope.document, fieldKeyNameSpan(scope.document, key.span)) });
+            const span = fieldKeyNameSpan(scope.document, key.span);
+            const replacement = !key.assignment && span === key.span ? quotedFieldName : undefined;
+            result.push({ uri: scope.document.uri, range: documentRange(scope.document, span), replacement });
           }
         }
         continue;
