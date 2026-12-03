@@ -110,6 +110,7 @@ export interface CompletionQuery {
   kind: 'keyword' | ReferenceKind | 'include' | 'map-key' | 'exception';
   keywords: string[];
   prefix: string;
+  qualifier?: string | null;
   span: Span;
   quote: string;
   exclude: string;

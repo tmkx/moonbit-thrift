@@ -26,6 +26,7 @@ priv struct CompletionQuery {
   kind : String
   keywords : Array[String]
   prefix : String
+  qualifier : String?
   span : Span
   quote : String
   exclude : String
@@ -44,6 +45,33 @@ fn Parser::complete(self : Parser, site : CompletionSite) -> Unit {
 fn is_completion_name_char(c : UInt16) -> Bool {
   let code = c.to_int()
   is_ident_start(code) || is_digit(code) || c == '.'
+}
+
+///|
+fn completion_qualifier(
+  before : Array[Token],
+  dot_in_fragment : Bool,
+) -> (String, Int32)? {
+  let end = before.length() - (if dot_in_fragment { 0 } else { 1 })
+  if end < 1 || (!dot_in_fragment && before[end].text != ".") {
+    return None
+  }
+  let mut first = end - 1
+  if before[first].kind != Ident || is_reserved(before[first].text) {
+    return None
+  }
+  while first >= 2 &&
+        before[first - 1].text == "." &&
+        before[first - 2].kind == Ident &&
+        !is_reserved(before[first - 2].text) {
+    first -= 2
+  }
+  let qualifier = StringBuilder()
+  for index in first..<end {
+    qualifier.write_string(before[index].text)
+  }
+  qualifier.write_char('.')
+  Some((qualifier.to_string(), first))
 }
 
 ///|
@@ -101,13 +129,26 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       break
     }
   }
-  let cut = if quote == "" { start } else { start - 1 }
+  let mut cut = if quote == "" { start } else { start - 1 }
   let before : Array[Token] = []
   for token in tokens {
     if token.kind == Eof || token.span.end > cut {
       break
     }
     before.push(token)
+  }
+  let mut qualifier = None
+  if quote == "" {
+    let dot_in_fragment = start < offset && source.code_unit_at(start) == '.'
+    if completion_qualifier(before, dot_in_fragment) is Some((name, first)) {
+      // Probe before the entire name, but leave the existing qualifier and trivia intact.
+      cut = before[first].span.start
+      before.truncate(first)
+      if dot_in_fragment {
+        start += 1
+      }
+      qualifier = Some(name)
+    }
   }
   // Parse as if the completion text and everything after it had not been typed.
   // The first grammar rule to reach this artificial EOF owns the cursor.
@@ -116,7 +157,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
   let parser = new_parser(source, before, [], [], probe=Some(probe))
   ignore(parser.document())
   let span = { start, end, }
-  let prefix = source[start:offset].to_owned()
+  let prefix = qualifier.unwrap_or("") + source[start:offset].to_owned()
   if probe.site is Some(MapKey(value_context, fields)) {
     return Some({
       kind: "map-key",
@@ -126,6 +167,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       } else {
         decode_string_content(prefix)
       },
+      qualifier,
       span,
       quote,
       exclude: "",
@@ -139,6 +181,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
         kind: "include",
         keywords: [],
         prefix: decode_string_content(prefix),
+        qualifier: None,
         span,
         quote,
         exclude: "",
@@ -154,6 +197,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       kind: "value",
       keywords: ["true", "false"],
       prefix,
+      qualifier,
       span,
       quote,
       exclude: "",
@@ -182,6 +226,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     kind,
     keywords,
     prefix,
+    qualifier,
     span,
     quote,
     exclude,

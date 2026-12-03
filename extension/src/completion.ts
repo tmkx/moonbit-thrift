@@ -98,8 +98,9 @@ export async function complete(
   const queryKind = query.kind === 'map-key' ? 'value' : query.kind === 'exception' ? 'type' : query.kind;
   const items = new Map<string, CompletionItem>();
   function add(label: string, kind: CompletionItemKind, documentation?: string): void {
-    if (!label.toLowerCase().startsWith(prefix) || items.has(label)) return;
-    items.set(label, { label, kind, documentation, textEdit: { range, newText: label } });
+    if (!label.toLowerCase().startsWith(prefix) || items.has(label) || (query.qualifier && !label.startsWith(query.qualifier))) return;
+    const newText = label.slice(query.qualifier?.length ?? 0);
+    items.set(label, { label, kind, documentation, filterText: query.qualifier ? newText : undefined, textEdit: { range, newText } });
   }
   for (const keyword of query.keywords) add(keyword, CompletionItemKind.Keyword);
   if (queryKind === 'keyword') return [...items.values()];
@@ -173,7 +174,7 @@ export async function completeImports(
     const alias = basename(path, '.thrift');
     if (!includePrefix.test(alias) || analysis.includes.some(({ prefix }) => includePrefixesOverlap(prefix, alias))) continue;
     const label = `${alias}.${symbol.name}`;
-    if (dot >= 0 && !label.toLowerCase().startsWith(prefix)) continue;
+    if ((dot >= 0 && !label.toLowerCase().startsWith(prefix)) || (query.qualifier && !label.startsWith(query.qualifier))) continue;
     if (analysis.symbols.some((item) => item.reference_kind === referenceKind && item.name === label)) continue;
     if (query.kind === 'exception') {
       if (symbol.kind !== SymbolKind.Class && symbol.kind !== SymbolKind.TypeParameter) continue;
@@ -187,9 +188,10 @@ export async function completeImports(
     const includeChange = includeEdit(source, include);
     if (document.offsetAt(includeChange.range.start) >= query.span.start) continue;
     seen.add(key);
+    const newText = label.slice(query.qualifier?.length ?? 0);
     candidates.push({
-      label, kind, detail: `Add include "${include}"`, filterText: dot < 0 ? symbol.name : label,
-      sortText: `~${symbol.name}:${include}`, textEdit: { range, newText: label }, additionalTextEdits: [includeChange],
+      label, kind, detail: `Add include "${include}"`, filterText: dot < 0 ? symbol.name : newText,
+      sortText: `~${symbol.name}:${include}`, textEdit: { range, newText }, additionalTextEdits: [includeChange],
     });
     if (candidates.length === 40) break;
   }

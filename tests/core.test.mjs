@@ -103,6 +103,13 @@ test('completion follows parser context and uses UTF-16 replacement spans', () =
   assert.ok(nested.keywords.includes('map'));
   assert.ok(!nested.keywords.includes('optional'));
   assert.equal(query('struct A { 1: types.| value }').prefix, 'types.');
+  for (const marked of ['struct A { 1: types /* keep */ .| value }', 'struct A { 1: types . | value }']) {
+    const spaced = query(marked);
+    assert.equal(spaced.kind, 'type');
+    assert.equal(spaced.prefix, 'types.');
+    assert.equal(spaced.qualifier, 'types.');
+    assert.deepEqual(spaced.span, { start: marked.indexOf('|'), end: marked.indexOf('|') });
+  }
   assert.ok(query('service API { oneway | }').keywords.includes('void'));
   assert.ok(query('service API { void get(|) }').keywords.includes('required'));
   assert.ok(query('service API { void get() th| }').keywords.includes('throws'));

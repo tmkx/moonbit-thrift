@@ -210,7 +210,7 @@ async function completion(connection, uri, source, needle, shift = 0) {
 }
 
 test('LSP completes local and included types and filters service inheritance candidates', { timeout: 15000 }, async (t) => {
-  const source = '// 中文 😀\r\ninclude "types.thrift"\r\ninclude "missing.thrift"\r\nstruct Local {}\r\nservice LocalBase {}\r\nservice Api extends types.Base {\r\n  list<types.Request> execute(1: Local input)\r\n}\r\n';
+  const source = '// 中文 😀\r\ninclude "types.thrift"\r\ninclude "missing.thrift"\r\nstruct Local {}\r\nservice LocalBase {}\r\nservice Api extends types.Base {\r\n  list<types.Request> execute(1: Local input, 2: types /* keep */ . ReStale second)\r\n}\r\n';
   const root = await fixture(t, { 'api.thrift': source, 'types.thrift': '// Request documentation.\nstruct Request {}\nexception Failure {}\nservice Base {}\nconst i32 COUNT = 1' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const typesUri = pathToFileURL(join(root, 'types.thrift')).href;
@@ -231,6 +231,10 @@ test('LSP completes local and included types and filters service inheritance can
   assert.equal(request.documentation, 'Request documentation.');
   const start = position(source, 'types.Request');
   assert.deepEqual(request.textEdit, { newText: 'types.Request', range: { start, end: { ...start, character: start.character + 'types.Request'.length } } });
+  const spaced = await completion(connection, uri, source, 'ReStale', 2);
+  assert.deepEqual(labels(spaced), ['types.Request']);
+  assert.equal(spaced[0].filterText, 'Request');
+  assert.equal(TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, source), [spaced[0].textEdit]), source.replace('ReStale', 'Request'));
 
   await open(connection, typesUri, 'struct Unsaved {}\nservice UnsavedBase {}');
   assert.deepEqual(labels(await completion(connection, uri, source, 'types.Request', 'types.'.length)), ['types.Unsaved']);
@@ -305,6 +309,8 @@ test('LSP resolves constants and enum members for definition, hover, diagnostics
 
   const qualified = await completion(connection, uri, source, 'types.State.READY', 'types.State.'.length);
   assert.deepEqual(qualified.map((item) => item.label), ['types.State.READY']);
+  const spaced = await completion(connection, uri, source, 'State /* enum */ . READY', 'State /* enum */ . RE'.length);
+  assert.deepEqual(spaced.map(({ label, textEdit }) => [label, textEdit.newText]), [['types.State.READY', 'READY']]);
   const bare = await completion(connection, uri, source, 'STATES = [READY]', 'STATES = ['.length);
   assert.equal(bare.find(({ label }) => label === 'READY').kind, 20);
   assert.equal(bare.find(({ label }) => label === 'CAP').kind, 21);
@@ -788,10 +794,10 @@ test('LSP completes unimported types and parent services with include edits', { 
   await writeFile(join(root, 'USER.thrift'), 'struct GetUserRequest {}');
   const reused = await completion(connection, uri, updated, 'user.GetUserRequest', 'user.Get'.length);
   assert.deepEqual(reused.map(({ label, additionalTextEdits }) => [label, additionalTextEdits]), [['user.GetUserRequest', undefined]]);
-  const qualified = updated.replace('user.GetUserRequest', 'USER.GetUserRequest');
+  const qualified = updated.replace('user.GetUserRequest', 'USER /* keep */.GetUserRequest');
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 3 }, contentChanges: [{ text: qualified }] });
-  const unknown = await completion(connection, uri, qualified, 'USER.GetUserRequest', 'USER.Get'.length);
-  assert.deepEqual(unknown.filter((item) => item.additionalTextEdits).map((item) => item.label), ['USER.GetUserRequest']);
+  const unknown = await completion(connection, uri, qualified, 'GetUserRequest', 'Get'.length);
+  assert.deepEqual(unknown.filter((item) => item.additionalTextEdits).map(({ label, textEdit }) => [label, textEdit.newText]), [['USER.GetUserRequest', 'GetUserRequest']]);
 });
 
 test('LSP workspace symbols search unopened files and refresh disk and editor changes', { timeout: 15000 }, async (t) => {

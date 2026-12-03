@@ -79,7 +79,7 @@ Use **Go to Implementation** on a service declaration or a service name in an `e
 
 ## Intelligent Completion
 
-Use **Trigger Suggest** to see keywords and types valid at the cursor. For example, in `list<...>` the extension suggests types, after `extends` it suggests services, and in `throws` it suggests exceptions and typedefs that resolve to exceptions. Type `types.` to see declarations from an included `types.thrift`, including unsaved edits.
+Use **Trigger Suggest** to see keywords and types valid at the cursor. For example, in `list<...>` the extension suggests types, after `extends` it suggests services, and in `throws` it suggests exceptions and typedefs that resolve to exceptions. Type `types.` to see declarations from an included `types.thrift`, including unsaved edits. Completion also works when whitespace or comments separate the parts of a qualified name; accepting a suggestion preserves that trivia.
 
 Inside an `include` string, the opening quote or `/` triggers folder and `.thrift` file suggestions. Completion searches relative to the current file and in `moonbitThrift.includePaths`. For a type or parent service not yet imported, workspace suggestions show the source path. Accepting one inserts the qualified name and adds the corresponding `include`. Existing includes take precedence; conflicting include prefixes are not suggested. Typing a qualifier already declared by an `include` skips the workspace auto-import search.
 
