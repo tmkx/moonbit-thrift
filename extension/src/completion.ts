@@ -150,6 +150,7 @@ export async function completeImports(
 ): Promise<CompletionItem[]> {
   const { document, analysis } = source;
   if ((query.kind !== 'type' && query.kind !== 'service') || !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
+  if (analysis.includes.some(({ prefix }) => query.prefix.startsWith(`${prefix}.`))) return [];
   const prefix = query.prefix.toLowerCase();
   const dot = prefix.lastIndexOf('.');
   const needle = prefix.slice(dot + 1);

@@ -614,8 +614,13 @@ test('LSP completes unimported types and parent services with include edits', { 
   assert.equal(updated, 'include "existing.thrift"\ninclude "models/user.thrift"\nstruct Api { 1: user.GetUserRequest request }\nservice Derived extends BaseApi {}');
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: updated }] });
   assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics.map((item) => item.code), ['unresolved-service']);
+  await writeFile(join(root, 'USER.thrift'), 'struct GetUserRequest {}');
   const reused = await completion(connection, uri, updated, 'user.GetUserRequest', 'user.Get'.length);
   assert.deepEqual(reused.map(({ label, additionalTextEdits }) => [label, additionalTextEdits]), [['user.GetUserRequest', undefined]]);
+  const qualified = updated.replace('user.GetUserRequest', 'USER.GetUserRequest');
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 3 }, contentChanges: [{ text: qualified }] });
+  const unknown = await completion(connection, uri, qualified, 'USER.GetUserRequest', 'USER.Get'.length);
+  assert.deepEqual(unknown.filter((item) => item.additionalTextEdits).map((item) => item.label), ['USER.GetUserRequest']);
 });
 
 test('LSP workspace symbols search unopened files and refresh disk and editor changes', { timeout: 15000 }, async (t) => {
