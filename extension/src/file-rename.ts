@@ -3,7 +3,7 @@ import { lstat, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken, FileRename, TextEdit } from 'vscode-languageserver/node';
-import { documentKey, documentRange, escapeIncludePath, includeCandidateUris, includePrefix } from './documents';
+import { documentKey, documentRange, escapeIncludePath, includeCandidateUris, includePrefix, includePrefixesOverlap } from './documents';
 import type { ReferenceResolver } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
@@ -180,7 +180,7 @@ export async function planFileRename(
       for (const entry of analysis.includes) {
         const rewrite = updated.get(entry.path);
         const final = rewrite ?? entry;
-        if (final.path === changed.path || !(final.prefix === next || final.prefix.startsWith(`${next}.`) || next.startsWith(`${final.prefix}.`))) continue;
+        if (final.path === changed.path || !includePrefixesOverlap(final.prefix, next)) continue;
         if ((rewrite?.target ?? await resolveAfter(final.path)) !== changed.target) {
           return { conflict: `include prefix '${next}' conflicts with another include in '${document.uri}'` };
         }

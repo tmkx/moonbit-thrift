@@ -1164,13 +1164,15 @@ test('LSP formats whole documents with stable indentation and preserves literals
 test('LSP quick fixes add and qualify includes or create a declaration in the correct file', { timeout: 15000 }, async (t) => {
   const source = [
     'include "common.thrift" // keep',
+    'const i32 CURRENT = common.v2.ACTIVE',
     'struct Api { 1: Model value; 2: common.New extra }',
     'service Handler { void run() throws (1: LocalError fail) }',
   ].join('\r\n');
   const root = await fixture(t, {
     'api.thrift': source,
     'models/data.thrift': 'struct Model {}',
-    'common.thrift': 'struct Existing {}\n',
+    'models/common.v2.thrift': 'struct Model {}\nconst i32 ACTIVE = 2',
+    'common.thrift': 'struct Existing {}\nenum v2 { ACTIVE = 1 }\n',
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const common = pathToFileURL(join(root, 'common.thrift')).href;

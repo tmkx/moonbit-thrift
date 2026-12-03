@@ -135,7 +135,7 @@ Use **Format Document** to normalize indentation, spacing, and declaration and m
 
 ## Quick Fixes
 
-On an unresolved type or service, open **Quick Fix** to create the declaration or add an include for a matching workspace declaration. The extension qualifies an unqualified reference when needed, can reuse an existing include, and creates an `exception` instead of a `struct` for a missing type used directly in `throws`.
+On an unresolved type or service, open **Quick Fix** to create the declaration or add an include for a matching workspace declaration. The extension qualifies an unqualified reference when needed, can reuse an existing include, and creates an `exception` instead of a `struct` for a missing type used directly in `throws`. It does not offer a new include when its prefix overlaps an existing one.
 
 ## Roadmap
 

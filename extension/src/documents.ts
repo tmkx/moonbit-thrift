@@ -70,6 +70,10 @@ export function includeEdit(source: DocumentAnalysis, path: string): TextEdit {
 
 export const includePrefix = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
 
+export function includePrefixesOverlap(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+}
+
 export class DocumentStore {
   private readonly open = new WeakMap<TextDocument, { version: number; analysis: Analysis }>();
   private readonly disk = new Map<string, DocumentAnalysis>();

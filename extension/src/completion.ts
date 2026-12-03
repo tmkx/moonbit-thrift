@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { CompletionItemKind, SymbolKind, type CancellationToken, type CompletionItem } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
-import { documentKey, documentRange, escapeIncludePath, includeEdit, includePrefix, type DocumentAnalysis, type DocumentStore } from './documents';
+import { documentKey, documentRange, escapeIncludePath, includeEdit, includePrefix, includePrefixesOverlap, type DocumentAnalysis, type DocumentStore } from './documents';
 import { isRecord, referenceEntries, type ReferenceResolver } from './navigation';
 import type { WorkspaceSymbols } from './workspace-symbols';
 
@@ -166,7 +166,7 @@ export async function completeImports(
         documentKey(uri) === documentKey(document.uri) || !symbol.name.toLowerCase().startsWith(needle)) continue;
     const path = fileURLToPath(uri);
     const alias = basename(path, '.thrift');
-    if (!includePrefix.test(alias) || analysis.includes.some(({ prefix }) => prefix === alias || prefix.startsWith(`${alias}.`) || alias.startsWith(`${prefix}.`))) continue;
+    if (!includePrefix.test(alias) || analysis.includes.some(({ prefix }) => includePrefixesOverlap(prefix, alias))) continue;
     const label = `${alias}.${symbol.name}`;
     if (dot >= 0 && !label.toLowerCase().startsWith(prefix)) continue;
     if (analysis.symbols.some((item) => item.reference_kind === query.kind && item.name === label)) continue;

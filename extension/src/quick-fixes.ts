@@ -2,7 +2,7 @@ import { basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
 import { isDeclarationName, type CoreSymbol, type Span } from './core';
-import { documentEol, documentKey, documentRange, includeEdit, includePrefix, type DocumentAnalysis } from './documents';
+import { documentEol, documentKey, documentRange, includeEdit, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
 import type { ReferenceResolver } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
@@ -67,7 +67,7 @@ export async function quickFixes(
         if (!uri.startsWith('file:') || documentKey(uri) === documentKey(document.uri)) continue;
         const path = fileURLToPath(uri);
         const prefix = basename(path, '.thrift');
-        if (!includePrefix.test(prefix) || analysis.includes.some((entry) => entry.prefix === prefix)) continue;
+        if (!includePrefix.test(prefix) || analysis.includes.some((entry) => includePrefixesOverlap(entry.prefix, prefix))) continue;
         if (qualified && !ref.name.startsWith(`${prefix}.`)) continue;
         const member = qualified ? ref.name.slice(prefix.length + 1) : ref.name;
         const replacement = `${prefix}.${member}`;
