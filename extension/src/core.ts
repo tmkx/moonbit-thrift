@@ -34,6 +34,7 @@ export interface CoreSymbol {
   required_span?: Span | null;
   value_span?: Span | null;
   declared_type?: ValueType | null;
+  enum_value?: number | null;
   oneway?: { nonvoid_return?: Span; throws_clause?: Span };
   children: CoreSymbol[];
   documentation: string;

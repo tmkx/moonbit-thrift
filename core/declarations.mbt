@@ -18,6 +18,7 @@ fn Parser::node(
     type_span,
     required_span,
     value_span,
+    enum_value: None,
     oneway: None,
     span: { start, end: self.last_end.max(name.span.end).max(start), },
     selection: name.span,
@@ -201,10 +202,16 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
 ///|
 fn Parser::check_enum_value(
   self : Parser,
+  values : @hashset.HashSet[@bigint.BigInt]?,
   value : @bigint.BigInt,
   span : Span,
+  explicit~ : Bool,
 ) -> @bigint.BigInt? {
-  if value < -2147483648N || value > 2147483647N {
+  let out_of_range = value < -2147483648N || value > 2147483647N
+  if explicit || !out_of_range {
+    self.check_number(values, value, span, "duplicate-enum-value", "enum value")
+  }
+  if out_of_range {
     self.diagnostics.push({
       code: "enum-value-out-of-range",
       message: "Enum values must fit in the signed 32-bit range (-2147483648..2147483647).",
@@ -326,6 +333,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           }
           let has_value = !string_enum && self.take("=")
           let literal = if has_value { self.integer() } else { None }
+          let mut enum_value = None
           if entry.text != "<missing>" {
             self.check_name(
               names,
@@ -334,24 +342,31 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
               "duplicate-enum-member",
               "enum member",
             )
-            if has_value {
-              // An invalid explicit value leaves implicit successors unknown.
-              next_value = if self.check_semantics &&
-                literal is Some(literal) &&
-                literal.value() is Some(value) {
-                self.check_number(
-                  values,
-                  value,
-                  literal.span,
-                  "duplicate-enum-value",
-                  "enum value",
-                )
-                self.check_enum_value(value, literal.span)
-              } else {
-                None
+            // An invalid explicit value leaves implicit successors unknown.
+            let value = if !self.check_semantics {
+              None
+            } else if has_value {
+              literal.bind(fn(literal) { literal.value() })
+            } else {
+              next_value
+            }
+            next_value = if value is Some(value) {
+              let span = match literal {
+                Some(literal) => literal.span
+                None => entry.span
               }
-            } else if next_value is Some(value) {
-              next_value = self.check_enum_value(value, entry.span)
+              let next = self.check_enum_value(
+                values,
+                value,
+                span,
+                explicit=has_value,
+              )
+              if next is Some(_) {
+                enum_value = Some(value.to_int())
+              }
+              next
+            } else {
+              None
             }
           } else {
             next_value = None
@@ -361,16 +376,15 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             entry_documentation,
           )
           if entry.text != "<missing>" {
-            children.push(
-              self.node(
-                EnumMember,
-                entry_start,
-                entry,
-                None,
-                [],
-                documentation=entry_documentation,
-              ),
+            let child = self.node(
+              EnumMember,
+              entry_start,
+              entry,
+              None,
+              [],
+              documentation=entry_documentation,
             )
+            children.push({ ..child, enum_value, })
           }
           if self.cursor == before {
             ignore(self.bump())

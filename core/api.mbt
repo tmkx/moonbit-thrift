@@ -34,6 +34,7 @@ pub(all) struct Symbol {
   required_span : Span?
   value_span : Span?
   declared_type : ValueType?
+  enum_value : Int32?
   oneway : OnewayMethod?
   children : Array[Symbol]
   documentation : String

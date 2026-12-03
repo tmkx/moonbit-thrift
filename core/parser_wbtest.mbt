@@ -248,6 +248,8 @@ test "analysis reports duplicate declarations, fields, enum members and methods"
     #|  void run(1: i32 arg, +0X01: i32 arg) throws (1: Failure arg, 01: Failure err)
     #|  void run()
     #|}
+    #|enum Mixed { A = 5, B, C = 6 }
+    #|enum Implicit { A = 5, B = 4, C }
   assert_eq(parse(source).diagnostics.length(), 0)
   let result = analyze(source)
   assert_eq(
@@ -264,9 +266,16 @@ test "analysis reports duplicate declarations, fields, enum members and methods"
       ("duplicate-field-name", "arg"),
       ("duplicate-field-id", "01"),
       ("duplicate-method-name", "run"),
+      ("duplicate-enum-value", "6"),
+      ("duplicate-enum-value", "C"),
     ],
   )
   assert_eq(result.symbols[0].children.length(), 2)
+  assert_eq(result.symbols[4].children.map(fn(child) { child.enum_value }), [
+    Some(5),
+    Some(6),
+    Some(6),
+  ])
 }
 
 ///|
@@ -279,7 +288,7 @@ test "duplicate checks keep fields, methods, and enums in their own scopes" {
     #|struct Item { 1: i32 name xsd_attrs { 1: i32 name }, string a, string b, 2: i32 Name }
     #|union U { 1: i32 name }
     #|exception Failure { 1: string name }
-    #|enum State { FIRST, SECOND = 0 }
+    #|enum State { FIRST, SECOND = 1 }
     #|enum OtherState { SECOND = 0 }
     #|service Api {
     #|  void run(1: i32 name) throws (1: Failure name)
@@ -314,6 +323,7 @@ test "analysis checks exact enum bounds and follows implicit values until overfl
       ("enum-value-out-of-range", "-2147483649"),
       ("enum-value-out-of-range", "0x100000000000000000000"),
       ("enum-value-out-of-range", "OVERFLOW"),
+      ("duplicate-enum-value", "0x7fffffff"),
       ("enum-value-out-of-range", "OVERFLOW_AGAIN"),
     ],
   )

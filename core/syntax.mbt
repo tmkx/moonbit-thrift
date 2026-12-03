@@ -68,6 +68,7 @@ pub(all) struct SyntaxNode {
   type_span : Span?
   required_span : Span?
   value_span : Span?
+  enum_value : Int32?
   oneway : OnewayMethod?
   span : Span
   selection : Span
@@ -99,6 +100,7 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     type_span: self.type_span,
     required_span: self.required_span,
     value_span: self.value_span,
+    enum_value: self.enum_value,
     oneway: self.oneway,
     declared_type: match self.kind {
       Typedef if self.type_span is Some(_) => self.type_.bind(value_type)
