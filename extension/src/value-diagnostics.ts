@@ -14,6 +14,13 @@ function integerValue(text: string): bigint | undefined {
   return parsed[1] === '-' ? -magnitude : magnitude;
 }
 
+function doubleValue(kind: string, text: string): number | undefined {
+  if (kind === 'double') return Number(text);
+  if (kind !== 'integer') return;
+  const value = integerValue(text);
+  if (value !== undefined) return Number(value);
+}
+
 function fitsInteger(value: bigint, bits: bigint): boolean {
   const limit = 1n << (bits - 1n);
   return value >= -limit && value < limit;
@@ -135,14 +142,15 @@ export class ValueDiagnostics {
     const enumKey = isEnum(expected.declaration?.symbol);
     if (expected.declaration && !enumKey) return [];
     const boolKey = !expected.declaration && expected.type.name === 'bool';
+    const doubleKey = !expected.declaration && expected.type.name === 'double';
     const bits = enumKey ? enumBits : integerBits.get(expected.type.name);
-    if (!boolKey && expected.type.name !== 'string' && bits === undefined) return [];
+    if (!boolKey && !doubleKey && expected.type.name !== 'string' && bits === undefined) return [];
 
     const diagnostics: SemanticDiagnostic[] = [];
-    const seen = new Map<string | bigint, Span>();
+    const seen = new Map<string | bigint | number, Span>();
     for (const { kind, text, span } of keys) {
       if (this.cancellation.isCancellationRequested) return [];
-      let value: string | bigint;
+      let value: string | bigint | number;
       if (enumKey && kind === 'reference') {
         const ref = scope.referenceStartingAt(span.start);
         if (!ref || ref.kind !== 'value' || ref.span.end !== span.end) continue;
@@ -154,6 +162,10 @@ export class ValueDiagnostics {
         const number = kind === 'boolean' || kind === 'integer' ? integerValue(text) : undefined;
         // The portable numeric spellings for Boolean keys are 0 and 1.
         if (number !== 0n && number !== 1n) continue;
+        value = number;
+      } else if (doubleKey) {
+        const number = doubleValue(kind, text);
+        if (number === undefined || !Number.isFinite(number)) continue;
         value = number;
       } else if (bits === undefined) {
         if (kind !== 'string') continue;

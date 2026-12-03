@@ -178,7 +178,7 @@ fn Parser::const_value(
             ) &&
             self.value_literals.length() == first_literal + 1 {
             let key = self.value_literals[first_literal]
-            if key.kind == "integer" {
+            if key.kind == "integer" || key.kind == "double" {
               literal_keys.push({
                 kind: key.kind,
                 text: key.text,
