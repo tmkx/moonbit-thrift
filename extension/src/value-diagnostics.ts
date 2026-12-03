@@ -176,13 +176,28 @@ export class ValueDiagnostics {
     return diagnostics.sort((a, b) => a.span.start - b.span.start);
   }
 
-  async reference(scope: ReferenceScope, ref: CoreReference, value: ResolvedReference): Promise<CoreDiagnostic | undefined> {
+  async reference(scope: ReferenceScope, ref: CoreReference, value: ResolvedReference): Promise<SemanticDiagnostic | undefined> {
     if (!ref.value_context) return;
     if (value.symbol.kind === 'enum-member') {
       const expected = await this.resolver.expectedType(scope, ref.value_context);
       return checkEnumMember(ref, value, expected?.declaration);
     }
-    if (value.symbol.kind !== 'const') return;
+    if (value.symbol.kind !== 'const' || !value.symbol.value_span) return;
+    const expected = await this.resolver.recordFor(scope, ref.value_context);
+    if (expected) {
+      const actual = (await this.resolver.declaredType(value.scope, value.symbol))?.declaration;
+      if (actual && isRecord(actual.symbol) && (actual.scope !== expected.scope || actual.symbol !== expected.symbol)) {
+        return {
+          code: 'value-type-mismatch',
+          message: `Expected record type '${expected.symbol.name}', but constant '${ref.name}' has a different record type ('${actual.symbol.name}').`,
+          span: ref.span,
+          relatedInformation: [expected, actual].map(({ scope, symbol }, index) => ({
+            location: { uri: scope.document.uri, range: documentRange(scope.document, symbol.selection) },
+            message: index === 0 ? 'Expected record type is declared here.' : 'Actual record type is declared here.',
+          })),
+        };
+      }
+    }
     const active = new Set<CoreSymbol>();
     let remaining = 4096;
     const visit = async (value: ResolvedReference, destination: ScopedContext, producers: ScopedContext[]): Promise<CoreDiagnostic | undefined> => {

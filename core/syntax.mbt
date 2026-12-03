@@ -100,11 +100,10 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     required_span: self.required_span,
     value_span: self.value_span,
     oneway: self.oneway,
-    declared_type: if (self.kind == Typedef && self.type_span is Some(_)) ||
-      self.kind == Field {
-      self.type_.bind(value_type)
-    } else {
-      None
+    declared_type: match self.kind {
+      Typedef if self.type_span is Some(_) => self.type_.bind(value_type)
+      Const | Field => self.type_.bind(value_type)
+      _ => None
     },
     children: self.children.map(fn(child) { child.to_symbol() }),
     documentation: self.documentation,

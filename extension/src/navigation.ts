@@ -362,11 +362,14 @@ export class ReferenceResolver {
     }
   }
 
+  async declaredType(scope: ReferenceScope, symbol: CoreSymbol): Promise<ScopedType | undefined> {
+    if (symbol.declared_type) return this.resolveType(scope, symbol.declared_type);
+  }
+
   async underlyingDeclaration(target: ResolvedReference): Promise<ResolvedReference | 'builtin' | 'unverified'> {
     const { scope, symbol } = target;
     if (symbol.kind !== 'typedef') return target;
-    if (!symbol.declared_type) return 'unverified';
-    const found = await this.resolveType(scope, symbol.declared_type);
+    const found = await this.declaredType(scope, symbol);
     return found ? found.declaration ?? 'builtin' : 'unverified';
   }
 
