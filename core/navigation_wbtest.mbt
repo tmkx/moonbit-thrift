@@ -52,6 +52,15 @@ test "local request and response types resolve to their declarations" {
     analysis,
     reference_offset(source, "Resp execute"),
   ).unwrap()
+  let declaration = definition_query(
+    analysis,
+    reference_offset(source, "struct Req") + "struct ".length(),
+  ).unwrap()
+  assert_eq(declaration.origin, analysis.symbols[0].selection)
+  assert_eq(
+    declaration.target.unwrap().selection,
+    analysis.symbols[0].selection,
+  )
   assert_eq(request.path, None)
   assert_eq(request.target.unwrap().selection, analysis.symbols[0].selection)
   assert_eq(

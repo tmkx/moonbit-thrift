@@ -283,6 +283,7 @@ test('LSP resolves constants and enum members for definition, hover, diagnostics
     ['unresolved-type', "Cannot resolve type 'MissingType'."],
   ]);
   const find = (needle, shift) => definition(connection, uri, source, needle, shift);
+  assertTarget(await find('struct Model', 'struct '.length), uri, source, 'Model');
   assertTarget(await find('types.LIMIT', 'types.'.length), importedUri, target, 'LIMIT');
   assertTarget(await find('CAP:'), uri, source, 'CAP');
   assertTarget(await find('BARE = READY', 'BARE = '.length), importedUri, target, 'READY');

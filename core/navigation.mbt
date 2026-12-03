@@ -169,6 +169,18 @@ fn navigation_query(
       target: None,
     })
   }
+  for symbol in analysis.symbols {
+    if symbol.reference_kind is Some(kind) && symbol.selection.contains(offset) {
+      let target = { span: symbol.span, selection: symbol.selection, }
+      return Some({
+        path: None,
+        name: symbol.name,
+        kind,
+        origin: symbol.selection,
+        target: Some(target),
+      })
+    }
+  }
   None
 }
 
