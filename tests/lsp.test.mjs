@@ -1016,8 +1016,10 @@ test('LSP workspace symbols search unopened files and refresh disk and editor ch
   assert.deepEqual(found[0].location, { uri: firstUri, range: { start: { line: 1, character: 7 }, end: { line: 1, character: 22 } } });
   const [method] = await search('hiddenMethod');
   assert.deepEqual([method.name, method.kind, method.containerName], ['hiddenMethod', 6, 'CustomerService']);
+  assert.deepEqual((await search('CustomerService.hiddenMethod')).map(({ name }) => name), ['hiddenMethod']);
+  assert.deepEqual((await search('CustomerService.hiddenMethod.input')).map(({ name }) => name), ['input']);
   const [parameter] = await search('input');
-  assert.deepEqual([parameter.name, parameter.kind, parameter.containerName], ['input', 13, 'hiddenMethod']);
+  assert.deepEqual([parameter.name, parameter.kind, parameter.containerName], ['input', 13, 'CustomerService.hiddenMethod']);
   await writeFile(first, 'struct CustomerDisk {}');
   assert.deepEqual((await search('customer')).map(({ name }) => name), ['CustomerDisk', 'CustomerService']);
   await open(connection, firstUri, 'struct CustomerUnsaved {}');
@@ -1027,6 +1029,7 @@ test('LSP workspace symbols search unopened files and refresh disk and editor ch
   await writeFile(join(root, 'one', 'new.thrift'), 'enum CustomerStatus { ACTIVE }');
   assert.deepEqual((await search('customer')).map(({ name }) => name), ['CustomerService', 'CustomerStatus']);
   assert.deepEqual((await search('ACTIVE')).map(({ name, containerName }) => [name, containerName]), [['ACTIVE', 'CustomerStatus']]);
+  assert.deepEqual((await search('CustomerStatus.ACTIVE')).map(({ name }) => name), ['ACTIVE']);
 });
 
 test('LSP reuses the workspace index and refreshes watched files and moved directories', { timeout: 15000 }, async (t) => {

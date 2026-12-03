@@ -90,7 +90,7 @@ function indexing({ document, analysis }: DocumentAnalysis): SymbolInformation[]
     if (symbol.kind === 'include' || symbol.kind === 'namespace' || symbol.name === '<missing>') return;
     result.push({ name: symbol.name, kind: symbolKinds[symbol.kind], containerName,
       location: { uri: document.uri, range: documentRange(document, symbol.selection) } });
-    for (const child of symbol.children) add(child, symbol.name);
+    for (const child of symbol.children) add(child, containerName ? `${containerName}.${symbol.name}` : symbol.name);
   }
   for (const symbol of analysis.symbols) add(symbol);
   return result;
@@ -280,7 +280,13 @@ export class WorkspaceSymbols {
     const result: SymbolInformation[] = [];
     const needle = query.trim().toLowerCase();
     const add = (symbols: SymbolInformation[]) => {
-      for (const symbol of symbols) if (matches(symbol.name.toLowerCase(), needle)) result.push(symbol);
+      for (const symbol of symbols) {
+        const dot = needle.lastIndexOf('.');
+        const found = dot >= 0 && symbol.containerName
+          ? matches(symbol.containerName.toLowerCase(), needle.slice(0, dot)) && matches(symbol.name.toLowerCase(), needle.slice(dot + 1))
+          : matches(symbol.name.toLowerCase(), needle);
+        if (found) result.push(symbol);
+      }
     };
     for (const [uri, { symbols }] of index) if (!open.has(uri)) add(symbols);
     for (const symbols of open.values()) add(symbols);
