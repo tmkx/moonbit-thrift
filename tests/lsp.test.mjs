@@ -496,6 +496,14 @@ test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15
     'const maps.ByFlag FLAGS = {true: 1, +0x1: 2, false: 3, -0: 4}',
     'const maps.ByDouble DOUBLES = {1: 1, 1.0: 2, 1.0e0: 3, -0.0: 4, 0: 5, 1.5: 6}',
     `const map<binary, i32> BYTES = {"same": 1, 'same': 2, "different": 3}`,
+    'const i32 KEY_ID = maps.NUMBER_ALIAS',
+    'const maps.ById REFERENCES = {1: 1, KEY_ID: 2, maps.NUMBER_ALIAS: 3}',
+    'const maps.ByName STRINGS = {"same": 1, maps.TEXT: 2}',
+    'const maps.ByDouble REALS = {1.0: 1, maps.NUMBER_ALIAS: 2}',
+    'const maps.ByMode MODES = {maps.Mode.READY: 1, maps.DEFAULT_MODE: 2}',
+    'const maps.ByFlag BOOLEANS = {true: 1, maps.TRUE: 2}',
+    'const i32 LOOP = LOOP',
+    'const map<i32, i32> UNVERIFIED = {LOOP: 1, LOOP: 2}',
   ];
   const source = lines.join('\r\n');
   const root = await fixture(t, {
@@ -505,6 +513,8 @@ test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15
       'enum Mode { START = 5, READY }', 'typedef Mode KeyMode', 'typedef map<KeyMode, i32> ByMode',
       'typedef bool Flag', 'typedef map<Flag, i32> ByFlag',
       'typedef double Ratio', 'typedef map<Ratio, i32> ByDouble',
+      'const i32 NUMBER = 1', 'const i32 NUMBER_ALIAS = NUMBER', 'const string TEXT = "same"',
+      'const Mode DEFAULT_MODE = READY', 'const bool TRUE = true',
     ].join('\n'),
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
@@ -521,6 +531,7 @@ test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15
     ['duplicate-map-key', '+ /* 中文 😀 */ 0x1'],
     ['duplicate-map-key', '+0x20000000000001'],
     ['duplicate-map-key', "'x'"],
+    ['duplicate-map-key', 'KEY'],
     ['integer-out-of-range', '128'],
     ['integer-out-of-range', '0x80'],
     ['duplicate-map-key', 'READY'],
@@ -531,9 +542,13 @@ test('LSP diagnoses equal map keys at their repeated occurrences', { timeout: 15
     ['duplicate-map-key', '1.0e0'],
     ['duplicate-map-key', '0'],
     ['duplicate-map-key', "'same'"],
+    ['duplicate-map-key', 'KEY_ID'], ['duplicate-map-key', 'maps.NUMBER_ALIAS'],
+    ['duplicate-map-key', 'maps.TEXT'], ['duplicate-map-key', 'maps.NUMBER_ALIAS'],
+    ['duplicate-map-key', 'maps.DEFAULT_MODE'], ['duplicate-map-key', 'maps.TRUE'],
+    ['cyclic-constant', 'LOOP'],
   ]);
   assert.deepEqual(found.filter(({ code }) => code === 'duplicate-map-key').map(({ relatedInformation: [{ location }] }) => [location.uri, text(location.range)]),
-    ['"a\\t"', '"a\\t"', '1', '9007199254740993', '"x"', 'maps.Mode.READY', 'maps.Mode.READY', 'true', 'false', '1', '1', '-0.0', '"same"'].map((key) => [uri, key]));
+    ['"a\\t"', '"a\\t"', '1', '9007199254740993', '"x"', 'KEY', 'maps.Mode.READY', 'maps.Mode.READY', 'true', 'false', '1', '1', '-0.0', '"same"', '1', '1', '"same"', '1.0', 'maps.Mode.READY', 'true'].map((key) => [uri, key]));
 });
 
 test('LSP checks the actual value of referenced constants across includes', { timeout: 15000 }, async (t) => {

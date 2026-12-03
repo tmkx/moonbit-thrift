@@ -141,6 +141,36 @@ export class ValueDiagnostics {
     return entries;
   }
 
+  private async scalar(
+    scope: ReferenceScope, key: { kind: string; text: string; span: Span }, active = new Set<CoreSymbol>(),
+  ): Promise<(Pick<ValueLiteral, 'kind' | 'text'> & { member?: ResolvedReference }) | undefined> {
+    if (this.cancellation.isCancellationRequested) return;
+    if (key.kind === 'boolean') return { kind: 'integer', text: key.text };
+    if (key.kind === 'string' || key.kind === 'integer' || key.kind === 'double') return { kind: key.kind, text: key.text };
+    const ref = scope.referenceStartingAt(key.span.start);
+    if (!ref || ref.kind !== 'value' || ref.span.end !== key.span.end) return;
+    const resolved = await this.resolver.resolve(scope, ref);
+    if (typeof resolved === 'string') return;
+    const { symbol } = resolved;
+    if (symbol.kind === 'enum-member' && symbol.enum_value != null) {
+      return { kind: 'integer', text: String(symbol.enum_value), member: resolved };
+    }
+    if (symbol.kind !== 'const' || !symbol.value_span || active.has(symbol) || active.size >= 128 || hasSyntaxError(resolved.scope, symbol.value_span)) return;
+    const entry = this.entries(resolved.scope).find(({ span }) => span.start === symbol.value_span?.start && span.end === symbol.value_span?.end);
+    const expected = await this.resolver.declaredType(resolved.scope, symbol);
+    if (!entry || !expected || !checkable(expected.declaration?.symbol)) return;
+    active.add(symbol);
+    try {
+      const source = 'literal' in entry ? entry.literal : { kind: 'reference', text: entry.reference.name, span: entry.span };
+      const scalar = await this.scalar(resolved.scope, source, active);
+      if (!scalar || checkLiteral({ ...scalar, span: entry.span, context: entry.context }, expected.type, expected.declaration?.symbol)) return;
+      if (scalar.member && checkEnumMember({ name: ref.name, kind: 'value', span: entry.span }, scalar.member, expected)) return;
+      return scalar;
+    } finally {
+      active.delete(symbol);
+    }
+  }
+
   private async mapKeys(scope: ReferenceScope, literal: ValueLiteral): Promise<SemanticDiagnostic[]> {
     const keys = literal.literal_keys;
     if (!keys || keys.length < 2) return [];
@@ -155,19 +185,17 @@ export class ValueDiagnostics {
 
     const diagnostics: SemanticDiagnostic[] = [];
     const seen = new Map<string | bigint | number, Span>();
-    for (const { kind, text, span } of keys) {
+    for (const key of keys) {
       if (this.cancellation.isCancellationRequested) return [];
+      const scalar = await this.scalar(scope, key);
+      if (!scalar) continue;
+      const { kind, text } = scalar;
+      const { span } = key;
+      if (checkLiteral({ kind, text, span, context: literal.context }, expected.type, expected.declaration?.symbol)) continue;
+      if (scalar.member && checkEnumMember({ name: key.text, kind: 'value', span }, scalar.member, expected)) continue;
       let value: string | bigint | number;
-      if (enumKey && kind === 'reference') {
-        const ref = scope.referenceStartingAt(span.start);
-        if (!ref || ref.kind !== 'value' || ref.span.end !== span.end) continue;
-        const member = await this.resolver.resolve(scope, ref);
-        if (typeof member === 'string' || member.symbol.kind !== 'enum-member' || member.symbol.enum_value == null ||
-            checkEnumMember(ref, member, expected)) continue;
-        value = BigInt(member.symbol.enum_value);
-      } else if (boolKey) {
-        const number = kind === 'boolean' || kind === 'integer' ? integerValue(text) : undefined;
-        // The portable numeric spellings for Boolean keys are 0 and 1.
+      if (boolKey) {
+        const number = kind === 'integer' ? integerValue(text) : undefined;
         if (number !== 0n && number !== 1n) continue;
         value = number;
       } else if (doubleKey) {

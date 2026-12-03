@@ -240,7 +240,14 @@ fn Parser::const_value(
     }
   } else if token.kind == Quoted {
     ignore(self.bump())
-    self.value_literal(expected, "string", start)
+    let length = token.text.length()
+    let text = if length >= 2 &&
+      token.text.code_unit_at(0) == token.text.code_unit_at(length - 1) {
+      decode_string_content(token.text[1:length - 1].to_owned())
+    } else {
+      ""
+    }
+    self.value_literal(expected, "string", start, text~)
   } else if token.kind == Number {
     ignore(self.bump())
     self.value_literal(
