@@ -729,7 +729,8 @@ test('LSP completes include paths from local and configured directories without 
 });
 
 test('LSP completes unimported types and parent services with include edits', { timeout: 15000 }, async (t) => {
-  const text = 'include "existing.thrift"\nstruct Api { 1: GetUserRequest request }\nservice Derived extends BaseApi {}';
+  const existing = 'include "existing.thrift" /* Used by generators.\n * Keep this note with the include.\n */\n';
+  const text = existing + 'struct Api { 1: GetUserRequest request }\nservice Derived extends BaseApi {}';
   const root = await fixture(t, {
     'api.thrift': text, 'existing.thrift': 'struct Existing {}',
     'models/user.thrift': 'struct GetUserRequest {}', 'other/user.thrift': 'struct GetUserRequest {}',
@@ -744,8 +745,15 @@ test('LSP completes unimported types and parent services with include edits', { 
   ]);
   const service = (await completion(connection, uri, text, 'BaseApi', 'Base'.length)).filter((item) => item.additionalTextEdits);
   assert.deepEqual(service.map((item) => item.label), ['base.BaseApi']);
-  const updated = TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, text), [...imports[0].additionalTextEdits, imports[0].textEdit]);
-  assert.equal(updated, 'include "existing.thrift"\ninclude "models/user.thrift"\nstruct Api { 1: user.GetUserRequest request }\nservice Derived extends BaseApi {}');
+  const document = TextDocument.create(uri, 'thrift', 1, text);
+  const updated = TextDocument.applyEdits(document, [...imports[0].additionalTextEdits, imports[0].textEdit]);
+  assert.equal(updated, existing + 'include "models/user.thrift"\nstruct Api { 1: user.GetUserRequest request }\nservice Derived extends BaseApi {}');
+  const initial = await diagnostics((item) => item.uri === uri && item.version === 1);
+  const unresolved = initial.diagnostics.find(({ range }) => document.getText(range) === 'GetUserRequest');
+  const actions = await connection.sendRequest('textDocument/codeAction', {
+    textDocument: { uri }, range: unresolved.range, context: { diagnostics: [unresolved] },
+  });
+  assert.equal(TextDocument.applyEdits(document, actions.find(({ title }) => title === "Add include 'models/user.thrift'").edit.changes[uri]), updated);
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: updated }] });
   assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics.map((item) => item.code), ['unresolved-service']);
 

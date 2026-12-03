@@ -73,9 +73,17 @@ export function includeEdit(source: DocumentAnalysis, path: string): TextEdit {
   const newline = documentEol(text);
   const header = analysis.symbols.find((symbol) => symbol.kind !== 'namespace' && symbol.kind !== 'include');
   const last = analysis.symbols.filter((symbol) => symbol.kind === 'include' && (!header || symbol.span.start < header.span.start)).at(-1);
-  const end = last ? document.positionAt(last.span.end) : null;
-  const after = end ? document.offsetAt({ line: end.line + 1, character: 0 }) : 0;
-  const append = after > 0 && (!header || after <= header.span.start);
+  let end = last?.span.end ?? 0;
+  if (last) {
+    // A trailing block comment may end several lines after the include itself.
+    for (const { span } of analysis.comments) {
+      if (span.start < end) continue;
+      if (!/^[ \t]*$/.test(text.slice(end, span.start))) break;
+      end = span.end;
+    }
+  }
+  const after = last ? document.offsetAt({ line: document.positionAt(end).line + 1, character: 0 }) : 0;
+  const append = after > end && (!header || after <= header.span.start);
   const start = append ? after : afterLeadingHeader(text, analysis.comments);
   const escaped = escapeIncludePath(path, '"');
   return { range: documentRange(document, { start, end: start }), newText: `include "${escaped}"${newline}${append ? '' : newline}` };
