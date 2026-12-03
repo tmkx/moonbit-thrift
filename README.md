@@ -71,7 +71,7 @@ Relative search paths are resolved against the workspace folder containing the c
 
 ## Go to Type Definition
 
-Use **Go to Type Definition** on a type name, field name, RPC parameter name (including `throws`), or typed record literal key to jump to its declared type. This follows `typedef` aliases to the final named declaration, including across included files. **Go to Definition** (F12) still opens the alias itself on a type reference and the field declaration on a record key. Built-in types, container types, and unresolved or cyclic aliases have no type-definition target.
+Use **Go to Type Definition** on a type name, constant name, RPC method name, field name, RPC parameter name (including `throws`), or typed record literal key to jump to its declared type. Method names use their return type. This follows `typedef` aliases to the final named declaration, including across included files. **Go to Definition** (F12) still opens the alias itself on a type reference and the field declaration on a record key. Built-in types, container types, and unresolved or cyclic aliases have no type-definition target.
 
 ## Go to Implementation
 

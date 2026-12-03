@@ -2342,6 +2342,8 @@ test('LSP type definition follows typedef chains without changing ordinary defin
     'service Api { void execute(1: alias.PublicRequest input) throws (1: Failure issue) }',
     'const Holder SAMPLE = {"request": {}, mode: ACTIVE}',
     'const map<string, Local> PLAIN = {"request": {}}',
+    'const alias.PublicRequest DEFAULT = {}',
+    'service Factory { alias.PublicRequest make() }',
   ].join('\r\n');
   const alias = 'include "../model.thrift"\ntypedef model.Inner PublicRequest\ntypedef model.Mode PublicMode';
   const model = 'struct Request {}\nstruct Replacement {}\nenum Mode { ACTIVE }\ntypedef Request Inner';
@@ -2377,6 +2379,10 @@ test('LSP type definition follows typedef chains without changing ordinary defin
   }
   assertTarget(await typeDefinition('mode: ACTIVE'), modelUri, model, 'Mode');
   assertTarget(await typeDefinition('issue)'), uri, source, 'Failure');
+  assertTarget(await typeDefinition('DEFAULT ='), modelUri, model, 'Request');
+  assertTarget(await typeDefinition('make()'), modelUri, model, 'Request');
+  assert.deepEqual(await typeDefinition('execute('), []);
+  assert.deepEqual(await typeDefinition('PLAIN ='), []);
   assertTarget(await definition(connection, uri, source, '"request": {},', 1), uri, source, 'request');
   for (const needle of ['alias /* prefix gap', 'prefix gap', 'i32 Id', 'Id id', 'id, 5', 'items,', 'loop,', 'broken,', '"request": {}}']) {
     assert.deepEqual(await typeDefinition(needle), []);
@@ -2384,6 +2390,8 @@ test('LSP type definition follows typedef chains without changing ordinary defin
   const edited = model.replace('typedef Request Inner', 'typedef Replacement Inner');
   await open(connection, modelUri, edited);
   assertTarget(await typeDefinition('input)'), modelUri, edited, 'Replacement');
+  assertTarget(await typeDefinition('DEFAULT ='), modelUri, edited, 'Replacement');
+  assertTarget(await typeDefinition('make()'), modelUri, edited, 'Replacement');
 });
 
 test('LSP gracefully ignores unresolved references and supports clients without definition links', { timeout: 15000 }, async (t) => {

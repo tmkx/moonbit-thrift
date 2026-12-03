@@ -104,7 +104,7 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     oneway: self.oneway,
     declared_type: match self.kind {
       Typedef if self.type_span is Some(_) => self.type_.bind(value_type)
-      Const | Field | Parameter | Throw => self.type_.bind(value_type)
+      Const | Field | Parameter | Throw | Method => self.type_.bind(value_type)
       _ => None
     },
     children: self.children.map(fn(child) { child.to_symbol() }),

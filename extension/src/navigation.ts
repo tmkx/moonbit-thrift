@@ -160,7 +160,7 @@ export class Navigation {
         origin = symbol.selection;
         if (symbol.reference_kind === 'type') {
           target = await resolver.underlyingDeclaration({ scope, symbol, span: origin });
-        } else if (symbol.kind === 'field' || symbol.kind === 'parameter' || symbol.kind === 'throw') {
+        } else if (symbol.kind === 'field' || symbol.kind === 'parameter' || symbol.kind === 'throw' || symbol.kind === 'const' || symbol.kind === 'method') {
           target = (await resolver.declaredType(scope, symbol))?.declaration;
         }
       }
