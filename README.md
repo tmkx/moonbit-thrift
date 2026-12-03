@@ -129,6 +129,10 @@ If a conflicting destination or include would make the edits unsafe, the extensi
 
 Fold multiline declarations, RPC parameters, `throws` lists, annotations, constant containers, and block comments using the editor gutter. Delimiters inside strings or comments do not create fold regions. In line-only folding, code after a closing delimiter on the same line stays visible.
 
+## Expand Selection
+
+Use VS Code's **Expand Selection** to select an identifier, its qualified reference or field, and the containing declaration. Nested value literals and syntax blocks form additional selection levels. For example, selecting `READY` expands through `State.READY`, `types.State.READY`, the surrounding container, and the constant declaration. Spaces and comments within those ranges are preserved.
+
 ## Formatting
 
 Use **Format Document** to normalize indentation, spacing, and declaration and member line breaks. **Format Selection** formats complete declarations or members wholly inside the selection without changing other text. The formatter respects VS Code’s tabs or spaces setting, preserves comments, string literals, and existing commas and semicolons, and leaves documents with syntax errors unchanged.

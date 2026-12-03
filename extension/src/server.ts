@@ -29,7 +29,7 @@ import { formatDocument, formatSelection } from './formatting';
 import { Navigation, ReferenceResolver } from './navigation';
 import { isFixableDiagnostic, quickFixes } from './quick-fixes';
 import { ReferenceSearch } from './references';
-import { documentSymbols, WorkspaceSymbols } from './workspace-symbols';
+import { documentSelectionRanges, documentSymbols, WorkspaceSymbols } from './workspace-symbols';
 
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
@@ -76,6 +76,7 @@ connection.onInitialize((params) => {
     capabilities: {
       positionEncoding: PositionEncodingKind.UTF16,
       textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental },
+      selectionRangeProvider: true,
       documentSymbolProvider: { label: 'MoonBit Thrift' },
       workspaceSymbolProvider: true,
       documentHighlightProvider: true,
@@ -273,6 +274,12 @@ connection.onDocumentSymbol(({ textDocument }) => {
   const document = documents.get(textDocument.uri);
   if (!document) return [];
   return documentSymbols({ document, analysis: store.analyze(document) });
+});
+
+connection.onSelectionRanges(({ textDocument, positions }, cancellation) => {
+  const document = documents.get(textDocument.uri);
+  if (!document || cancellation.isCancellationRequested) return [];
+  return documentSelectionRanges({ document, analysis: store.analyze(document) }, positions);
 });
 
 async function configuredDirectories(uri: string): Promise<string[]> {

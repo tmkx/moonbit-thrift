@@ -1,8 +1,8 @@
 import { lstat, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { CancellationTokenSource, FileChangeType, SymbolKind, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation } from 'vscode-languageserver/node';
+import { CancellationTokenSource, FileChangeType, SymbolKind, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation, type Position, type SelectionRange } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CoreReference, CoreSymbol } from './core';
+import { foldingFor, type CoreReference, type CoreSymbol, type Span } from './core';
 import { documentKey, documentRange, type DocumentStore, type DocumentAnalysis } from './documents';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
 
@@ -36,6 +36,52 @@ function documentSymbol(document: TextDocument, symbol: CoreSymbol): DocumentSym
 
 export function documentSymbols({ document, analysis }: DocumentAnalysis): DocumentSymbol[] {
   return analysis.symbols.map((symbol) => documentSymbol(document, symbol));
+}
+
+export function documentSelectionRanges({ document, analysis }: DocumentAnalysis, positions: Position[]): SelectionRange[] {
+  const text = document.getText();
+  const spans: Span[] = [{ start: 0, end: text.length }];
+  function addSymbol(symbol: CoreSymbol): void {
+    spans.push(symbol.selection, symbol.span);
+    for (const child of symbol.children) addSymbol(child);
+  }
+  for (const symbol of analysis.symbols) addSymbol(symbol);
+  for (const include of analysis.includes) spans.push(include.span);
+  for (const { span } of analysis.comments) spans.push(span);
+  for (const { span } of foldingFor(text)) spans.push(span);
+  for (const literal of analysis.value_literals) {
+    spans.push(literal.span);
+    for (const field of literal.fields ?? []) {
+      spans.push(field.span);
+      if (text[field.span.start] === '"' || text[field.span.start] === "'") {
+        spans.push({ start: field.span.start + 1, end: field.span.end - 1 });
+      }
+    }
+  }
+  for (const ref of analysis.references) {
+    spans.push(ref.span);
+    if (ref.imported) spans.push(ref.imported.prefix_span, ref.imported.name_span);
+    // Qualified names may contain comments. Select each real identifier and the
+    // suffix it starts, while keeping the intervening trivia in enclosing ranges.
+    for (const match of text.slice(ref.span.start, ref.span.end).matchAll(/[A-Za-z_]\w*/g)) {
+      const start = ref.span.start + match.index;
+      if (analysis.comments.some(({ span }) => span.start <= start && start < span.end)) continue;
+      spans.push({ start, end: start + match[0].length }, { start, end: ref.span.end });
+    }
+  }
+  return positions.map((position) => {
+    const offset = document.offsetAt(position);
+    const candidates = spans.filter(({ start, end }) => start <= offset && offset <= end)
+      .sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start);
+    let result: SelectionRange | undefined;
+    let outer: Span | undefined;
+    for (const span of candidates) {
+      if (outer && (span.start < outer.start || span.end > outer.end || (span.start === outer.start && span.end === outer.end))) continue;
+      result = { range: documentRange(document, span), parent: result };
+      outer = span;
+    }
+    return result ?? { range: { start: position, end: position } };
+  });
 }
 
 function indexing({ document, analysis }: DocumentAnalysis): SymbolInformation[] {

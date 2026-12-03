@@ -74,6 +74,7 @@ test('LSP lifecycle keeps the outline and diagnostics current across rapid edits
   const { connection, capabilities, diagnostics, published } = await startServer(t);
   assert.equal(capabilities.positionEncoding, 'utf-16');
   assert.equal(capabilities.definitionProvider, true);
+  assert.equal(capabilities.selectionRangeProvider, true);
   assert.equal(capabilities.hoverProvider, true);
   assert.deepEqual(capabilities.completionProvider.triggerCharacters, ['.', '/', '"', "'"]);
   const uri = 'untitled:lifecycle';
@@ -1299,6 +1300,45 @@ test('LSP line-only folds leave following code visible on a shared line', { time
   await open(connection, uri, source);
   assert.deepEqual(await connection.sendRequest('textDocument/foldingRange', { textDocument: { uri } }), [
     { startLine: 0, endLine: 1 }, { startLine: 2, endLine: 4 }, { startLine: 6, endLine: 8 },
+  ]);
+});
+
+test('LSP expands selection through qualified names, values and declarations', async (t) => {
+  const source = [
+    '// 中文 😀',
+    'include "types.thrift"',
+    'struct Box { 1: list<types.State> states }',
+    'const Box DATA = {"states": [types /* keep */ . State.READY]}',
+    'service Api { void run(1: Box input) }',
+  ].join('\r\n');
+  const uri = 'untitled:selection';
+  const { connection } = await startServer(t);
+  await open(connection, uri, source);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const points = ['READY', 'states }', '"states"', 'input)'].map((needle) => {
+    const point = position(source, needle);
+    if (needle === '"states"') point.character++;
+    return point;
+  });
+  const selections = await connection.sendRequest('textDocument/selectionRange', { textDocument: { uri }, positions: points });
+  const texts = (selection, point) => {
+    const result = [];
+    let previous;
+    for (let item = selection; item; item = item.parent) {
+      const start = document.offsetAt(item.range.start);
+      const end = document.offsetAt(item.range.end);
+      assert.ok(start <= document.offsetAt(point) && document.offsetAt(point) <= end);
+      if (previous) assert.ok(start <= previous.start && end >= previous.end && (start < previous.start || end > previous.end));
+      result.push(document.getText(item.range));
+      previous = { start, end };
+    }
+    return result;
+  };
+  assert.deepEqual(selections.map((selection, index) => texts(selection, points[index])), [
+    ['READY', 'State.READY', 'types /* keep */ . State.READY', '[types /* keep */ . State.READY]', '{"states": [types /* keep */ . State.READY]}', 'const Box DATA = {"states": [types /* keep */ . State.READY]}', source],
+    ['states', '1: list<types.State> states', '{ 1: list<types.State> states }', 'struct Box { 1: list<types.State> states }', source],
+    ['states', '"states"', '{"states": [types /* keep */ . State.READY]}', 'const Box DATA = {"states": [types /* keep */ . State.READY]}', source],
+    ['input', '1: Box input', '(1: Box input)', 'void run(1: Box input)', '{ void run(1: Box input) }', 'service Api { void run(1: Box input) }', source],
   ]);
 });
 

@@ -35,6 +35,10 @@ exports.run = async () => {
   const fieldPosition = document.positionAt(document.getText().indexOf('string name') + 'string '.length);
   const self = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', document.uri, fieldPosition);
   assert.equal(document.getText(self[0].targetSelectionRange ?? self[0].range), 'name');
+  const [selection] = await vscode.commands.executeCommand('vscode.executeSelectionRangeProvider', document.uri, [fieldPosition]);
+  assert.equal(document.getText(selection.range), 'name');
+  assert.ok(document.getText(selection.parent.range).includes('1: string name'));
+
   await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 
   const directory = await mkdtemp(join(vscode.workspace.workspaceFolders[0].uri.fsPath, 'mbt-nav-'));
