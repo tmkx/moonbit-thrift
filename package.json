@@ -57,6 +57,10 @@
       {
         "command": "moonbitThrift.organizeIncludes",
         "title": "Thrift: Organize Includes"
+      },
+      {
+        "command": "moonbitThrift.goToThriftDefinition",
+        "title": "Thrift: Go to Definition from Generated Source"
       }
     ],
     "configuration": {
@@ -70,6 +74,18 @@
           "default": [],
           "scope": "resource",
           "description": "Additional directories to search for Thrift includes, relative to the workspace folder or absolute. The including file's directory is searched first."
+        },
+        "moonbitThrift.dialect": {
+          "type": "string",
+          "enum": [
+            "compatible",
+            "apache",
+            "thriftgo",
+            "fbthrift"
+          ],
+          "default": "compatible",
+          "scope": "resource",
+          "description": "Select compatibility diagnostics. 'compatible' accepts the supported union of common Thrift dialects; the other profiles report dialect-specific constructs and fbthrift semantic rules."
         },
         "moonbitThrift.trace.server": {
           "type": "string",
@@ -86,6 +102,73 @@
           "default": true,
           "scope": "resource",
           "description": "Show implementation counts above service declarations. Services with no implementations are hidden."
+        },
+        "moonbitThrift.organizeIncludes.onSave": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Sort includes and remove safely identifiable duplicate or unused include lines before saving."
+        },
+        "moonbitThrift.formatting.maxLineLength": {
+          "type": "number",
+          "minimum": 40,
+          "maximum": 500,
+          "default": 100,
+          "scope": "resource",
+          "description": "Preferred maximum length used when parameter wrapping is set to 'whenLong'."
+        },
+        "moonbitThrift.formatting.wrapParameters": {
+          "type": "string",
+          "enum": [
+            "preserve",
+            "whenLong",
+            "always"
+          ],
+          "default": "preserve",
+          "scope": "resource",
+          "description": "Control multiline formatting for RPC parameters and throws clauses."
+        },
+        "moonbitThrift.compiler.path": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Optional Thrift compiler or validation executable. It runs after saving a file."
+        },
+        "moonbitThrift.compiler.arguments": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["${file}"],
+          "scope": "resource",
+          "description": "Compiler arguments. ${file} and ${workspaceFolder} are expanded."
+        },
+        "moonbitThrift.compiler.cwd": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Optional compiler working directory. ${file} and ${workspaceFolder} are expanded."
+        },
+        "moonbitThrift.compiler.timeout": {
+          "type": "number",
+          "minimum": 1000,
+          "maximum": 120000,
+          "default": 15000,
+          "scope": "resource",
+          "description": "Compiler timeout in milliseconds."
+        },
+        "moonbitThrift.generatedSources.mappings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["generatedRoot", "thriftRoot"],
+            "properties": {
+              "generatedRoot": { "type": "string", "description": "Generated-source directory, relative to the workspace or absolute." },
+              "thriftRoot": { "type": "string", "description": "Thrift source directory, relative to the workspace or absolute." }
+            },
+            "additionalProperties": false
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Explicit generated-source to Thrift-root mappings used by the generated-source navigation command."
         }
       }
     }

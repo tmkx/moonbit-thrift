@@ -16,6 +16,11 @@ interface FormatPlan {
   method_names: number[];
 }
 
+export interface FormatPreferences {
+  maxLineLength: number;
+  wrapParameters: 'preserve' | 'whenLong' | 'always';
+}
+
 const closing = new Map([['{', '}'], ['[', ']'], ['(', ')'], ['<', '>']]);
 const closers = new Set(closing.values());
 const tightBefore = new Set([')', ']', '}', '>', ',', ';', ':', '.', '<']);
@@ -27,7 +32,7 @@ function needsSpace(left: Lexeme, right: Lexeme, methodNames: ReadonlySet<number
   return !tightBefore.has(right.text) && !tightAfter.has(left.text);
 }
 
-function render(source: string, options: FormattingOptions) {
+function render(source: string, options: FormattingOptions, preferences?: FormatPreferences) {
   const plan = JSON.parse(planJson(source)) as FormatPlan | null;
   if (!plan) return null;
   const tokens = plan.tokens.map((item) => ({ ...item, text: source.slice(item.span.start, item.span.end) }))
@@ -57,10 +62,35 @@ function render(source: string, options: FormattingOptions) {
       break;
     }
   }
+  const forcedBreaks = new Set<number>();
+  const wrappedOpen = new Set<number>();
+  const wrappedClose = new Set<number>();
+  const wrapping = preferences?.wrapParameters ?? 'preserve';
+  const maxLineLength = preferences?.maxLineLength ?? 100;
+  if (wrapping !== 'preserve') {
+    const methodNames = new Set(plan.method_names);
+    for (const [open, close] of pairs) {
+      if (tokens[open].text !== '(' || close <= open + 1) continue;
+      const left = tokens[open - 1];
+      if (!left || (!methodNames.has(left.span.end) && left.text !== 'throws')) continue;
+      if (wrapping === 'whenLong' &&
+          tokens[close].span.end - tokens[open].span.start <= maxLineLength) continue;
+      wrappedOpen.add(open);
+      wrappedClose.add(close);
+      forcedBreaks.add(open + 1);
+      forcedBreaks.add(close);
+      let depth = 0;
+      for (let item = open + 1; item < close; item++) {
+        if (closing.has(tokens[item].text)) depth++;
+        else if (closers.has(tokens[item].text)) depth--;
+        else if (tokens[item].text === ',' && depth === 0 && item + 1 < close) forcedBreaks.add(item + 1);
+      }
+    }
+  }
   const indentAfter = new Set<number>();
   const dedentBefore = new Set<number>();
   for (const [open, close] of pairs) {
-    if (bodyOpen.has(open) || /[\r\n]/.test(source.slice(tokens[open].span.end, tokens[close].span.start))) {
+    if (bodyOpen.has(open) || wrappedOpen.has(open) || /[\r\n]/.test(source.slice(tokens[open].span.end, tokens[close].span.start))) {
       indentAfter.add(open);
       dedentBefore.add(close);
     }
@@ -84,7 +114,8 @@ function render(source: string, options: FormattingOptions) {
     if (left) {
       const gap = source.slice(left.span.end, token.span.start);
       const newlines = gap.match(/\r\n|\r|\n/g)?.length ?? 0;
-      const wrap = breaks.has(token.span.start) || bodyClose.has(index) || (bodyOpen.has(index - 1) && !token.comment);
+      const wrap = breaks.has(token.span.start) || forcedBreaks.has(index) || bodyClose.has(index) || wrappedClose.has(index) ||
+        ((bodyOpen.has(index - 1) || wrappedOpen.has(index - 1)) && !token.comment);
       if (newlines !== 0 || wrap) emit(eol.repeat(Math.min(2, Math.max(1, newlines))) + indent.repeat(depth));
       else if (needsSpace(left, token, methodNames)) emit(' ');
     }
@@ -97,8 +128,8 @@ function render(source: string, options: FormattingOptions) {
   return result !== source && planJson(result) !== 'null' ? { result, tokens, tokenRanges, units: plan.units } : null;
 }
 
-export function formatDocument(source: string, options: FormattingOptions): string | null {
-  return render(source, options)?.result ?? null;
+export function formatDocument(source: string, options: FormattingOptions, preferences?: FormatPreferences): string | null {
+  return render(source, options, preferences)?.result ?? null;
 }
 
 function lineIndentStart(source: string, offset: number): number {
@@ -107,8 +138,8 @@ function lineIndentStart(source: string, offset: number): number {
   return start === 0 || source[start - 1] === '\n' || source[start - 1] === '\r' ? start : offset;
 }
 
-export function formatSelection(source: string, selection: Span, options: FormattingOptions): { span: Span; newText: string }[] {
-  const formatted = render(source, options);
+export function formatSelection(source: string, selection: Span, options: FormattingOptions, preferences?: FormatPreferences): { span: Span; newText: string }[] {
+  const formatted = render(source, options, preferences);
   if (!formatted) return [];
   const tokenEnds = new Map(formatted.tokens.map((token) => [token.span.end, token.span.start]));
   const edits: { span: Span; newText: string }[] = [];

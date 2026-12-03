@@ -10,6 +10,7 @@ import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CoreSymbol, Span } from './core';
 import { documentRange, type DocumentAnalysis } from './documents';
 import { enumMemberSpan, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ResolvedReference } from './navigation';
+import { isDeprecated } from './metadata';
 
 export const semanticTokenTypes = ['type', 'enum', 'interface', 'parameter', 'variable', 'property', 'enumMember', 'method', 'namespace'] as const;
 export const semanticTokenModifiers = ['declaration', 'readonly', 'deprecated'] as const;
@@ -61,7 +62,7 @@ export async function semanticTokens(
   const declarations = (symbols: CoreSymbol[]) => {
     for (const symbol of symbols) {
       const token = symbolToken(symbol);
-      if (token) add(symbol.selection, token.type, ['declaration', ...(token.modifiers ?? [])]);
+      if (token) add(symbol.selection, token.type, ['declaration', ...(token.modifiers ?? []), ...(isDeprecated(source, symbol) ? ['deprecated' as const] : [])]);
       declarations(symbol.children);
     }
   };
@@ -74,10 +75,11 @@ export async function semanticTokens(
       const type = resolvedToken(resolved);
       if (type) {
         if (resolved.symbol.kind === 'enum-member') {
-          add(enumMemberSpan(ref, resolved.symbol), type, ['readonly']);
+          add(enumMemberSpan(ref, resolved.symbol), type, ['readonly', ...(isDeprecated(resolved.scope, resolved.symbol) ? ['deprecated' as const] : [])]);
           if (ref.value_qualifier) add(ref.value_qualifier, 'enum');
         } else {
-          add(resolved.span, type, resolved.symbol.kind === 'const' ? ['readonly'] : []);
+          add(resolved.span, type, [...(resolved.symbol.kind === 'const' ? ['readonly' as const] : []),
+            ...(isDeprecated(resolved.scope, resolved.symbol) ? ['deprecated' as const] : [])]);
         }
       }
     }

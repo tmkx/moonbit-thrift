@@ -14,7 +14,8 @@ function edit({ document }: DocumentAnalysis, span: Span, newText: string): Text
 export function isFixableDiagnostic(diagnostic: Diagnostic): boolean {
   return diagnostic.source === 'moonbit-thrift' && (diagnostic.code === 'unresolved-type' || diagnostic.code === 'unresolved-service' ||
     diagnostic.code === 'unresolved-value' || diagnostic.code === 'unresolved-annotation' || diagnostic.code === 'unresolved-include' || diagnostic.code === 'unknown-record-field' ||
-    diagnostic.code === 'optional-rpc-parameter' || diagnostic.code === 'redundant-include');
+    diagnostic.code === 'optional-rpc-parameter' || diagnostic.code === 'redundant-include' || diagnostic.code === 'unused-include' ||
+    diagnostic.code === 'throws-field-qualifier');
 }
 
 function editDistance(left: string, right: string): number {
@@ -68,18 +69,18 @@ export async function quickFixes(
     if (!isFixableDiagnostic(diagnostic)) continue;
     const start = document.offsetAt(diagnostic.range.start);
     const end = document.offsetAt(diagnostic.range.end);
-    if (diagnostic.code === 'redundant-include') {
+    if (diagnostic.code === 'redundant-include' || diagnostic.code === 'unused-include') {
       const removal = redundantIncludeEdit(source, { start, end });
-      if (removal) actions.push({ title: 'Remove redundant include', kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
+      if (removal) actions.push({ title: diagnostic.code === 'unused-include' ? 'Remove unused include' : 'Remove redundant include', kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
         edit: { changes: { [document.uri]: [removal] } } });
       continue;
     }
-    if (diagnostic.code === 'optional-rpc-parameter') {
+    if (diagnostic.code === 'optional-rpc-parameter' || diagnostic.code === 'throws-field-qualifier') {
       if (!analysis.diagnostics.some((item) => item.code === diagnostic.code && item.span.start === start && item.span.end === end)) continue;
       const text = document.getText();
       let removeEnd = end;
       while (text[removeEnd] === ' ' || text[removeEnd] === '\t') removeEnd++;
-      actions.push({ title: 'Remove ignored optional keyword', kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
+      actions.push({ title: diagnostic.code === 'throws-field-qualifier' ? 'Remove field qualifier' : 'Remove ignored optional keyword', kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
         edit: { changes: { [document.uri]: [edit(source, { start, end: removeEnd }, '')] } } });
       continue;
     }

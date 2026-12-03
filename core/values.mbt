@@ -12,6 +12,28 @@ fn value_type(type_ : TypeExpr) -> ValueType? {
       } else {
         None
       }
+    Stream(item) =>
+      value_type(item).map(fn(item) { { name: "stream", args: [item], } })
+    Sink(item, final_) =>
+      value_type(item).map(fn(item) {
+        {
+          name: "sink",
+          args: match final_.bind(value_type) {
+            Some(final_) => [item, final_]
+            None => [item]
+          },
+        }
+      })
+    Response(items) => {
+      let args : Array[ValueType] = []
+      for item in items {
+        match value_type(item) {
+          Some(item) => args.push(item)
+          None => return None
+        }
+      }
+      Some({ name: "response", args, })
+    }
     _ => None
   }
 }

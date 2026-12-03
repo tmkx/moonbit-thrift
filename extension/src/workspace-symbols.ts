@@ -1,11 +1,12 @@
 import { lstat, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CancellationTokenSource, FileChangeType, SymbolKind, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation, type Position, type SelectionRange } from 'vscode-languageserver/node';
+import { CancellationTokenSource, FileChangeType, SymbolKind, SymbolTag, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation, type Position, type SelectionRange } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { selectionFor, type Analysis, type CoreSymbol, type ReferenceKind, type Span } from './core';
 import { documentKey, documentRange, type DocumentStore, type DocumentAnalysis } from './documents';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
+import { isDeprecated } from './metadata';
 
 const symbolKinds: Record<CoreSymbol['kind'], SymbolKind> = {
   include: SymbolKind.File,
@@ -27,14 +28,16 @@ const symbolKinds: Record<CoreSymbol['kind'], SymbolKind> = {
   throw: SymbolKind.Variable,
 };
 
-function documentSymbol(document: TextDocument, symbol: CoreSymbol): DocumentSymbol {
+function documentSymbol(source: DocumentAnalysis, symbol: CoreSymbol): DocumentSymbol {
+  const { document } = source;
   return {
     name: outlineName(symbol),
     detail: symbol.detail,
     kind: symbolKinds[symbol.kind],
     range: documentRange(document, symbol.span),
     selectionRange: documentRange(document, symbol.selection),
-    children: symbol.children.map((child) => documentSymbol(document, child)),
+    tags: isDeprecated(source, symbol) ? [SymbolTag.Deprecated] : undefined,
+    children: symbol.children.map((child) => documentSymbol(source, child)),
   };
 }
 
@@ -48,7 +51,8 @@ function outlineName(symbol: CoreSymbol): string {
 }
 
 export function documentSymbols({ document, analysis }: DocumentAnalysis): DocumentSymbol[] {
-  return analysis.symbols.map((symbol) => documentSymbol(document, symbol));
+  const source = { document, analysis };
+  return analysis.symbols.map((symbol) => documentSymbol(source, symbol));
 }
 
 export function documentSelectionRanges({ document, analysis }: DocumentAnalysis, positions: Position[]): SelectionRange[] {
@@ -97,11 +101,13 @@ export function documentSelectionRanges({ document, analysis }: DocumentAnalysis
   });
 }
 
-function indexing({ document, analysis }: DocumentAnalysis): SymbolInformation[] {
+function indexing(source: DocumentAnalysis): SymbolInformation[] {
+  const { document, analysis } = source;
   const result: SymbolInformation[] = [];
   function add(symbol: CoreSymbol, containerName?: string): void {
     if (symbol.kind === 'include' || symbol.kind === 'package' || symbol.kind === 'namespace' || symbol.name === '<missing>') return;
     result.push({ name: symbol.name, kind: symbolKinds[symbol.kind], containerName,
+      tags: isDeprecated(source, symbol) ? [SymbolTag.Deprecated] : undefined,
       location: { uri: document.uri, range: documentRange(document, symbol.selection) } });
     for (const child of symbol.children) add(child, containerName ? `${containerName}.${symbol.name}` : symbol.name);
   }

@@ -27,6 +27,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     initializationOptions: () => ({
       includePaths: vscode.workspace.getConfiguration('moonbitThrift').get<string[]>('includePaths', []),
       serviceCodeLens: vscode.workspace.getConfiguration('moonbitThrift').get<boolean>('codeLens.serviceImplementations', true),
+      dialect: vscode.workspace.getConfiguration('moonbitThrift').get<string>('dialect', 'compatible'),
+      compiler: vscode.workspace.getConfiguration('moonbitThrift').get('compiler'),
       workspaceFileEvents: true,
     }),
     synchronize: { fileEvents: watcher },
@@ -51,6 +53,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const workspaceEdit = new vscode.WorkspaceEdit();
     for (const edit of edits) workspaceEdit.replace(editor.document.uri, new vscode.Range(edit.range.start, edit.range.end), edit.newText);
     await vscode.workspace.applyEdit(workspaceEdit);
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('moonbitThrift.goToThriftDefinition', async () => {
+    const editor = vscode.window.activeTextEditor;
+    const range = editor && editor.document.getWordRangeAtPosition(editor.selection.active);
+    if (!editor || !range) return;
+    const locations = await client?.sendRequest<vscode.Location[]>('moonbitThrift/generatedDefinition', {
+      uri: editor.document.uri.toString(), name: editor.document.getText(range),
+    });
+    if (!locations?.length) {
+      void vscode.window.showInformationMessage('No mapped Thrift declaration was found. Configure moonbitThrift.generatedSources.mappings for generated source roots.');
+      return;
+    }
+    let target = locations[0];
+    if (locations.length > 1) {
+      const picked = await vscode.window.showQuickPick(locations.map((location) => ({
+        label: vscode.workspace.asRelativePath(location.uri), description: `${location.range.start.line + 1}:${location.range.start.character + 1}`, location,
+      })), { placeHolder: 'Select a Thrift declaration' });
+      if (!picked) return;
+      target = picked.location;
+    }
+    const document = await vscode.workspace.openTextDocument(target.uri);
+    const targetEditor = await vscode.window.showTextDocument(document);
+    targetEditor.selection = new vscode.Selection(target.range.start, target.range.start);
+    targetEditor.revealRange(target.range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   }));
 }
 

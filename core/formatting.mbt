@@ -42,7 +42,7 @@ pub fn format_plan_json(source : String) -> String {
     plan.breaks.push(node.span.start)
     plan.units.push(node.span)
     match node.kind {
-      Struct | Union | Exception | Enum | StringEnum | Service => {
+      Struct | Union | Exception | Enum | StringEnum | Service | Interaction => {
         plan.bodies.push({ start: node.selection.end, end: node.span.end, })
         for child in node.children {
           plan.breaks.push(child.span.start)

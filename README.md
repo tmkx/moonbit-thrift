@@ -20,8 +20,9 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Resolves constants and enum members in value expressions for completion, definition jumps, hover, and diagnostics.
 - Adds semantic highlighting for resolved declarations and references, inferred field ID and enum value hints, and service type hierarchies.
 - Suggests conservative spelling corrections for unresolved symbols and unknown record fields.
+- Offers compatible, Apache Thrift, thriftgo, and fbthrift diagnostic profiles, unused-include cleanup, deprecated symbol metadata, configurable parameter wrapping, and optional external compiler diagnostics.
 
-The parser and highlighter support modern fbthrift syntax including `package`, `interaction`, `performs`, `readonly`, `idempotent`, `stream`, and `sink`, plus legacy `senum`, `slist`, `php_namespace`, and `xsd_namespace`. They also support structured `@Annotation` and `@module.Annotation{key = value}` before declarations and members. Traditional parenthesized annotations are unchanged. For structured annotations, use completion or auto-import on the annotation name, Go to Definition to open its declaration, and completion inside `{…}` for field names. The annotation must resolve to a record. The extension checks unknown and duplicate fields, field values, and fbthrift annotation scopes such as `Struct`, `Field`, and `Function`; composed scope annotations marked with `Transitive` are followed. Unknown annotation names and annotations used on an unsupported target are reported. Legacy `slist` values are checked as lists of strings, and `senum` values offer their declared strings as completion candidates and participate in value type checking.
+The parser and highlighter support modern fbthrift syntax including `package`, `interaction`, `performs`, `readonly`, `idempotent`, `stream`, and `sink`, plus legacy `senum`, `slist`, `php_namespace`, and `xsd_namespace`. They also support structured `@Annotation` and `@module.Annotation{key = value}` before declarations and members. Traditional parenthesized annotations are unchanged. For structured annotations, use completion or auto-import on the annotation name, Go to Definition to open its declaration, and completion inside `{…}` for field names. The annotation must resolve to a record. The extension checks unknown and duplicate fields, repeated annotations, field values, and fbthrift annotation scopes such as `Struct`, `Field`, and `Function`; composed scope annotations marked with `Transitive` are followed. In the `fbthrift` profile, scope markers must come from the canonical `facebook.com/thrift/annotation` package and custom annotations without a declared scope get a warning. Unknown annotation names and annotations used on an unsupported target are reported. Legacy `slist` values are checked as lists of strings, and `senum` values offer their declared strings as completion candidates and participate in value type checking.
 
 ## Installation
 
@@ -81,6 +82,8 @@ Use **Go to Implementation** on a service declaration or a service name in an `e
 
 Services also participate in VS Code's **Show Type Hierarchy** view. Supertypes follow the resolved `extends` declaration, while subtypes list direct children and can be expanded independently. A CodeLens above each service with at least one descendant shows its implementation count and opens the same descendant list. Set `moonbitThrift.codeLens.serviceImplementations` to `false` to hide these lenses.
 
+For generated Java, Go, or other source, configure `moonbitThrift.generatedSources.mappings` with explicit `generatedRoot` and `thriftRoot` directories, then run **Thrift: Go to Definition from Generated Source** on a class or method name. Exact names are preferred; common generated class suffixes such as `Service`, `Client`, `Handler`, `Args`, and `Result` are removed as a fallback. Multiple matches are shown in a picker.
+
 ## Intelligent Completion
 
 Use **Trigger Suggest** to see keywords and types valid at the cursor. For example, in `list<...>` the extension suggests types, after `extends` it suggests services, and in `throws` it suggests exceptions and typedefs that resolve to exceptions. Type `types.` to see declarations from an included `types.thrift`, including unsaved edits. Completion also works when whitespace or comments separate the parts of a qualified name; accepting a suggestion preserves that trivia.
@@ -90,6 +93,8 @@ Inside an `include` string, the opening quote or `/` triggers folder and `.thrif
 ## Semantic Highlighting and Inlay Hints
 
 Semantic highlighting augments the TextMate grammar after symbols resolve. It distinguishes types, enums, services, constants, enum members, fields, parameters, methods, and include prefixes even when the same identifier spelling could have several roles. TextMate remains responsible for punctuation, literals, comments, keywords, and incomplete syntax.
+
+Declarations marked with structured `@thrift.Deprecated`-style annotations or a traditional `(deprecated)` annotation are tagged as deprecated in semantic highlighting, document and workspace symbols, and completion items.
 
 Inlay hints show field IDs inferred by Thrift's previous-ID-plus-one rule and implicit enum values. Explicit IDs and values are not repeated.
 
@@ -113,11 +118,15 @@ Constant initializers and field defaults are checked for primitive literal types
 
 Include diagnostics use the same search paths as navigation and refresh when an included file changes on disk or in an unsaved editor. If an include cannot be found, its path is flagged. When a prefix resolves to different files, such as `a/common.thrift` and `b/common.thrift`, diagnostics point to the conflicting paths and link them together. Different spellings that resolve to the same file, such as `types.thrift` and `./types.thrift`, share one destination. Neither issue is repeated on references using the affected prefix.
 
-Live diagnostics cover open files. Run **Thrift: Validate Workspace** from the Command Palette to validate unopened `.thrift` files as well. Those diagnostics remain available after editors close and stay current when tracked files are created, changed, or deleted for the rest of the language-server session. Running the command again reconciles the complete workspace and reports the number of files and diagnostics.
+Live diagnostics cover open files. Run **Thrift: Validate Workspace** from the Command Palette to validate unopened `.thrift` files as well. Those diagnostics remain available after editors close and stay current when tracked files or directories are created, changed, moved, or deleted for the rest of the language-server session. Workspace-folder and configuration changes revalidate the complete retained set. Running the command again reconciles the complete workspace and reports the number of files and diagnostics.
 
 A record-typed constant cannot be assigned to a different record type, even if the two records have identical fields. This also applies to record types inside lists, sets, and maps. Typedefs of the same record remain compatible.
 
 A `union` member marked `required` gets a warning because union members are implicitly optional. A `union` may give only one member a default value; diagnostics on extra defaults link back to the first one. In a union literal, assigning more than one distinct declared member warns on each extra member and links to the first. Empty literals are allowed.
+
+Set `moonbitThrift.dialect` to `compatible` (the default), `apache`, `thriftgo`, or `fbthrift`. The default accepts the supported union of common syntax. Apache and thriftgo profiles report modern constructs they do not support. The fbthrift profile additionally checks explicit field IDs, reserved and zero IDs, qualifiers in `throws`, exception and nested-interaction returns, `performs` inside interactions, and stream/sink ordering and final-response rules.
+
+To add the real compiler as a second validation layer, set `moonbitThrift.compiler.path` and optionally `arguments`, `cwd`, and `timeout`. `${file}` and `${workspaceFolder}` placeholders are expanded. The command runs after a file is saved and parses conventional `file:line:column: error|warning: message` output into Problems entries. No process is started when the path is empty.
 
 ## Workspace Symbols
 
@@ -147,17 +156,13 @@ Use VS Code's **Expand Selection** to select an identifier or basic type, its qu
 
 ## Formatting
 
-Use **Format Document** to normalize indentation, spacing, and declaration and member line breaks. **Format Selection** formats complete declarations or members wholly inside the selection without changing other text. The formatter respects VS Code’s tabs or spaces setting, preserves comments, string literals, and existing commas and semicolons, and leaves documents with syntax errors unchanged.
+Use **Format Document** to normalize indentation, spacing, and declaration and member line breaks, including interaction methods. **Format Selection** formats complete declarations or members wholly inside the selection without changing other text. The formatter respects VS Code’s tabs or spaces setting, preserves comments, string literals, and existing commas and semicolons, and leaves documents with syntax errors unchanged. Set `moonbitThrift.formatting.wrapParameters` to `preserve`, `whenLong`, or `always`; `moonbitThrift.formatting.maxLineLength` controls the `whenLong` threshold.
 
-Use **Thrift: Organize Includes** to sort consecutive groups of plain `include` lines and remove duplicate paths that use the same prefix and resolve to the same file. The command deliberately leaves groups containing comments or other statements untouched, so it does not move documentation or change ambiguous include prefixes.
+Use **Thrift: Organize Includes** or the standard `source.organizeImports` code action to sort consecutive groups of plain `include` lines and remove duplicate or resolved unused includes. Set `moonbitThrift.organizeIncludes.onSave` to `true` to apply the same edits before saving. The organizer deliberately leaves commented, unresolved, or ambiguous includes untouched, so it does not move documentation or guess at missing paths.
 
 ## Quick Fixes
 
 On an unresolved type or service, open **Quick Fix** to create the declaration or add an include for a matching workspace declaration. A missing include path can be replaced with any same-named Thrift file in the workspace; an unambiguous replacement is preferred. Misspelled local or already imported type, service, and value names offer a replacement only when there is one sufficiently close candidate. Unknown record fields use the same conservative rule. The extension qualifies an unqualified reference when needed and can reuse an existing include. It does not offer a new include when its prefix overlaps an existing one. Both quick fixes and auto-imports preserve detached file headers, existing include comments, and declaration documentation. Unresolved constants also offer include or qualification fixes. An exact qualified enum reference such as `states.State.READY` can add its missing include; bare enum members do not trigger workspace imports. Value fixes do not create placeholder declarations. In `throws`, it can use an exception or an alias to one, and creates an `exception` instead of a `struct` if you choose to create the missing type.
-
-## Roadmap
-
-More complete type checking is planned.
 
 ## Contributing
 

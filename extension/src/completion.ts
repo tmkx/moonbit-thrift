@@ -1,13 +1,14 @@
 import { readdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CompletionItemKind, SymbolKind, type CancellationToken, type CompletionItem } from 'vscode-languageserver/node';
+import { CompletionItemKind, CompletionItemTag, SymbolKind, type CancellationToken, type CompletionItem } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
 import { documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis, type DocumentStore } from './documents';
 import { compatibleTypes, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import { isThriftFile } from './workspace';
 import type { WorkspaceSymbols } from './workspace-symbols';
+import { isDeprecated } from './metadata';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   typedef: CompletionItemKind.TypeParameter,
@@ -115,10 +116,11 @@ export async function complete(
   const queryKind = query.kind === 'map-key' ? 'value'
     : query.kind === 'exception' || query.kind === 'annotation' || query.kind === 'interaction' ? 'type' : query.kind;
   const items = new Map<string, CompletionItem>();
-  function add(label: string, kind: CompletionItemKind, documentation?: string): void {
+  function add(label: string, kind: CompletionItemKind, documentation?: string, deprecated = false): void {
     if (!label.toLowerCase().startsWith(prefix) || items.has(label) || (query.qualifier && !label.startsWith(query.qualifier))) return;
     const newText = label.slice(query.qualifier?.length ?? 0);
-    items.set(label, { label, kind, documentation, filterText: query.qualifier ? newText : undefined, textEdit: { range, newText } });
+    items.set(label, { label, kind, documentation, tags: deprecated ? [CompletionItemTag.Deprecated] : undefined,
+      filterText: query.qualifier ? newText : undefined, textEdit: { range, newText } });
   }
   const expected = queryKind === 'value' ? await resolver.expectedType(scope, query.value_context) : undefined;
   for (const keyword of query.keywords) {
@@ -157,7 +159,7 @@ export async function complete(
       const label = qualifier + entry.name;
       if (query.kind === 'exception' && (!label.toLowerCase().startsWith(prefix) ||
           !await resolver.isExceptionType(target, entry.symbol))) continue;
-      add(label, kind, entry.symbol.documentation || undefined);
+      add(label, kind, entry.symbol.documentation || undefined, isDeprecated(target, entry.symbol));
     }
   }
   await addSymbols(scope);

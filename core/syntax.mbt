@@ -80,6 +80,8 @@ pub(all) struct SyntaxNode {
   type_ : TypeExpr?
   type_span : Span?
   required_span : Span?
+  qualifier : String?
+  qualifier_span : Span?
   value_span : Span?
   field_id : Int32?
   enum_value : Int32?
@@ -115,6 +117,8 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     selection: self.selection,
     type_span: self.type_span,
     required_span: self.required_span,
+    qualifier: self.qualifier,
+    qualifier_span: self.qualifier_span,
     value_span: self.value_span,
     field_id: self.field_id,
     enum_value: self.enum_value,

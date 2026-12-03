@@ -36,6 +36,8 @@ export interface CoreSymbol {
   selection: Span;
   type_span?: Span | null;
   required_span?: Span | null;
+  qualifier?: string | null;
+  qualifier_span?: Span | null;
   value_span?: Span | null;
   declared_type?: ValueType | null;
   field_id?: number | null;

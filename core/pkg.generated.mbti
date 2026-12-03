@@ -183,6 +183,8 @@ pub(all) struct Symbol {
   selection : Span
   type_span : Span?
   required_span : Span?
+  qualifier : String?
+  qualifier_span : Span?
   value_span : Span?
   declared_type : ValueType?
   field_id : Int32?
@@ -200,6 +202,8 @@ pub(all) struct SyntaxNode {
   type_ : TypeExpr?
   type_span : Span?
   required_span : Span?
+  qualifier : String?
+  qualifier_span : Span?
   value_span : Span?
   field_id : Int32?
   enum_value : Int32?

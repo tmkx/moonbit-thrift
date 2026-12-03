@@ -1,15 +1,18 @@
 import { unwatchFile, watchFile, type StatsListener } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CancellationToken, DiagnosticRelatedInformation } from 'vscode-languageserver/node';
-import type { CoreDiagnostic, CoreReference, CoreSymbol } from './core';
+import type { CoreDiagnostic, CoreReference, CoreSymbol, Span, ValueType } from './core';
 import { documentKey, documentRange, type DocumentAnalysis } from './documents';
 import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { declarationCycles } from './declaration-cycles';
 import { ValueDiagnostics } from './value-diagnostics';
+import { annotationTarget } from './metadata';
 
 export interface SemanticDiagnostic extends CoreDiagnostic {
   relatedInformation?: DiagnosticRelatedInformation[];
 }
+
+export type ThriftDialect = 'compatible' | 'apache' | 'thriftgo' | 'fbthrift';
 
 interface ServiceDeclaration {
   scope: ReferenceScope;
@@ -31,27 +34,15 @@ const annotationTargetScopes: Partial<Record<CoreSymbol['kind'], AnnotationScope
   enum: 'Enum', 'enum-member': 'EnumValue', const: 'Const',
 };
 
-function annotationTarget(scope: ReferenceScope, reference: CoreReference): CoreSymbol | undefined {
-  let target: CoreSymbol | undefined;
-  const visit = (symbols: readonly CoreSymbol[]): void => {
-    for (const symbol of symbols) {
-      if (symbol.span.start > reference.span.start || symbol.span.end < reference.span.end) continue;
-      if (symbol.selection.start >= reference.span.end) target = symbol;
-      visit(symbol.children);
-    }
-  };
-  visit(scope.analysis.symbols);
-  return target;
-}
-
 function annotationsOn(scope: ReferenceScope, symbol: CoreSymbol): CoreReference[] {
-  return scope.analysis.references.filter((reference) => reference.annotation && annotationTarget(scope, reference) === symbol);
+  return scope.analysis.references.filter((reference) => reference.annotation && annotationTarget(scope.analysis, reference) === symbol);
 }
 
 async function annotationScopeInfo(
   target: ResolvedReference,
   resolver: ReferenceResolver,
   cancellation: CancellationToken,
+  dialect: ThriftDialect,
   active = new Set<CoreSymbol>(),
 ): Promise<{ scopes: Set<AnnotationScope>; transitive: boolean }> {
   const scopes = new Set<AnnotationScope>();
@@ -66,6 +57,9 @@ async function annotationScopeInfo(
       const declaration = await resolver.underlyingDeclaration(resolved);
       if (typeof declaration === 'string' || !isRecord(declaration.symbol)) continue;
       const name = declaration.symbol.name as AnnotationScope | 'Transitive';
+      const packageSymbol = declaration.scope.analysis.symbols.find((symbol) => symbol.kind === 'package');
+      const packageName = packageSymbol?.name.replace(/^(?:"|')|(?:"|')$/g, '');
+      if (dialect === 'fbthrift' && packageName !== 'facebook.com/thrift/annotation') continue;
       if (name === 'Transitive') {
         transitive = true;
         continue;
@@ -74,13 +68,119 @@ async function annotationScopeInfo(
         scopes.add(name as AnnotationScope);
         continue;
       }
-      const inherited = await annotationScopeInfo(declaration, resolver, cancellation, active);
+      const inherited = await annotationScopeInfo(declaration, resolver, cancellation, dialect, active);
       if (inherited.transitive) for (const scope of inherited.scopes) scopes.add(scope);
     }
   } finally {
     active.delete(target.symbol);
   }
   return { scopes, transitive };
+}
+
+function returnTypes(method: CoreSymbol): ValueType[] {
+  if (!method.declared_type) return [];
+  return method.declared_type.name === 'response' ? method.declared_type.args : [method.declared_type];
+}
+
+function fieldIdSpan(root: ReferenceScope, field: CoreSymbol): Span {
+  const text = root.document.getText().slice(field.span.start, field.selection.start);
+  const match = [...text.matchAll(/[+-]?(?:0[xX][0-9a-fA-F]+|\d+)\s*:/g)].at(-1);
+  if (!match) return field.span;
+  const start = field.span.start + match.index;
+  const end = start + match[0].search(/\s*:/);
+  return { start, end };
+}
+
+async function dialectDiagnostics(
+  root: ReferenceScope,
+  resolver: ReferenceResolver,
+  dialect: ThriftDialect,
+  cancellation: CancellationToken,
+): Promise<SemanticDiagnostic[]> {
+  if (dialect === 'compatible') return [];
+  const diagnostics: SemanticDiagnostic[] = [];
+  const modern = dialect === 'fbthrift';
+  const packageSymbols = root.analysis.symbols.filter((symbol) => symbol.kind === 'package');
+  if (!modern) {
+    for (const symbol of packageSymbols) diagnostics.push({
+      code: 'unsupported-package', message: `The ${dialect} dialect does not support package declarations.`, span: symbol.span,
+    });
+  }
+  for (const symbol of root.analysis.symbols) {
+    if (cancellation.isCancellationRequested) return [];
+    if (!modern && symbol.kind === 'interaction') diagnostics.push({
+      code: 'unsupported-interaction', message: `The ${dialect} dialect does not support interactions.`, span: symbol.selection,
+    });
+    if (symbol.kind !== 'struct' && symbol.kind !== 'union' && symbol.kind !== 'exception' &&
+        symbol.kind !== 'service' && symbol.kind !== 'interaction') continue;
+    const fields = symbol.kind === 'service' || symbol.kind === 'interaction'
+      ? symbol.children.flatMap((method) => method.children)
+      : symbol.children;
+    for (const field of fields) {
+      if (!modern) continue;
+      if (field.field_id === undefined || field.field_id === null || field.implicit_value) {
+        diagnostics.push({ code: 'missing-field-id', message: 'The fbthrift dialect requires an explicit field ID.', span: field.selection });
+      } else if (field.field_id === 0) {
+        diagnostics.push({ code: 'invalid-field-id', message: 'Field ID 0 is not allowed by fbthrift.', span: fieldIdSpan(root, field) });
+      } else if (field.field_id < -32) {
+        diagnostics.push({ code: 'reserved-field-id', message: 'Field IDs below -32 are reserved by fbthrift.', span: fieldIdSpan(root, field) });
+      }
+      if (field.kind === 'throw' && field.qualifier_span) diagnostics.push({
+        code: 'throws-field-qualifier', message: `The '${field.qualifier}' qualifier is not allowed in a throws clause.`, span: field.qualifier_span,
+      });
+    }
+    if (symbol.kind !== 'service' && symbol.kind !== 'interaction') continue;
+    for (const method of symbol.children) {
+      if (method.kind === 'performs') {
+        if (!modern) diagnostics.push({ code: 'unsupported-performs', message: `The ${dialect} dialect does not support performs.`, span: method.span });
+        else if (symbol.kind === 'interaction') diagnostics.push({
+          code: 'performs-in-interaction', message: 'An interaction cannot contain a performs declaration.', span: method.span,
+        });
+        continue;
+      }
+      if (!modern && method.qualifier && method.qualifier !== 'oneway' && method.qualifier_span) diagnostics.push({
+        code: 'unsupported-method-qualifier', message: `The ${dialect} dialect does not support the '${method.qualifier}' qualifier.`, span: method.qualifier_span,
+      });
+      const returns = returnTypes(method);
+      const streaming = returns.filter((type) => type.name === 'stream' || type.name === 'sink');
+      if (!modern && streaming.length && method.type_span) diagnostics.push({
+        code: 'unsupported-streaming-return', message: `The ${dialect} dialect does not support stream or sink returns.`, span: method.type_span,
+      });
+      if (!modern) continue;
+      const streams = returns.filter((type) => type.name === 'stream');
+      const sinks = returns.filter((type) => type.name === 'sink');
+      const order = returns.map((type) => type.name);
+      if (streams.length > 1 || sinks.length > 1 ||
+          (streams.length && order.at(-1) !== 'stream') ||
+          (sinks.length && order.indexOf('sink') > order.indexOf('stream') && streams.length)) {
+        diagnostics.push({ code: 'invalid-streaming-order', message: 'RPC returns may contain at most one sink followed by at most one final stream.', span: method.type_span ?? method.selection });
+      }
+      for (const sink of sinks) {
+        const bidirectional = streams.length > 0;
+        if ((!bidirectional && sink.args.length < 2) || (bidirectional && sink.args.length > 1)) diagnostics.push({
+          code: 'invalid-sink-final-response',
+          message: bidirectional ? 'A bidirectional sink must not declare a final response.' : 'A sink must declare a final response.',
+          span: method.type_span ?? method.selection,
+        });
+      }
+      const responses: { type: ValueType; interactionAllowed: boolean }[] = [];
+      for (const [index, type] of returns.entries()) {
+        if (type.name === 'stream' && type.args[0]) responses.push({ type: type.args[0], interactionAllowed: false });
+        else if (type.name === 'sink' && type.args[1]) responses.push({ type: type.args[1], interactionAllowed: false });
+        else if (type.name !== 'sink' && type.name !== 'void') responses.push({ type, interactionAllowed: symbol.kind === 'service' && index === 0 });
+      }
+      for (const { type, interactionAllowed } of responses) {
+        const resolved = await resolver.resolveType(root, type);
+        if (resolved?.declaration?.symbol.kind === 'exception') diagnostics.push({
+          code: 'exception-return-type', message: 'Exceptions cannot be used as RPC return types.', span: method.type_span ?? method.selection,
+        });
+        if (resolved?.declaration?.symbol.kind === 'interaction' && !interactionAllowed) diagnostics.push({
+          code: 'nested-interaction-return', message: 'An interaction cannot return another interaction.', span: method.type_span ?? method.selection,
+        });
+      }
+    }
+  }
+  return diagnostics;
 }
 
 async function serviceInheritance(root: ReferenceScope, resolver: ReferenceResolver, cancellation: CancellationToken): Promise<SemanticDiagnostic[]> {
@@ -207,10 +307,14 @@ export async function validateReferences(
   source: DocumentAnalysis,
   resolver: ReferenceResolver,
   cancellation: CancellationToken,
+  dialect: ThriftDialect = 'compatible',
 ): Promise<SemanticDiagnostic[]> {
   const root = resolver.scope(source);
   const values = new ValueDiagnostics(resolver, cancellation);
   const diagnostics: SemanticDiagnostic[] = [];
+  const annotationApplications = new Map<CoreSymbol, Set<string>>();
+  const resolvedIncludes = new Set<string>();
+  const redundantIncludes = new Set<number>();
   if (source.document.uri.startsWith('file:')) {
     const included = new Map<string, typeof root.analysis.includes[number]>();
     for (const entry of root.analysis.includes) {
@@ -219,9 +323,11 @@ export async function validateReferences(
       if (entry.path && !target) {
         diagnostics.push({ code: 'unresolved-include', message: `Cannot find include '${entry.path}'.`, span: entry.span });
       } else if (target) {
+        resolvedIncludes.add(entry.path);
         const key = `${entry.prefix}:${documentKey(target.document.uri)}`;
         const first = included.get(key);
         if (first && (await resolver.includeTargets(root, entry.prefix)).targets.size === 1) {
+          redundantIncludes.add(entry.span.start);
           diagnostics.push({
             code: 'redundant-include',
             message: `Include '${entry.path}' is redundant; the same file is already included as '${first.path}'.`,
@@ -278,19 +384,35 @@ export async function validateReferences(
         });
         continue;
       }
-      const target = annotationTarget(root, reference);
+      const target = annotationTarget(root.analysis, reference);
       const targetScope = target && annotationTargetScopes[target.kind];
       if (target && targetScope) {
-        const allowed = await annotationScopeInfo(declaration, resolver, cancellation);
+        const identity = `${documentKey(declaration.scope.document.uri)}:${declaration.symbol.selection.start}`;
+        let applications = annotationApplications.get(target);
+        if (!applications) annotationApplications.set(target, applications = new Set());
+        if (applications.has(identity)) diagnostics.push({
+          code: 'duplicate-annotation', message: `Annotation '${reference.name}' is applied more than once.`, span: reference.span,
+        });
+        applications.add(identity);
+        const allowed = await annotationScopeInfo(declaration, resolver, cancellation, dialect);
         if (allowed.scopes.size && !allowed.scopes.has(targetScope)) {
           diagnostics.push({
             code: 'invalid-annotation-scope',
             message: `Annotation '${reference.name}' cannot be applied to a ${target.kind}; allowed scopes: ${[...allowed.scopes].join(', ')}.`,
             span: reference.span,
           });
+        } else if (dialect === 'fbthrift' && !allowed.scopes.size &&
+          declaration.scope.analysis.symbols.find((symbol) => symbol.kind === 'package')?.name
+            .replace(/^(?:"|')|(?:"|')$/g, '') !== 'facebook.com/thrift/annotation') {
+          diagnostics.push({
+            code: 'missing-annotation-scope',
+            message: `Annotation '${reference.name}' does not declare an fbthrift annotation scope.`,
+            span: reference.span,
+            severity: 'warning',
+          });
         }
       }
-    } else if (typeof resolved !== 'string' && root.analysis.symbols.some((symbol) => symbol.kind === 'service' &&
+    } else if (typeof resolved !== 'string' && root.analysis.symbols.some((symbol) => (symbol.kind === 'service' || symbol.kind === 'interaction') &&
       symbol.children.some((child) => child.kind === 'performs' && child.type_span?.start === reference.span.start)) &&
       resolved.symbol.kind !== 'interaction') {
       diagnostics.push({
@@ -303,6 +425,12 @@ export async function validateReferences(
       if (diagnostic) diagnostics.push(diagnostic);
     }
   }
+  const usedIncludes = new Set(root.analysis.references.map((reference) => reference.imported?.path).filter((path): path is string => !!path));
+  for (const entry of root.analysis.includes) {
+    const group = root.includesByPrefix.get(entry.prefix);
+    if (group?.size !== 1 || !resolvedIncludes.has(entry.path) || redundantIncludes.has(entry.span.start) || usedIncludes.has(entry.path)) continue;
+    diagnostics.push({ code: 'unused-include', message: `Include '${entry.path}' is not used.`, span: entry.span, severity: 'warning' });
+  }
   for (const literal of root.analysis.value_literals) {
     if (cancellation.isCancellationRequested) return [];
     diagnostics.push(...await values.literal(root, literal));
@@ -310,7 +438,7 @@ export async function validateReferences(
   for (const symbol of root.analysis.symbols) {
     if (cancellation.isCancellationRequested) return [];
     if (symbol.kind === 'union') diagnostics.push(...unionFields(root, symbol));
-    if (symbol.kind !== 'service') continue;
+    if (symbol.kind !== 'service' && symbol.kind !== 'interaction') continue;
     for (const method of symbol.children) {
       if (cancellation.isCancellationRequested) return [];
       const oneway = method.oneway;
@@ -330,6 +458,7 @@ export async function validateReferences(
   diagnostics.push(...await serviceInheritance(root, resolver, cancellation));
   diagnostics.push(...await declarationCycles(root, 'typedef', resolver, cancellation));
   diagnostics.push(...await declarationCycles(root, 'const', resolver, cancellation));
+  diagnostics.push(...await dialectDiagnostics(root, resolver, dialect, cancellation));
   return diagnostics;
 }
 

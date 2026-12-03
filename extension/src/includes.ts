@@ -8,6 +8,7 @@ interface IncludeLine {
   prefix: string;
   text: string;
   identity: string;
+  used: boolean;
 }
 
 export async function organizeIncludes(
@@ -18,6 +19,7 @@ export async function organizeIncludes(
   const { document, analysis } = source;
   const newline = documentEol(document.getText());
   const scope = resolver.scope(source);
+  const usedPaths = new Set(analysis.references.map((reference) => reference.imported?.path).filter((path): path is string => !!path));
   const lines: IncludeLine[] = [];
   for (const entry of analysis.includes) {
     if (cancellation.isCancellationRequested) return [];
@@ -29,7 +31,8 @@ export async function organizeIncludes(
     if (!/^include\s+(["']).*\1\s*;?$/.test(statement)) continue;
     const target = await resolver.include(scope, entry.path);
     const identity = target ? `${entry.prefix}:${documentKey(target.document.uri)}` : `${entry.prefix}:path:${entry.path}`;
-    lines.push({ line, path: entry.path, prefix: entry.prefix, text, identity });
+    const ambiguous = (scope.includesByPrefix.get(entry.prefix)?.size ?? 0) > 1;
+    lines.push({ line, path: entry.path, prefix: entry.prefix, text, identity, used: !target || ambiguous || usedPaths.has(entry.path) });
   }
 
   const edits: TextEdit[] = [];
@@ -38,7 +41,8 @@ export async function organizeIncludes(
     while (end < lines.length && lines[end].line === lines[end - 1].line + 1) end++;
     const group = lines.slice(start, end);
     const seen = new Set<string>();
-    const organized = group.filter(({ identity }) => {
+    const organized = group.filter(({ identity, used }) => {
+      if (!used) return false;
       if (seen.has(identity)) return false;
       seen.add(identity);
       return true;

@@ -9,6 +9,8 @@ fn Parser::node(
   documentation~ : String = "",
   type_span~ : Span? = None,
   required_span~ : Span? = None,
+  qualifier~ : String? = None,
+  qualifier_span~ : Span? = None,
   value_span~ : Span? = None,
 ) -> SyntaxNode {
   {
@@ -17,6 +19,8 @@ fn Parser::node(
     type_,
     type_span,
     required_span,
+    qualifier,
+    qualifier_span,
     value_span,
     field_id: None,
     enum_value: None,
@@ -52,19 +56,24 @@ fn Parser::field(
   if kind != Throw {
     self.complete(FieldType)
   }
-  let required = self.current().span
-  let required_span = if self.take("required") {
-    Some(required)
+  let qualifier_token = self.current()
+  let (qualifier, qualifier_span) = if self.take("required") {
+    (Some("required"), Some(qualifier_token.span))
   } else {
-    if self.take("optional") && kind == Parameter && self.check_semantics {
+    let optional = self.take("optional")
+    if optional && kind == Parameter && self.check_semantics {
       self.diagnostics.push({
         code: "optional-rpc-parameter",
         message: "The optional keyword is ignored for RPC parameters.",
-        span: required,
+        span: qualifier_token.span,
         severity: Some("warning"),
       })
     }
-    None
+    if optional {
+      (Some("optional"), Some(qualifier_token.span))
+    } else {
+      (None, None)
+    }
   }
   let (type_, type_span) = if kind == Throw {
     self.complete(ThrowType)
@@ -95,7 +104,13 @@ fn Parser::field(
       [],
       documentation~,
       type_span~,
-      required_span~,
+      required_span=if qualifier == Some("required") {
+        qualifier_span
+      } else {
+        None
+      },
+      qualifier~,
+      qualifier_span~,
       value_span~,
     ),
     id,
@@ -248,6 +263,7 @@ fn Parser::return_clause(self : Parser) -> (TypeExpr, Array[SyntaxNode]) {
 fn Parser::parse_method(self : Parser) -> SyntaxNode {
   let (start, documentation) = self.documented_start()
   let qualifier = self.current().text
+  let qualifier_span = self.current().span
   let is_oneway = qualifier == "oneway"
   if is_oneway || qualifier == "readonly" || qualifier == "idempotent" {
     ignore(self.bump())
@@ -255,6 +271,7 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
   self.complete(ReturnType)
   let return_start = self.current().span.start
   let (type_, children) = self.return_clause()
+  let return_span = { start: return_start, end: self.last_end, }
   let nonvoid_return = if is_oneway && type_ != Named("void") {
     Some({ start: return_start, end: self.last_end, })
   } else {
@@ -292,6 +309,21 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
     Some(type_),
     children,
     documentation~,
+    type_span=Some(return_span),
+    qualifier=if is_oneway ||
+      qualifier == "readonly" ||
+      qualifier == "idempotent" {
+      Some(qualifier)
+    } else {
+      None
+    },
+    qualifier_span=if is_oneway ||
+      qualifier == "readonly" ||
+      qualifier == "idempotent" {
+      Some(qualifier_span)
+    } else {
+      None
+    },
   )
   if is_oneway {
     { ..node, oneway: Some({ nonvoid_return, throws_clause, }), }
@@ -609,7 +641,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
               !self.at("}") &&
               !is_definition(self.current().text) {
           let before = self.cursor
-          let operation = if !interaction && self.at("performs") {
+          let operation = if self.at("performs") {
             self.parse_performs()
           } else {
             self.parse_method()

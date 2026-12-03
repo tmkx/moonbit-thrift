@@ -32,6 +32,8 @@ pub(all) struct Symbol {
   selection : Span
   type_span : Span?
   required_span : Span?
+  qualifier : String?
+  qualifier_span : Span?
   value_span : Span?
   declared_type : ValueType?
   field_id : Int32?
