@@ -53,3 +53,9 @@ pub fn folding_spans(source : String) -> String {
 pub fn format_plan(source : String) -> String {
   @core.format_plan_json(source)
 }
+
+///|
+#export_name("selectionSpans")
+pub fn selection_spans(source : String) -> String {
+  @core.selection_spans_json(source)
+}

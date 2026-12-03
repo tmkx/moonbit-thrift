@@ -33,6 +33,8 @@ pub fn hover_target_json(String, String, String) -> String
 
 pub fn parse(String) -> ParseResult
 
+pub fn selection_spans_json(String) -> String
+
 // Errors
 
 // Types and methods

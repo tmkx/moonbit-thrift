@@ -1396,12 +1396,13 @@ test('LSP expands selection through qualified names, values and declarations', a
     'struct Box { 1: list<types.State> states }',
     'const Box DATA = {"states": [types /* keep */ . State.READY]}',
     'service Api { void run(1: Box input) }',
+    'struct Types { 1: list<map<string, i32>> nested, 2: string text = "fake <i32>" }',
   ].join('\r\n');
   const uri = 'untitled:selection';
   const { connection } = await startServer(t);
   await open(connection, uri, source);
   const document = TextDocument.create(uri, 'thrift', 1, source);
-  const points = ['READY', 'states }', '"states"', 'input)'].map((needle) => {
+  const points = ['READY', 'states }', '"states"', 'input)', 'i32>>'].map((needle) => {
     const point = position(source, needle);
     if (needle === '"states"') point.character++;
     return point;
@@ -1425,6 +1426,7 @@ test('LSP expands selection through qualified names, values and declarations', a
     ['states', '1: list<types.State> states', '{ 1: list<types.State> states }', 'struct Box { 1: list<types.State> states }', source],
     ['states', '"states"', '{"states": [types /* keep */ . State.READY]}', 'const Box DATA = {"states": [types /* keep */ . State.READY]}', source],
     ['input', '1: Box input', '(1: Box input)', 'void run(1: Box input)', '{ void run(1: Box input) }', 'service Api { void run(1: Box input) }', source],
+    ['i32', 'map<string, i32>', 'list<map<string, i32>>', '1: list<map<string, i32>> nested,', '{ 1: list<map<string, i32>> nested, 2: string text = "fake <i32>" }', 'struct Types { 1: list<map<string, i32>> nested, 2: string text = "fake <i32>" }', source],
   ]);
 });
 

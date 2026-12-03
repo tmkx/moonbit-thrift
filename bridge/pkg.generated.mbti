@@ -18,6 +18,8 @@ pub fn hover_query(String, Int32) -> String
 
 pub fn hover_target(String, String, String) -> String
 
+pub fn selection_spans(String) -> String
+
 // Errors
 
 // Types and methods

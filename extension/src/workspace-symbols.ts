@@ -2,7 +2,7 @@ import { lstat, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { CancellationTokenSource, FileChangeType, SymbolKind, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation, type Position, type SelectionRange } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import { foldingFor, type CoreReference, type CoreSymbol, type Span } from './core';
+import { selectionFor, type CoreReference, type CoreSymbol, type Span } from './core';
 import { documentKey, documentRange, type DocumentStore, type DocumentAnalysis } from './documents';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
 
@@ -48,7 +48,7 @@ export function documentSelectionRanges({ document, analysis }: DocumentAnalysis
   for (const symbol of analysis.symbols) addSymbol(symbol);
   for (const include of analysis.includes) spans.push(include.span);
   for (const { span } of analysis.comments) spans.push(span);
-  for (const { span } of foldingFor(text)) spans.push(span);
+  spans.push(...selectionFor(text));
   for (const literal of analysis.value_literals) {
     spans.push(literal.span);
     for (const field of literal.fields ?? []) {

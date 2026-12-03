@@ -131,7 +131,7 @@ Fold multiline declarations, RPC parameters, `throws` lists, annotations, consta
 
 ## Expand Selection
 
-Use VS Code's **Expand Selection** to select an identifier, its qualified reference or field, and the containing declaration. Nested value literals and syntax blocks form additional selection levels. For example, selecting `READY` expands through `State.READY`, `types.State.READY`, the surrounding container, and the constant declaration. Spaces and comments within those ranges are preserved.
+Use VS Code's **Expand Selection** to select an identifier or basic type, its qualified reference, generic type or field, and the containing declaration. Nested value literals and syntax blocks form additional selection levels. For example, selecting `READY` expands through `State.READY`, `types.State.READY`, the surrounding container, and the constant declaration. Nested generic types also expand from `i32` through `map<string, i32>` and `list<map<string, i32>>` before selecting the field. Spaces and comments within those ranges are preserved.
 
 ## Formatting
 

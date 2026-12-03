@@ -1,7 +1,11 @@
-import { analyze, completionQuery, definitionQuery, definitionTarget, foldingSpans, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
+import { analyze, completionQuery, definitionQuery, definitionTarget, foldingSpans, selectionSpans, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
 
 export function foldingFor(source: string): { span: Span; comment: boolean }[] {
   return JSON.parse(foldingSpans(source));
+}
+
+export function selectionFor(source: string): Span[] {
+  return JSON.parse(selectionSpans(source));
 }
 
 export interface Span {
