@@ -248,11 +248,23 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       }
     }
     "namespace" => {
-      if !self.take("*") {
-        ignore(self.qualified())
-      }
+      let before = self.diagnostics.length()
+      let scope = if self.at("*") { self.bump() } else { self.qualified() }
       let name = self.qualified()
       self.annotations()
+      if self.check_semantics && self.diagnostics.length() == before {
+        match self.namespaces.get(scope.text) {
+          Some(first) if first != name.text =>
+            self.diagnostics.push({
+              code: "conflicting-namespace",
+              message: "Namespace for '\{scope.text}' was already declared as '\{first}'.",
+              span: name.span,
+              severity: Some("warning"),
+            })
+          Some(_) => ()
+          None => self.namespaces[scope.text] = name.text
+        }
+      }
       let documentation = self.documented_separator(documentation)
       Some(self.node(Namespace, start, name, None, [], documentation~))
     }

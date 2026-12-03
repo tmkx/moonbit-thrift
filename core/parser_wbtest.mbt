@@ -306,6 +306,33 @@ test "duplicate checks keep fields, methods, and enums in their own scopes" {
 }
 
 ///|
+test "namespace warnings only compare distinct values for the same scope" {
+  let source =
+    #|namespace * fallback
+    #|namespace go first
+    #|namespace java second
+    #|namespace go first
+    #|namespace go company.second
+    #|namespace go
+  let result = analyze(source)
+  let conflicts = result.diagnostics.filter(fn(d) {
+    d.code == "conflicting-namespace"
+  })
+  assert_eq(
+    conflicts.map(fn(d) {
+      (source[d.span.start:d.span.end].to_owned(), d.severity, d.message)
+    }),
+    [
+      (
+        "company.second",
+        Some("warning"),
+        "Namespace for 'go' was already declared as 'first'.",
+      ),
+    ],
+  )
+}
+
+///|
 test "analysis checks exact enum bounds and follows implicit values until overflow" {
   let source =
     #|enum Bounds { LOW = -0x80000000, NEXT, HIGH = +0x7FFFFFFF }

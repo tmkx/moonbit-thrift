@@ -7,6 +7,7 @@ priv struct Parser {
   references : Array[Reference]
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]
+  namespaces : Map[String, String]
   probe : CompletionProbe?
   check_semantics : Bool
   mut comment_cursor : Int32
@@ -503,6 +504,7 @@ fn new_parser(
     references: [],
     value_literals: [],
     comments,
+    namespaces: {},
     probe,
     check_semantics,
     comment_cursor: 0,
