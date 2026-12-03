@@ -388,6 +388,11 @@ test('LSP checks resolved enum member ownership and preserves integer compatibil
     'const list<i32> BAD_ITEMS = other.Mode.OFF',
     'const string VIA_NUMBER = NUMERIC',
     'const string NO_ECHO = BAD_TEXT',
+    'const types.State TOO_HIGH = +0x80000000',
+    'const i64 WIDE = 2147483648',
+    'const types.State FROM_INTEGER = WIDE',
+    'struct Bounds { 1: types.State state = -2147483649 }',
+    'const list<types.State> FIT = [-2147483648, 2147483647]',
   ];
   const source = lines.join('\r\n');
   const root = await fixture(t, {
@@ -408,8 +413,11 @@ test('LSP checks resolved enum member ownership and preserves integer compatibil
     ['value-type-mismatch', 14, 'types.Mode.READY'],
     ['value-type-mismatch', 15, 'other.Mode.OFF'],
     ['value-type-mismatch', 16, 'NUMERIC'],
+    ['integer-out-of-range', 20, 'WIDE'],
     ['value-type-mismatch', 6, '"READY"'],
     ['value-type-mismatch', 7, '3.5'],
+    ['integer-out-of-range', 18, '+0x80000000'],
+    ['integer-out-of-range', 21, '-2147483649'],
   ]);
   assert.match(found[0].message, /Expected a member of enum 'Mode'/);
 

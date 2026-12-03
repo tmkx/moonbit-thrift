@@ -5,6 +5,7 @@ import { documentRange } from './documents';
 import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference, type ScopedType } from './navigation';
 
 const integerBits = new Map([['i8', 8n], ['byte', 8n], ['i16', 16n], ['i32', 32n], ['i64', 64n]]);
+const enumBits = 32n;
 
 function integerValue(text: string): bigint | undefined {
   const parsed = /^([+-]?)(0[xX][0-9a-fA-F]+|\d+)$/.exec(text);
@@ -42,27 +43,29 @@ function checkable(symbol?: CoreSymbol): boolean {
   return !symbol || isRecord(symbol) || isEnum(symbol);
 }
 
+function checkIntegerRange({ text, span }: ValueLiteral, bits: bigint, target: string): CoreDiagnostic | undefined {
+  const value = integerValue(text);
+  if (value !== undefined && !fitsInteger(value, bits)) {
+    return { code: 'integer-out-of-range', message: `Integer literal is out of range for ${target}.`, span };
+  }
+}
+
 function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: CoreSymbol): CoreDiagnostic | undefined {
   const { kind, span } = literal;
   if (declaration) {
     if (isRecord(declaration) && kind !== 'map') {
       return { code: 'value-type-mismatch', message: `Expected a record literal for '${declaration.name}', got a ${kind} literal.`, span };
     }
-    // Some Thrift compilers accept integers as enum values.
-    if (isEnum(declaration) && kind !== 'integer') {
+    if (isEnum(declaration)) {
+      // Integers are accepted, but enum values are written as signed 32-bit integers.
+      if (kind === 'integer') return checkIntegerRange(literal, enumBits, `enum '${declaration.name}'`);
       return { code: 'value-type-mismatch', message: `Expected an enum member or integer for '${declaration.name}', got a ${kind} literal.`, span };
     }
     return;
   }
   let matches: boolean;
   const bits = integerBits.get(type.name);
-  if (bits !== undefined && kind === 'integer') {
-    const value = integerValue(literal.text);
-    if (value !== undefined && !fitsInteger(value, bits)) {
-      return { code: 'integer-out-of-range', message: `Integer literal is out of range for ${type.name}.`, span };
-    }
-    return;
-  }
+  if (bits !== undefined && kind === 'integer') return checkIntegerRange(literal, bits, type.name);
   switch (type.name) {
     case 'byte': case 'i8': case 'i16': case 'i32': case 'i64': case 'bool':
       matches = kind === 'integer'; break;
@@ -126,7 +129,7 @@ export class ValueDiagnostics {
     if (!expected) return [];
     const enumKey = isEnum(expected.declaration?.symbol);
     if (expected.declaration && !enumKey) return [];
-    const bits = enumKey ? 32n : integerBits.get(expected.type.name);
+    const bits = enumKey ? enumBits : integerBits.get(expected.type.name);
     if (expected.type.name !== 'string' && bits === undefined) return [];
 
     const diagnostics: SemanticDiagnostic[] = [];
