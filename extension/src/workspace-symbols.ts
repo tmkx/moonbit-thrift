@@ -1,10 +1,10 @@
-import { stat } from 'node:fs/promises';
+import { lstat, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { SymbolKind, type CancellationToken, type DocumentSymbol, type SymbolInformation } from 'vscode-languageserver/node';
+import { CancellationTokenSource, FileChangeType, SymbolKind, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CoreSymbol } from './core';
 import { documentKey, documentRange, type DocumentStore, type DocumentAnalysis } from './documents';
-import { workspaceThriftFiles } from './workspace';
+import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
 
 const symbolKinds: Record<CoreSymbol['kind'], SymbolKind> = {
   include: SymbolKind.File,
@@ -55,8 +55,117 @@ function matches(name: string, query: string): boolean {
   return true;
 }
 
+type SymbolIndex = Map<string, { stamp: string; symbols: SymbolInformation[] }>;
+
+interface WatchedIndex {
+  folders: readonly string[];
+  index: SymbolIndex;
+  changes: Map<string, FileChangeType>;
+  cancellation: CancellationTokenSource;
+  scannedAt: number;
+  refresh?: Promise<void>;
+}
+
+// Watchers may omit excluded directories or changes behind symlinks.
+const rescanInterval = 30_000;
+const scanBatchSize = 16;
+
+function directoryPrefix(uri: string): string {
+  return uri.endsWith('/') ? uri : `${uri}/`;
+}
+
+async function indexFile(index: SymbolIndex, uri: string, store: DocumentStore, cancellation: CancellationToken, force = false): Promise<void> {
+  const info = await stat(fileURLToPath(uri)).catch(() => null);
+  if (cancellation.isCancellationRequested) return;
+  if (!info?.isFile()) {
+    index.delete(uri);
+    return;
+  }
+  const stamp = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  if (!force && index.get(uri)?.stamp === stamp) return;
+  const loaded = await store.loadDisk(uri);
+  if (cancellation.isCancellationRequested) return;
+  if (loaded) index.set(uri, { stamp, symbols: indexing(loaded) });
+  else index.delete(uri);
+}
+
+async function scan(index: SymbolIndex, folders: readonly string[], store: DocumentStore, cancellation: CancellationToken, prefix = ''): Promise<void> {
+  const files = await workspaceThriftFiles(folders, [], cancellation);
+  if (cancellation.isCancellationRequested) return;
+  const found = new Set(files);
+  for (const uri of index.keys()) if (uri.startsWith(prefix) && !found.has(uri)) index.delete(uri);
+  for (let i = 0; i < files.length && !cancellation.isCancellationRequested; i += scanBatchSize) {
+    await Promise.all(files.slice(i, i + scanBatchSize).map((uri) => indexFile(index, uri, store, cancellation)));
+  }
+}
+
+async function applyChange(index: SymbolIndex, uri: string, type: FileChangeType, store: DocumentStore, cancellation: CancellationToken): Promise<void> {
+  const prefix = directoryPrefix(uri);
+  if (type === FileChangeType.Deleted) {
+    if (!index.delete(uri)) {
+      for (const entry of index.keys()) if (entry.startsWith(prefix)) index.delete(entry);
+    }
+    return;
+  }
+  const path = fileURLToPath(uri);
+  if (type === FileChangeType.Created) {
+    const info = await lstat(path).catch(() => null);
+    if (cancellation.isCancellationRequested) return;
+    if (info?.isDirectory()) {
+      index.delete(uri);
+      await scan(index, [uri], store, cancellation, prefix);
+      return;
+    }
+  }
+  if (isThriftFile(path)) await indexFile(index, uri, store, cancellation, true);
+}
+
+async function refreshWatched(state: WatchedIndex, store: DocumentStore): Promise<void> {
+  const { token } = state.cancellation;
+  if (Date.now() - state.scannedAt >= rescanInterval) {
+    state.changes.clear();
+    await scan(state.index, state.folders, store, token);
+    state.scannedAt = Date.now();
+  }
+  while (state.changes.size && !token.isCancellationRequested) {
+    const batch = [...state.changes];
+    state.changes.clear();
+    for (const [uri, type] of batch) {
+      if (token.isCancellationRequested) return;
+      await applyChange(state.index, uri, type, store, token);
+    }
+  }
+}
+
 export class WorkspaceSymbols {
-  private readonly index = new Map<string, { stamp: string; symbols: SymbolInformation[] }>();
+  private readonly index: SymbolIndex = new Map();
+  private watched?: WatchedIndex;
+
+  watch(folders?: readonly string[]): void {
+    this.watched?.cancellation.cancel();
+    this.watched?.cancellation.dispose();
+    this.watched = folders ? {
+      folders, index: new Map(), changes: new Map(), cancellation: new CancellationTokenSource(), scannedAt: 0,
+    } : undefined;
+  }
+
+  changed(changes: readonly FileEvent[]): void {
+    const state = this.watched;
+    if (!state) return;
+    if (!state.refresh && Date.now() - state.scannedAt >= rescanInterval) {
+      state.changes.clear();
+      return; // The next search will scan the workspace anyway.
+    }
+    for (const { uri, type } of changes) {
+      if (!uri.startsWith('file:')) continue;
+      const path = fileURLToPath(uri);
+      if ((type === FileChangeType.Changed && !isThriftFile(path)) || !isWorkspacePath(path, state.folders)) continue;
+      const key = documentKey(uri);
+      if (type === FileChangeType.Changed && state.changes.get(key) === FileChangeType.Created) continue;
+      state.changes.delete(key);
+      state.changes.set(key, type);
+    }
+  }
 
   async find(
     query: string,
@@ -65,40 +174,34 @@ export class WorkspaceSymbols {
     store: DocumentStore,
     cancellation: CancellationToken,
   ): Promise<SymbolInformation[]> {
-    const open = new Set([...opened].map(documentKey));
-    const files = await workspaceThriftFiles(folders, open, cancellation);
-    const found = new Set(files.map(documentKey));
+    const watched = this.watched;
+    const index = watched?.index ?? this.index;
+    if (watched) {
+      // Do not cancel a shared refresh when a newer completion replaces this request.
+      watched.refresh ??= refreshWatched(watched, store).finally(() => { watched.refresh = undefined; });
+      await watched.refresh;
+    } else {
+      await scan(index, folders, store, cancellation);
+    }
+    if (cancellation.isCancellationRequested || watched !== this.watched) return [];
+
+    const open = new Map<string, SymbolInformation[]>();
+    for (const uri of opened) {
+      const loaded = store.loadOpen(uri);
+      if (loaded) open.set(documentKey(uri), indexing(loaded));
+    }
     const result: SymbolInformation[] = [];
     const needle = query.trim().toLowerCase();
-    for (const uri of files) {
-      if (cancellation.isCancellationRequested) return [];
-      const key = documentKey(uri);
-      let symbols: SymbolInformation[];
-      if (open.has(key)) {
-        const loaded = await store.load(uri);
-        symbols = loaded ? indexing(loaded) : [];
-      } else {
-        const info = await stat(fileURLToPath(uri)).catch(() => null);
-        if (!info?.isFile()) continue;
-        const stamp = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-        const cached = this.index.get(key);
-        if (cached?.stamp === stamp) {
-          symbols = cached.symbols;
-        } else {
-          const loaded = await store.load(uri);
-          if (!loaded || cancellation.isCancellationRequested) continue;
-          symbols = indexing(loaded);
-          this.index.set(key, { stamp, symbols });
-        }
-      }
-      result.push(...symbols.filter((symbol) => matches(symbol.name.toLowerCase(), needle)));
-    }
-    if (cancellation.isCancellationRequested) return [];
-    for (const uri of this.index.keys()) if (!found.has(uri)) this.index.delete(uri);
+    const add = (symbols: SymbolInformation[]) => {
+      for (const symbol of symbols) if (matches(symbol.name.toLowerCase(), needle)) result.push(symbol);
+    };
+    for (const [uri, { symbols }] of index) if (!open.has(uri)) add(symbols);
+    for (const symbols of open.values()) add(symbols);
     return result.sort((a, b) => a.name.localeCompare(b.name) || a.location.uri.localeCompare(b.location.uri));
   }
 
   clear(): void {
+    this.watch();
     this.index.clear();
   }
 }

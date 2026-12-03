@@ -128,7 +128,9 @@ The VSIX includes the extension resources, two JavaScript bundles, and license n
 
 The MoonBit core parses up to the completion position with an artificial end-of-file token. The first grammar rule that reaches it determines which keywords or symbol kinds are valid there. The core also returns the UTF-16 replacement span, so accepting a suggestion in the middle of a name replaces the full name without leaving a suffix.
 
-The language server gets local candidates from the full document analysis and loads directly included files using the same resolver as definition and hover. Path completion lists directories and `.thrift` files using the including directory and configured include paths. It does not scan the workspace for unimported types.
+The language server gets local candidates from the full document analysis and loads directly included files using the same resolver as definition and hover. Path completion lists directories and `.thrift` files using the including directory and configured include paths.
+
+Auto-import completion shares the workspace symbol index. VS Code sends watched file events so the server can refresh changed files and moved directories without rescanning the workspace on every request. Open buffers override indexed disk symbols. A later search reconciles the index if the last full scan was at least 30 seconds ago, covering paths where watchers may miss changes. Clients that do not supply file events scan on demand.
 
 ### Future Work
 

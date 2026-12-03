@@ -2,6 +2,7 @@ import {
   CancellationTokenSource,
   CodeActionKind,
   createConnection,
+  FileChangeType,
   DidChangeConfigurationNotification,
   DiagnosticSeverity,
   FoldingRangeKind,
@@ -46,6 +47,7 @@ let supportsTypeDefinitionLinks = false;
 let supportsDiagnosticRelatedInformation = false;
 let supportsVersionedEdits = false;
 let supportsWorkspaceFolders = false;
+let workspaceFileEvents = false;
 let lineFoldingOnly = false;
 let foldingLimit: number | undefined;
 let hoverMarkup: MarkupKind = MarkupKind.PlainText;
@@ -57,6 +59,8 @@ function configuredPaths(settings: { includePaths?: unknown } | undefined): stri
 connection.onInitialize((params) => {
   workspaceFolders = params.workspaceFolders?.map((folder) => folder.uri) ?? (params.rootUri ? [params.rootUri] : []);
   initialIncludePaths = configuredPaths(params.initializationOptions);
+  workspaceFileEvents = params.initializationOptions?.workspaceFileEvents === true;
+  if (workspaceFileEvents) workspaceSymbols.watch(workspaceFolders);
   supportsConfiguration = params.capabilities.workspace?.configuration === true;
   supportsConfigurationChanges = params.capabilities.workspace?.didChangeConfiguration?.dynamicRegistration === true;
   supportsDefinitionLinks = params.capabilities.textDocument?.definition?.linkSupport === true;
@@ -105,6 +109,7 @@ connection.onInitialized(() => {
   if (supportsWorkspaceFolders) connection.workspace.onDidChangeWorkspaceFolders(({ added, removed }) => {
     const removedUris = new Set(removed.map((folder) => folder.uri));
     workspaceFolders = [...new Set([...workspaceFolders.filter((uri) => !removedUris.has(uri)), ...added.map((folder) => folder.uri)])];
+    if (workspaceFileEvents) workspaceSymbols.watch(workspaceFolders);
     refreshDiagnostics();
   });
 });
@@ -200,8 +205,11 @@ documents.onDidClose(({ document }) => {
   clearPending(document.uri);
   dependencies.keep(document.uri, new Set());
   dependencies.changed(document.uri);
+  workspaceSymbols.changed([{ uri: document.uri, type: FileChangeType.Changed }]);
   void connection.sendDiagnostics({ uri: document.uri, diagnostics: [] });
 });
+
+connection.onDidChangeWatchedFiles(({ changes }) => workspaceSymbols.changed(changes));
 
 connection.onWorkspaceSymbol(({ query }, cancellation) => workspaceSymbols.find(query, workspaceFolders, documents.keys(), store, cancellation));
 

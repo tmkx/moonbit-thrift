@@ -88,9 +88,20 @@ export class DocumentStore {
     return !cancellation.isCancellationRequested && document.version === version && this.openDocument(document.uri) === document;
   }
 
+  loadOpen(uri: string): DocumentAnalysis | null {
+    const document = this.openDocument(uri);
+    return document ? { document, analysis: this.analyze(document) } : null;
+  }
+
   async load(uri: string): Promise<DocumentAnalysis | null> {
-    let opened = this.openDocument(uri);
-    if (opened) return { document: opened, analysis: this.analyze(opened) };
+    const opened = this.loadOpen(uri);
+    if (opened) return opened;
+    const disk = await this.loadDisk(uri);
+    // An editor buffer may have opened while the disk read was in progress.
+    return this.loadOpen(uri) ?? disk;
+  }
+
+  async loadDisk(uri: string): Promise<DocumentAnalysis | null> {
     let text: string;
     try {
       const path = fileURLToPath(uri);
@@ -99,9 +110,6 @@ export class DocumentStore {
     } catch {
       return null;
     }
-    // An editor buffer may have opened while the disk read was in progress.
-    opened = this.openDocument(uri);
-    if (opened) return { document: opened, analysis: this.analyze(opened) };
     const previous = this.disk.get(uri);
     if (previous?.document.getText() === text) return previous;
     const document = TextDocument.create(uri, 'thrift', 0, text);

@@ -649,6 +649,53 @@ test('LSP workspace symbols search unopened files and refresh disk and editor ch
   assert.deepEqual((await search('customer')).map(({ name }) => name), ['CustomerService', 'CustomerStatus']);
 });
 
+test('LSP reuses the workspace index and refreshes watched files and moved directories', { timeout: 15000 }, async (t) => {
+  const source = 'struct Api { 1: Indexed request }';
+  const root = await fixture(t, {
+    'ws/api.thrift': source,
+    'ws/idl/model.thrift': 'struct IndexedInitial {}',
+    'extra/model.thrift': 'struct IndexedOutside {}',
+  });
+  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const workspace = { name: 'ws', uri: uri('ws') };
+  const extra = { name: 'extra', uri: uri('extra') };
+  const api = uri('ws/api.thrift');
+  const model = uri('ws/idl/model.thrift');
+  const { connection } = await startServer(t, {
+    workspaceFolders: [workspace], initializationOptions: { workspaceFileEvents: true },
+    capabilities: { workspace: { workspaceFolders: true } },
+  });
+  await open(connection, api, source);
+  const search = async () => (await connection.sendRequest('workspace/symbol', { query: 'Indexed' })).map(({ name, location }) => [name, location.uri]);
+  const imports = async () => (await completion(connection, api, source, 'Indexed', 'Indexed'.length))
+    .filter((item) => item.additionalTextEdits).map(({ label, detail }) => [label, detail]);
+  const changes = (...files) => connection.sendNotification('workspace/didChangeWatchedFiles', {
+    changes: files.map(([path, type]) => ({ uri: uri(path), type })),
+  });
+  assert.deepEqual(await search(), [['IndexedInitial', model]]);
+  await writeFile(join(root, 'ws/idl/model.thrift'), 'struct IndexedDisk {}');
+  assert.deepEqual(await search(), [['IndexedInitial', model]]); // No full rescan before a watcher event.
+  await changes(['ws/idl/model.thrift', 2]);
+  assert.deepEqual(await imports(), [['model.IndexedDisk', 'Add include "idl/model.thrift"']]);
+  await open(connection, model, 'struct IndexedUnsaved {}');
+  assert.deepEqual(await imports(), [['model.IndexedUnsaved', 'Add include "idl/model.thrift"']]);
+  await writeFile(join(root, 'ws/idl/model.thrift'), 'struct IndexedSaved {}');
+  await connection.sendNotification('textDocument/didClose', { textDocument: { uri: model } });
+  assert.deepEqual(await search(), [['IndexedSaved', model]]);
+
+  await rename(join(root, 'ws/idl'), join(root, 'ws/moved'));
+  await changes(['ws/idl', 3], ['ws/moved', 1]);
+  assert.deepEqual(await search(), [['IndexedSaved', uri('ws/moved/model.thrift')]]);
+  assert.deepEqual(await imports(), [['model.IndexedSaved', 'Add include "moved/model.thrift"']]);
+  await unlink(join(root, 'ws/moved/model.thrift'));
+  await writeFile(join(root, 'ws/moved/new.thrift'), 'struct IndexedNew {}');
+  await changes(['ws/moved/model.thrift', 3], ['ws/moved/new.thrift', 1]);
+  assert.deepEqual(await search(), [['IndexedNew', uri('ws/moved/new.thrift')]]);
+
+  await connection.sendNotification('workspace/didChangeWorkspaceFolders', { event: { added: [extra], removed: [workspace] } });
+  assert.deepEqual(await search(), [['IndexedOutside', uri('extra/model.thrift')]]);
+});
+
 test('LSP finds and renames only references bound to the selected declaration', { timeout: 15000 }, async (t) => {
   const types = 'struct Entry {}\nstruct Taken {}\nstruct Holder { 1: Entry local }\nservice Base {}';
   const api = 'include "types.thrift"\nconst string TEXT = "types.Entry"\nservice Api extends types.Base { list<types.Entry> read() }';

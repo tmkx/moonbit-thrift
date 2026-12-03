@@ -92,6 +92,11 @@ exports.run = async () => {
     await vscode.window.showTextDocument(target);
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     await waitUntil(() => vscode.languages.getDiagnostics(service.uri).length === 0, 'The dependent file diagnostic did not clear after reverting the include.');
+    const workspaceSymbols = (name) => vscode.commands.executeCommand('vscode.executeWorkspaceSymbolProvider', name);
+    assert.ok((await workspaceSymbols('Resp')).some((symbol) => symbol.name === 'Resp'));
+    await writeFile(join(directory, 'watched.thrift'), 'struct WatcherDiscovered {}');
+    await waitUntil(async () => (await workspaceSymbols('WatcherDiscovered')).some((symbol) => symbol.name === 'WatcherDiscovered'),
+      'VS Code did not refresh the workspace index after a disk file was added.');
     await mkdir(join(directory, 'nested'));
     const movedUri = vscode.Uri.file(join(directory, 'nested', 'definitions.thrift'));
     const move = new vscode.WorkspaceEdit();

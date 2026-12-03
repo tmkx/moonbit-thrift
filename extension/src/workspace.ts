@@ -1,10 +1,23 @@
 import { readdir } from 'node:fs/promises';
-import { extname, join } from 'node:path';
+import { extname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken } from 'vscode-languageserver/node';
 import { documentKey } from './documents';
 
 const ignored = new Set(['.git', '.hg', '.svn', 'node_modules']);
+
+export function isThriftFile(path: string): boolean {
+  return extname(path).toLowerCase() === '.thrift';
+}
+
+export function isWorkspacePath(path: string, folders: readonly string[]): boolean {
+  return folders.some((uri) => {
+    if (!uri.startsWith('file:')) return false;
+    const local = relative(fileURLToPath(uri), path);
+    return local !== '..' && !local.startsWith(`..${sep}`) && !isAbsolute(local) &&
+      !local.split(sep).some((part) => ignored.has(part));
+  });
+}
 
 export async function workspaceThriftFiles(
   folders: readonly string[],
@@ -23,7 +36,7 @@ export async function workspaceThriftFiles(
     for (const entry of entries) {
       const path = join(directory, entry.name);
       if (entry.isDirectory() && !ignored.has(entry.name)) pending.push(path);
-      if ((!entry.isFile() && !entry.isSymbolicLink()) || extname(entry.name).toLowerCase() !== '.thrift') continue;
+      if ((!entry.isFile() && !entry.isSymbolicLink()) || !isThriftFile(entry.name)) continue;
       const uri = pathToFileURL(path).href;
       const key = documentKey(uri);
       if (!files.has(key)) files.set(key, uri);
