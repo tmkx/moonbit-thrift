@@ -566,6 +566,8 @@ test('LSP requires record-shaped values through aliases, containers, and constan
     'exception Failure {}',
     'union Choice { 1: i32 id, 2: string label }',
     'const Alias ORIGINAL = {id: 1}',
+    'typedef list<Alias> Sequence',
+    'const Sequence ORIGINALS = [{id: 1}]',
     'const list<i32> EMPTY_LIST = []',
     'const list<list<i32>> LAYERS = [[8]]',
   ].join('\n');
@@ -590,6 +592,9 @@ test('LSP requires record-shaped values through aliases, containers, and constan
     'const Same MATCH = types.ORIGINAL',
     'const Payload CLASH = types.ORIGINAL',
     'const list<Payload> NOMINAL = [MATCH]',
+    'const list<Payload> WRONG_SEQUENCE = types.ORIGINALS',
+    'const list<list<Payload>> WRONG_NESTED = [types.ORIGINALS]',
+    'const list<list<Same>> SAME_NESTED = [types.ORIGINALS]',
     'typedef types.Choice ChoiceAlias',
     'const list<ChoiceAlias> CHOICES = [{id: 1, "label": "two", "id": 2, typo: 3}, {}, {label: "one"}]',
   ];
@@ -607,6 +612,8 @@ test('LSP requires record-shaped values through aliases, containers, and constan
     ['unresolved-type', 'Missing'],
     ['value-type-mismatch', 'types.ORIGINAL'],
     ['value-type-mismatch', 'MATCH'],
+    ['value-type-mismatch', 'types.ORIGINALS'],
+    ['value-type-mismatch', 'types.ORIGINALS'],
     ['value-type-mismatch', '[]'],
     ['value-type-mismatch', '3'],
     ['value-type-mismatch', '"nope"'],
@@ -1629,6 +1636,8 @@ test('LSP detects only typedef references that participate in an alias cycle', {
     'struct Node { 1: optional list<Leaf> children }',
     'typedef aliases.Remote Cross',
     'typedef Missing Unresolved',
+    'const Nested BASE = []',
+    'const Nested COPY = BASE',
   ];
   const source = lines.join('\n');
   const dependency = 'include "../api.thrift"\ntypedef set<api.Cross> Remote';

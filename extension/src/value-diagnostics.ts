@@ -2,7 +2,7 @@ import type { CancellationToken } from 'vscode-languageserver/node';
 import type { CoreDiagnostic, CoreReference, CoreSymbol, Span, ValueContext, ValueLiteral, ValueType } from './core';
 import type { SemanticDiagnostic } from './diagnostics';
 import { documentRange } from './documents';
-import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
+import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference, type ScopedType } from './navigation';
 
 const integerBits = new Map([['i8', 8n], ['byte', 8n], ['i16', 16n], ['i32', 32n], ['i64', 64n]]);
 
@@ -190,6 +190,29 @@ export class ValueDiagnostics {
     return diagnostics.sort((a, b) => a.span.start - b.span.start);
   }
 
+  private async differentRecords(
+    expected: ScopedType, actual: ScopedType, seen = new Map<ValueType, Set<ValueType>>(),
+  ): Promise<[ResolvedReference, ResolvedReference] | undefined> {
+    const target = expected.declaration;
+    const source = actual.declaration;
+    if (target && source && isRecord(target.symbol) && isRecord(source.symbol) &&
+        (target.scope !== source.scope || target.symbol !== source.symbol)) return [target, source];
+    if (!expected.type.args.length || expected.type.name !== actual.type.name || expected.type.args.length !== actual.type.args.length) return;
+    // Container aliases can revisit the same pair through a cycle or shared subtypes.
+    let peers = seen.get(expected.type);
+    if (!peers) seen.set(expected.type, peers = new Set());
+    if (peers.has(actual.type)) return;
+    peers.add(actual.type);
+    for (const [index, arg] of expected.type.args.entries()) {
+      if (this.cancellation.isCancellationRequested) return;
+      const expectedArg = await this.resolver.resolveType(expected.scope, arg);
+      const actualArg = await this.resolver.resolveType(actual.scope, actual.type.args[index]);
+      if (!expectedArg || !actualArg) continue;
+      const mismatch = await this.differentRecords(expectedArg, actualArg, seen);
+      if (mismatch) return mismatch;
+    }
+  }
+
   async reference(scope: ReferenceScope, ref: CoreReference, value: ResolvedReference): Promise<SemanticDiagnostic | undefined> {
     if (!ref.value_context) return;
     if (value.symbol.kind === 'enum-member') {
@@ -197,15 +220,16 @@ export class ValueDiagnostics {
       return checkEnumMember(ref, value, expected?.declaration);
     }
     if (value.symbol.kind !== 'const' || !value.symbol.value_span) return;
-    const expected = await this.resolver.recordFor(scope, ref.value_context);
-    if (expected) {
-      const actual = (await this.resolver.declaredType(value.scope, value.symbol))?.declaration;
-      if (actual && isRecord(actual.symbol) && (actual.scope !== expected.scope || actual.symbol !== expected.symbol)) {
+    const expected = await this.resolver.expectedType(scope, ref.value_context);
+    if (expected && (expected.type.args.length || isRecord(expected.declaration?.symbol))) {
+      const actual = await this.resolver.declaredType(value.scope, value.symbol);
+      const mismatch = actual && await this.differentRecords(expected, actual);
+      if (mismatch) {
         return {
           code: 'value-type-mismatch',
-          message: `Expected record type '${expected.symbol.name}', but constant '${ref.name}' has a different record type ('${actual.symbol.name}').`,
+          message: `Expected record type '${mismatch[0].symbol.name}', but constant '${ref.name}' has a different record type ('${mismatch[1].symbol.name}').`,
           span: ref.span,
-          relatedInformation: [expected, actual].map(({ scope, symbol }, index) => ({
+          relatedInformation: mismatch.map(({ scope, symbol }, index) => ({
             location: { uri: scope.document.uri, range: documentRange(scope.document, symbol.selection) },
             message: index === 0 ? 'Expected record type is declared here.' : 'Actual record type is declared here.',
           })),

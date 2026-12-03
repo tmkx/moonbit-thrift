@@ -289,7 +289,7 @@ export function enumMemberSpan(ref: CoreReference, symbol: CoreSymbol): Span {
   return { start: ref.span.end - symbol.name.length, end: ref.span.end };
 }
 
-interface ScopedType {
+export interface ScopedType {
   scope: ReferenceScope;
   type: ValueType;
   declaration?: ResolvedReference;
@@ -370,7 +370,7 @@ export class ReferenceResolver {
     return this.prefixTarget(scope, ref.name.slice(0, ref.name.length - imported.name.length - 1));
   }
 
-  private async resolveType(scope: ReferenceScope, type: ValueType): Promise<ScopedType | undefined> {
+  async resolveType(scope: ReferenceScope, type: ValueType): Promise<ScopedType | undefined> {
     const seen = new Set<CoreSymbol>();
     while (!this.cancellation.isCancellationRequested) {
       if (type.args.length || builtinTypes.has(type.name)) return { scope, type };

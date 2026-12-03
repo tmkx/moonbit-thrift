@@ -103,7 +103,7 @@ Constant initializers and field defaults are checked for primitive literal types
 
 Include diagnostics use the same search paths as navigation and refresh when an included file changes on disk or in an unsaved editor. If an include cannot be found, its path is flagged. When a prefix resolves to different files, such as `a/common.thrift` and `b/common.thrift`, diagnostics point to the conflicting paths and link them together. Different spellings that resolve to the same file, such as `types.thrift` and `./types.thrift`, share one destination. Neither issue is repeated on references using the affected prefix.
 
-A record-typed constant cannot be assigned to a different record type, even if the two records have identical fields. Typedefs of the same record remain compatible.
+A record-typed constant cannot be assigned to a different record type, even if the two records have identical fields. This also applies to record types inside lists, sets, and maps. Typedefs of the same record remain compatible.
 
 A `union` member marked `required` gets a warning because union members are implicitly optional. A `union` may give only one member a default value; diagnostics on extra defaults link back to the first one. In a union literal, assigning more than one distinct declared member warns on each extra member and links to the first. Empty literals are allowed.
 
