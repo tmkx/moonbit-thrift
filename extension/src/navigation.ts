@@ -20,12 +20,13 @@ export function fieldKeyNameSpan(document: TextDocument, span: Span): Span {
   return quote === '"' || quote === "'" ? { start: span.start + 1, end: span.end - 1 } : span;
 }
 
-interface ValueTarget {
+interface ReferenceTarget {
   document: TextDocument;
   origin: Span;
   span: Span;
   selection: Span;
   symbol?: CoreSymbol;
+  hover?: HoverContent;
 }
 
 const fileStart = { start: 0, end: 0 };
@@ -36,12 +37,13 @@ export class Navigation {
     private readonly configuredDirectories: (uri: string) => Promise<readonly string[]>,
   ) {}
 
-  private async valueAt(
+  private async referenceAt(
     source: TextDocument, offset: number, directories: readonly string[], cancellation: CancellationToken, splitPrefix: boolean,
-  ): Promise<ValueTarget | null | undefined> {
+  ): Promise<ReferenceTarget | null | undefined> {
     const analysis = this.store.analyze(source);
     const fieldKey = fieldKeyAt(analysis.value_literals, offset);
-    const ref = analysis.references.find((item) => item.kind === 'value' && contains(item.span, offset));
+    // The core handles ordinary type queries, but cannot compare include destinations on disk.
+    const ref = analysis.references.find((item) => (item.kind === 'value' || item.imported?.ambiguous) && contains(item.span, offset));
     if (!fieldKey && !ref) return undefined;
     const resolver = new ReferenceResolver(this.store, (uri) => uri === source.uri ? Promise.resolve(directories) : this.configuredDirectories(uri), cancellation);
     const scope = resolver.scope({ document: source, analysis });
@@ -59,8 +61,8 @@ export class Navigation {
     const imported = ref.imported;
     if (splitPrefix && imported && (typeof target === 'string' || target.span === imported.name_span)) {
       if (contains(imported.prefix_span, offset)) {
-        const included = await resolver.include(scope, imported.path);
-        return included ? { document: included.document, origin: imported.prefix_span, span: fileStart, selection: fileStart } : null;
+        const included = await resolver.importedScope(scope, ref);
+        return typeof included !== 'string' ? { document: included.document, origin: imported.prefix_span, span: fileStart, selection: fileStart } : null;
       }
       if (!contains(imported.name_span, offset)) return null;
     }
@@ -78,7 +80,8 @@ export class Navigation {
     } else if (splitPrefix) {
       origin = target.span;
     }
-    return { document: target.scope.document, origin, span: symbol.span, selection: symbol.selection, symbol };
+    const hover = ref.kind === 'value' ? undefined : findHover(target.scope.analysis, symbol.name, ref.kind) ?? undefined;
+    return { document: target.scope.document, origin, span: symbol.span, selection: symbol.selection, symbol, hover };
   }
 
   private destination(source: TextDocument, path: string | null, directories: readonly string[], cancellation: CancellationToken): Promise<DocumentAnalysis | null> {
@@ -96,7 +99,7 @@ export class Navigation {
     if (cancellation.isCancellationRequested) return [];
     const version = source.version;
     const offset = source.offsetAt(position);
-    const value = await this.valueAt(source, offset, directories, cancellation, true);
+    const value = await this.referenceAt(source, offset, directories, cancellation, true);
     if (value !== undefined) {
       if (!value || !this.store.isCurrent(source, version, cancellation)) return [];
       return [{ originSelectionRange: documentRange(source, value.origin), targetUri: value.document.uri,
@@ -156,13 +159,13 @@ export class Navigation {
     if (cancellation.isCancellationRequested) return null;
     const version = source.version;
     const offset = source.offsetAt(position);
-    const value = await this.valueAt(source, offset, directories, cancellation, false);
+    const value = await this.referenceAt(source, offset, directories, cancellation, false);
     if (value !== undefined) {
       if (!value?.symbol || !this.store.isCurrent(source, version, cancellation)) return null;
       const { symbol } = value;
       const signature = symbol.kind === 'const' ? `const ${symbol.detail} ${symbol.name}`
         : symbol.kind === 'field' ? `${symbol.detail} ${symbol.name}` : symbol.name;
-      return { content: { signature, documentation: symbol.documentation }, range: documentRange(source, value.origin) };
+      return { content: value.hover ?? { signature, documentation: symbol.documentation }, range: documentRange(source, value.origin) };
     }
     const query = queryHover(this.store.analyze(source), offset);
     if (!query) return null;
@@ -185,6 +188,8 @@ export function* referenceEntries(symbols: CoreSymbol[]): Iterable<{ kind: Refer
 }
 
 type IncludeEntry = DocumentAnalysis['analysis']['includes'][number];
+type IncludeTargets = { targets: ReadonlyMap<ReferenceScope, IncludeEntry>; missing: boolean };
+type IncludeTarget = ReferenceScope | 'ambiguous-include' | 'missing-include';
 
 export class ReferenceScope implements DocumentAnalysis {
   private readonly declarations = new Map<string, CoreSymbol>();
@@ -192,6 +197,7 @@ export class ReferenceScope implements DocumentAnalysis {
   private typeReferences?: Map<string, CoreReference>;
   private includeGroups?: ReadonlyMap<string, ReadonlyMap<string, IncludeEntry>>;
   readonly includes = new Map<string, Promise<ReferenceScope | undefined>>();
+  readonly resolvedPrefixes = new Map<string, Promise<IncludeTargets>>();
   directories?: Promise<readonly string[]>;
 
   constructor(readonly document: TextDocument, readonly analysis: DocumentAnalysis['analysis']) {
@@ -216,15 +222,6 @@ export class ReferenceScope implements DocumentAnalysis {
       this.includeGroups = groups;
     }
     return this.includeGroups;
-  }
-
-  hasAmbiguousInclude(name: string): boolean {
-    // Match the longest declared prefix, just like the core's import resolution.
-    for (let dot = name.lastIndexOf('.'); dot > 0; dot = name.lastIndexOf('.', dot - 1)) {
-      const paths = this.includesByPrefix.get(name.slice(0, dot));
-      if (paths) return paths.size > 1;
-    }
-    return false;
   }
 
   typeReference(name: string): CoreReference | undefined {
@@ -316,6 +313,38 @@ export class ReferenceResolver {
     return pending;
   }
 
+  includeTargets(scope: ReferenceScope, prefix: string): Promise<IncludeTargets> {
+    let pending = scope.resolvedPrefixes.get(prefix);
+    if (!pending) {
+      pending = (async () => {
+        const targets = new Map<ReferenceScope, IncludeEntry>();
+        let missing = false;
+        for (const entry of scope.includesByPrefix.get(prefix)?.values() ?? []) {
+          if (this.cancellation.isCancellationRequested) break;
+          const target = await this.include(scope, entry.path);
+          if (!target) missing = true;
+          else if (!targets.has(target)) targets.set(target, entry);
+        }
+        return { targets, missing };
+      })();
+      scope.resolvedPrefixes.set(prefix, pending);
+    }
+    return pending;
+  }
+
+  async prefixTarget(scope: ReferenceScope, prefix: string): Promise<IncludeTarget> {
+    const { targets, missing } = await this.includeTargets(scope, prefix);
+    if (targets.size > 1) return 'ambiguous-include';
+    return (missing ? undefined : targets.keys().next().value) ?? 'missing-include';
+  }
+
+  async importedScope(scope: ReferenceScope, ref: CoreReference): Promise<IncludeTarget> {
+    const imported = ref.imported;
+    if (!imported) return 'missing-include';
+    if (!imported.ambiguous) return await this.include(scope, imported.path) ?? 'missing-include';
+    return this.prefixTarget(scope, ref.name.slice(0, ref.name.length - imported.name.length - 1));
+  }
+
   private async resolveType(scope: ReferenceScope, type: ValueType): Promise<ScopedType | undefined> {
     const seen = new Set<CoreSymbol>();
     while (!this.cancellation.isCancellationRequested) {
@@ -393,9 +422,9 @@ export class ReferenceResolver {
     }
     const local = scope.find(ref.kind, ref.name);
     if (local) return { scope, symbol: local, span: ref.span };
-    if (!ref.imported) return scope.hasAmbiguousInclude(ref.name) ? 'ambiguous-include' : unresolved;
-    const target = await this.include(scope, ref.imported.path);
-    if (!target) return 'missing-include';
+    if (!ref.imported) return unresolved;
+    const target = await this.importedScope(scope, ref);
+    if (typeof target === 'string') return target;
     const symbol = target.find(ref.kind, ref.imported.name);
     return symbol ? { scope: target, symbol, span: ref.imported.name_span } : 'unresolved';
   }

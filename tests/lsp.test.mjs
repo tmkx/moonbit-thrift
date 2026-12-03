@@ -1665,6 +1665,38 @@ test('LSP diagnoses unresolved includes, type and service references, and non-ex
   ]);
 });
 
+test('LSP treats multiple spellings of the same include as one destination', { timeout: 15000 }, async (t) => {
+  const types = '// Main payload.\nstruct Payload {}\nconst i32 COUNT = 42';
+  const root = await fixture(t, { 'api.thrift': '', 'shared/types.thrift': types, 'other/types.thrift': 'struct Payload {}' });
+  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const api = uri('api.thrift');
+  const shared = uri('shared/types.thrift');
+  const source = [
+    'include "shared/types.thrift"', 'include "./shared/types.thrift"', 'include "types.thrift"',
+    `include "${join(root, 'shared/types.thrift').replaceAll('\\', '/')}"`,
+    'struct Api { 1: types.Payload payload }', 'const i32 TOTAL = types.COUNT',
+  ].join('\n');
+  const { connection, diagnostics } = await startServer(t, {
+    rootUri: pathToFileURL(root).href, initializationOptions: { includePaths: ['shared'] },
+  });
+  await open(connection, api, source);
+  const codes = async (version) => (await diagnostics((event) => event.uri === api && event.version === version)).diagnostics.map((item) => item.code);
+  assert.deepEqual(await codes(1), []);
+  assertTarget(await definition(connection, api, source, 'types.Payload', 'types.'.length), shared, types, 'Payload');
+  assertTarget(await definition(connection, api, source, 'types.COUNT', 'types.'.length), shared, types, 'COUNT');
+  assert.equal((await definition(connection, api, source, 'types.Payload'))[0].targetUri, shared);
+  assert.match((await hover(connection, api, source, 'types.Payload')).contents.value, /Main payload/);
+  assert.deepEqual((await completion(connection, api, source, 'types.Payload', 'types.Pa'.length)).map((item) => item.label), ['types.Payload']);
+  const plan = await connection.sendRequest('workspace/willRenameFiles', { files: [{ oldUri: shared, newUri: uri('shared/model.thrift') }] });
+  const rewritten = TextDocument.applyEdits(TextDocument.create(api, 'thrift', 1, source), plan.changes[api]);
+  assert.equal(rewritten, source.replaceAll('types.thrift', 'model.thrift').replaceAll('types.Payload', 'model.Payload').replaceAll('types.COUNT', 'model.COUNT'));
+
+  const edited = `include "other/types.thrift"\n${source}`;
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri: api, version: 2 }, contentChanges: [{ text: edited }] });
+  assert.deepEqual(await codes(2), ['ambiguous-include-prefix', 'ambiguous-include-prefix']);
+  assert.deepEqual(await definition(connection, api, edited, 'types.Payload', 'types.'.length), []);
+});
+
 test('LSP points ambiguous include prefixes at their paths instead of at their uses', { timeout: 15000 }, async (t) => {
   const lines = [
     'include "a/common.thrift"',

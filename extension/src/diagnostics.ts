@@ -166,8 +166,10 @@ export async function validateReferences(
   }
   for (const [prefix, paths] of root.includesByPrefix) {
     if (paths.size < 2) continue;
-    const [first, second] = paths.values();
-    for (const entry of paths.values()) {
+    const { targets } = await resolver.includeTargets(root, prefix);
+    if (targets.size < 2) continue;
+    const [first, second] = targets.values();
+    for (const entry of targets.values()) {
       if (cancellation.isCancellationRequested) return [];
       const other = entry === first ? second : first;
       diagnostics.push({

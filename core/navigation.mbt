@@ -148,7 +148,10 @@ fn navigation_query(
         target: Some(target),
       })
     }
-    guard reference.imported is Some(imported) else { return None }
+    guard reference.imported is Some(imported) &&
+      imported.ambiguous != Some(true) else {
+      return None
+    }
     let origin = if !split_imported {
       reference.span
     } else if imported.prefix_span.contains(offset) {
@@ -252,8 +255,7 @@ fn imported_reference(
       }
     }
   }
-  if !ambiguous &&
-    best is Some(include_) &&
+  if best is Some(include_) &&
     imported_spans(source, reference, prefix_length - 1)
     is Some((prefix_span, name_span)) {
     Some({
@@ -261,6 +263,11 @@ fn imported_reference(
       name: name[prefix_length:].to_owned(),
       prefix_span,
       name_span,
+      ambiguous: if ambiguous {
+        Some(true)
+      } else {
+        None
+      },
     })
   } else {
     None

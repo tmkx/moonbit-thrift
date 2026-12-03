@@ -36,14 +36,13 @@ export async function quickFixes(
     const start = document.offsetAt(diagnostic.range.start);
     const end = document.offsetAt(diagnostic.range.end);
     const ref = scope.referenceStartingAt(start);
-    if (!ref || ref.span.end !== end || diagnostic.code !== `unresolved-${ref.kind}` || scope.find(ref.kind, ref.name) || scope.hasAmbiguousInclude(ref.name)) continue;
+    if (!ref || ref.span.end !== end || diagnostic.code !== `unresolved-${ref.kind}` || scope.find(ref.kind, ref.name)) continue;
+    const createIn = ref.imported ? await resolver.importedScope(scope, ref) : scope;
+    if (typeof createIn === 'string') continue;
     const isThrow = analysis.symbols.some((symbol) => symbol.kind === 'service' && symbol.children.some((method) =>
       method.children.some((field) => field.kind === 'throw' && field.type_span?.start === start)));
     const declaration = ref.kind === 'service' ? 'service' : isThrow ? 'exception' : 'struct';
     const candidates: CodeAction[] = [];
-    const createIn = ref.imported
-      ? await resolver.include(scope, ref.imported.path)
-      : scope;
     const name = ref.imported?.name ?? ref.name;
     const action = (title: string, target: DocumentAnalysis, edits: TextEdit[]): CodeAction => ({
       title, kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], edit: { changes: { [target.document.uri]: edits } },
@@ -51,12 +50,11 @@ export async function quickFixes(
     if (!ref.imported && document.uri.startsWith('file:')) {
       const qualified = ref.name.includes('.');
       // Prefer an already included declaration before scanning the workspace for another file.
-      for (const entry of analysis.includes) {
-        if (qualified || !includePrefix.test(entry.prefix)) continue;
-        if (analysis.includes.some((other) => other.prefix === entry.prefix && other.path !== entry.path)) continue;
-        const target = await resolver.include(scope, entry.path);
-        if (canUse(target?.find(ref.kind, ref.name), isThrow)) {
-          const qualifiedName = `${entry.prefix}.${ref.name}`;
+      for (const prefix of scope.includesByPrefix.keys()) {
+        if (qualified || !includePrefix.test(prefix)) continue;
+        const target = await resolver.prefixTarget(scope, prefix);
+        if (typeof target !== 'string' && canUse(target.find(ref.kind, ref.name), isThrow)) {
+          const qualifiedName = `${prefix}.${ref.name}`;
           if (!scope.find(ref.kind, qualifiedName) && !candidates.some((item) => item.title === `Use '${qualifiedName}'`)) {
             candidates.push(action(`Use '${qualifiedName}'`, source, [edit(source, ref.span, qualifiedName)]));
           }

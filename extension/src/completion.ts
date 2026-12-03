@@ -120,15 +120,13 @@ export async function complete(
     }
   }
   addSymbols(analysis.symbols);
-  for (const [name, paths] of scope.includesByPrefix) {
-    if (paths.size !== 1) continue;
-    const path = paths.keys().next().value;
+  for (const name of scope.includesByPrefix.keys()) {
     const qualifier = `${name}.`;
     const candidate = qualifier.toLowerCase();
-    if (!path || (!candidate.startsWith(prefix) && !prefix.startsWith(candidate))) continue;
-    const target = await resolver.include(scope, path);
+    if (!candidate.startsWith(prefix) && !prefix.startsWith(candidate)) continue;
+    const target = await resolver.prefixTarget(scope, name);
     if (cancellation.isCancellationRequested) return [];
-    if (target) addSymbols(target.analysis.symbols, qualifier);
+    if (typeof target !== 'string') addSymbols(target.analysis.symbols, qualifier);
   }
   return [...items.values()];
 }

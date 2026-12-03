@@ -43,7 +43,7 @@ export interface CoreReference {
   name: string;
   kind: ReferenceKind;
   span: Span;
-  imported?: { path: string; name: string; prefix_span: Span; name_span: Span } | null;
+  imported?: { path: string; name: string; prefix_span: Span; name_span: Span; ambiguous?: boolean } | null;
   value_context?: ValueContext | null;
   value_qualifier?: Span | null;
   annotation?: boolean;

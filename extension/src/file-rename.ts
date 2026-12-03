@@ -140,7 +140,7 @@ export async function planFileRename(
       directories ??= resolver.includePathsFor(scope, sourceUri);
       return afterRename(sourceUri, path, await directories);
     };
-    const updated = new Map<string, { path: string; prefix: string }>();
+    const updated = new Map<string, { path: string; prefix: string; target: string }>();
     const prefixChanges = new Map<string, { old: string; next: string }>();
     const changes: TextEdit[] = [];
     for (const include of analysis.includes) {
@@ -172,15 +172,19 @@ export async function planFileRename(
       const quote = document.getText()[include.span.start - 1];
       changes.push({ range: documentRange(document, include.span), newText: escapeIncludePath(path, quote) });
       const prefix = prefixFor(path);
-      updated.set(include.path, { path, prefix });
+      updated.set(include.path, { path, prefix, target: expected });
       if (prefix !== include.prefix) prefixChanges.set(include.path, { old: include.prefix, next: prefix });
     }
     for (const [original, { next }] of prefixChanges) {
-      const path = updated.get(original)!.path;
-      if (analysis.includes.some((entry) => {
-        const final = updated.get(entry.path) ?? entry;
-        return final.path !== path && (final.prefix === next || final.prefix.startsWith(`${next}.`) || next.startsWith(`${final.prefix}.`));
-      })) return { conflict: `include prefix '${next}' conflicts with another include in '${document.uri}'` };
+      const changed = updated.get(original)!;
+      for (const entry of analysis.includes) {
+        const rewrite = updated.get(entry.path);
+        const final = rewrite ?? entry;
+        if (final.path === changed.path || !(final.prefix === next || final.prefix.startsWith(`${next}.`) || next.startsWith(`${final.prefix}.`))) continue;
+        if ((rewrite?.target ?? await resolveAfter(final.path)) !== changed.target) {
+          return { conflict: `include prefix '${next}' conflicts with another include in '${document.uri}'` };
+        }
+      }
     }
     for (const ref of analysis.references) {
       if (cancellation.isCancellationRequested) return;

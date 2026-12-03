@@ -62,6 +62,7 @@ pub(all) struct ImportedReference {
   name : String
   prefix_span : Span
   name_span : Span
+  ambiguous : Bool?
 }
 
 ///|
