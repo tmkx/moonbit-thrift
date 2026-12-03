@@ -399,11 +399,15 @@ test('LSP checks resolved enum member ownership and preserves integer compatibil
     'const types.State FROM_INTEGER = WIDE',
     'struct Bounds { 1: types.State state = -2147483649 }',
     'const list<types.State> FIT = [-2147483648, 2147483647]',
+    'const i8 SMALL = types.Mode.BIG',
+    'const list<i16> SMALL_LIST = [types.Mode.LOW]',
+    'const i16 WIDE_ENOUGH = types.Mode.BIG',
+    'const i8 INDIRECT = WIDE_ENOUGH',
   ];
   const source = lines.join('\r\n');
   const root = await fixture(t, {
     'api.thrift': source,
-    'types.thrift': 'enum Mode { READY = 1 }\ntypedef Mode State\nconst Mode DEFAULT = READY\nsenum Flavor { "vanilla" }',
+    'types.thrift': 'enum Mode { READY = 1, BIG = 128, LOW = -32769 }\ntypedef Mode State\nconst Mode DEFAULT = READY\nsenum Flavor { "vanilla" }',
     'other.thrift': 'enum Mode { READY = 1, OFF = 2 }\nconst Mode DEFAULT = OFF\nconst string TEXT = "READY"',
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
@@ -420,6 +424,9 @@ test('LSP checks resolved enum member ownership and preserves integer compatibil
     ['value-type-mismatch', 15, 'other.Mode.OFF'],
     ['value-type-mismatch', 16, 'NUMERIC'],
     ['integer-out-of-range', 20, 'WIDE'],
+    ['integer-out-of-range', 23, 'types.Mode.BIG'],
+    ['integer-out-of-range', 24, 'types.Mode.LOW'],
+    ['integer-out-of-range', 26, 'WIDE_ENOUGH'],
     ['value-type-mismatch', 6, '"READY"'],
     ['value-type-mismatch', 7, '3.5'],
     ['integer-out-of-range', 18, '+0x80000000'],

@@ -37,6 +37,11 @@ function checkEnumMember(ref: CoreReference, value: ResolvedReference, expected?
   } else if (isRecord(declaration?.symbol) || (!declaration && (type.args.length || ['string', 'binary', 'uuid'].includes(type.name)))) {
     return { code: 'value-type-mismatch', message: `Expected a ${displayType(type)} value, got enum member '${ref.name}'.`, span: ref.span };
   }
+  const bits = declaration ? undefined : integerBits.get(type.name);
+  const number = value.symbol.enum_value;
+  if (bits !== undefined && number != null && !fitsInteger(BigInt(number), bits)) {
+    return { code: 'integer-out-of-range', message: `Enum member '${ref.name}' is out of range for ${type.name}.`, span: ref.span };
+  }
 }
 
 function checkable(symbol?: CoreSymbol): boolean {
