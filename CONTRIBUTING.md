@@ -82,7 +82,7 @@ VS Code extension (TypeScript)
 
 `hoverQuery(analysisJson, offset)` identifies a declaration or type reference and returns its signature and documentation, or a query for an included file. `hoverTarget(symbolsJson, name, kind)` resolves that query to the target declaration's hover content. Both functions return a JSON object or `null`. The TypeScript layer formats the content as Markdown or plaintext according to client capabilities.
 
-Internal syntax trees and enums stay within the MoonBit core. Integer literals, including 64-bit values, are retained as source tokens without conversion to JavaScript numbers.
+Internal syntax trees and enums stay within the MoonBit core. Integer literals, including 64-bit values, are retained as source tokens without conversion to JavaScript numbers. Type-family comparison in the shared resolver is used by container diagnostics; numeric value and range checks remain in the value validator.
 
 Field names use a separate parser rule matching Apache Thrift's `FieldName` keyword alternatives. Names such as `namespace`, `struct`, and `required` are valid in that context. Declaration names, type names, and annotation keys retain their own keyword restrictions. Recovery recognizes a following record or service declaration so a missing field name does not consume that declaration's keyword.
 

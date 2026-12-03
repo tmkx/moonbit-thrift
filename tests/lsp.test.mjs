@@ -581,6 +581,42 @@ test('LSP checks the actual value of referenced constants across includes', { ti
   assert.deepEqual(observed((await updated).diagnostics), [['value-type-mismatch', 'bridge.TEXT'], ['cyclic-constant', 'CYCLIC']]);
 });
 
+test('LSP checks declared container types even for empty referenced values', { timeout: 15000 }, async (t) => {
+  const values = [
+    'enum A { READY }', 'enum B { READY }',
+    'const list<i32> INTS = []', 'const list<i32> ALIAS = INTS',
+    'typedef list<A> Modes', 'const Modes ENUMS = []',
+    'const list<i32> SMALL = [7]',
+  ].join('\n');
+  const source = [
+    'include "values.thrift"',
+    'const list<string> TEXT = values.INTS',
+    'struct Item { 1: list<string> names = values.INTS, 2: list<values.B> modes = values.ENUMS }',
+    'const list<values.B> FOREIGN = values.ENUMS',
+    'const list<list<string>> NESTED = [values.INTS]',
+    'const list<list<i32>> VALID = [values.INTS]',
+    'const list<i8> NARROW = values.SMALL',
+    'const list<string> INDIRECT = values.ALIAS',
+    'const list<string> NO_ECHO = TEXT',
+    'const map<string, list<values.B>> DEEP = {"key": values.ENUMS}',
+  ].join('\r\n');
+  const root = await fixture(t, { 'api.thrift': source, 'values.thrift': values });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t);
+  await open(connection, uri, source);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
+  assert.deepEqual(found.map(({ code, range }) => [code, document.getText(range)]), [
+    ['value-type-mismatch', 'values.INTS'], ['value-type-mismatch', 'values.INTS'],
+    ['value-type-mismatch', 'values.ENUMS'], ['value-type-mismatch', 'values.ENUMS'],
+    ['value-type-mismatch', 'values.INTS'], ['value-type-mismatch', 'values.ALIAS'],
+    ['value-type-mismatch', 'values.ENUMS'],
+  ]);
+  const refreshed = nextDiagnostics((item) => item.uri === uri && item.diagnostics.length === 4);
+  await open(connection, pathToFileURL(join(root, 'values.thrift')).href, values.replace('const Modes ENUMS', 'const list<B> ENUMS'));
+  assert.equal((await refreshed).diagnostics.length, 4);
+});
+
 test('LSP checks, completes, and navigates record keys without treating map keys as fields', { timeout: 15000 }, async (t) => {
   const types = [
     'enum Mode { READY = 1 }',

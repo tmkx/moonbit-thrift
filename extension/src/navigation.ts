@@ -295,6 +295,51 @@ export interface ScopedType {
   declaration?: ResolvedReference;
 }
 
+// Compare known type families; numeric conversions still depend on the actual
+// constant value and its range. Unknown or cyclic types stay unverified.
+export async function compatibleTypes(
+  resolver: ReferenceResolver, expected: ScopedType, actual: ScopedType,
+  seen = new Map<ValueType, Set<ValueType>>(),
+): Promise<boolean | undefined> {
+  const left = expected.declaration?.symbol;
+  const right = actual.declaration?.symbol;
+  if (isRecord(left) || isRecord(right)) return left === right && expected.scope === actual.scope;
+  if (left?.kind === 'enum' && left.detail !== 'senum' && right?.kind === 'enum' && right.detail !== 'senum') {
+    return left === right && expected.scope === actual.scope;
+  }
+  const family = (type: ScopedType): string | undefined => {
+    const symbol = type.declaration?.symbol;
+    if (symbol?.kind === 'enum') return symbol.detail === 'senum' ? 'text' : 'number';
+    if (symbol) return;
+    const name = type.type.name;
+    if (['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'double'].includes(name)) return 'number';
+    if (['string', 'binary', 'uuid'].includes(name)) return 'text';
+    if (name === 'list' || name === 'set' || name === 'slist') return 'sequence';
+    if (name === 'map') return 'map';
+  };
+  const expectedFamily = family(expected);
+  const actualFamily = family(actual);
+  if (!expectedFamily || !actualFamily) return;
+  if (expectedFamily !== actualFamily) return false;
+  const args = (type: ValueType) => type.name === 'slist' ? [{ name: 'string', args: [] }] : type.args;
+  const expectedArgs = args(expected.type);
+  const actualArgs = args(actual.type);
+  if (expectedArgs.length !== actualArgs.length) return false;
+  let peers = seen.get(expected.type);
+  if (!peers) seen.set(expected.type, peers = new Set());
+  if (peers.has(actual.type) || seen.size >= 128) return;
+  peers.add(actual.type);
+  let known = true;
+  for (const [index, arg] of expectedArgs.entries()) {
+    const left = await resolver.resolveType(expected.scope, arg);
+    const right = await resolver.resolveType(actual.scope, actualArgs[index]);
+    const result = left && right ? await compatibleTypes(resolver, left, right, seen) : undefined;
+    if (result === false) return false;
+    if (result === undefined) known = false;
+  }
+  return known ? true : undefined;
+}
+
 const builtinTypes = new Set(['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'double', 'string', 'binary', 'uuid', 'slist']);
 
 // One operation sees the same document snapshot and include resolution throughout.

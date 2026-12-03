@@ -2,7 +2,7 @@ import type { CancellationToken } from 'vscode-languageserver/node';
 import type { CoreDiagnostic, CoreReference, CoreSymbol, Span, ValueContext, ValueLiteral, ValueType } from './core';
 import type { SemanticDiagnostic } from './diagnostics';
 import { documentRange } from './documents';
-import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference, type ScopedType } from './navigation';
+import { compatibleTypes, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference, type ScopedType } from './navigation';
 
 const integerBits = new Map([['i8', 8n], ['byte', 8n], ['i16', 16n], ['i32', 32n], ['i64', 64n]]);
 const enumBits = 32n;
@@ -265,7 +265,7 @@ export class ValueDiagnostics {
     if (value.symbol.kind === 'enum-member') {
       return checkEnumMember(ref, value, await this.resolver.expectedType(scope, ref.value_context));
     }
-    if (value.symbol.kind !== 'const' || !value.symbol.value_span) return;
+    if (value.symbol.kind !== 'const' || !value.symbol.value_span || hasSyntaxError(value.scope, value.symbol.value_span)) return;
     const expected = await this.resolver.expectedType(scope, ref.value_context);
     if (expected && (expected.type.args.length || isRecord(expected.declaration?.symbol))) {
       const actual = await this.resolver.declaredType(value.scope, value.symbol);
@@ -280,6 +280,10 @@ export class ValueDiagnostics {
             message: index === 0 ? 'Expected record type is declared here.' : 'Actual record type is declared here.',
           })),
         };
+      }
+      if (actual && expected.type.args.length && await compatibleTypes(this.resolver, expected, actual) === false) {
+        return { code: 'value-type-mismatch', span: ref.span,
+          message: `Expected ${displayType(expected.type)}, but constant '${ref.name}' has incompatible type ${displayType(actual.type)}.` };
       }
     }
     const active = new Set<CoreSymbol>();
@@ -311,6 +315,17 @@ export class ValueDiagnostics {
           const resolved = 'reference' in entry ? await this.resolver.resolve(scope, entry.reference) : undefined;
           if (typeof resolved === 'string') continue;
           if (resolved?.symbol.kind === 'const') {
+            const actual = await this.resolver.declaredType(resolved.scope, resolved.symbol);
+            if (actual && expected.type.args.length && await compatibleTypes(this.resolver, expected, actual) === false) {
+              let valid = true;
+              for (const origin of origins) {
+                const original = await this.resolver.expectedType(origin.scope, origin.context);
+                if (!original || await compatibleTypes(this.resolver, original, actual) !== true) { valid = false; break; }
+              }
+              if (valid) return { code: 'value-type-mismatch', span: entry.span,
+                message: `Expected ${displayType(expected.type)}, got constant '${resolved.symbol.name}' with type ${displayType(actual.type)}.` };
+              continue;
+            }
             const problem = await visit(resolved, target, origins);
             if (problem) return problem;
             continue;
