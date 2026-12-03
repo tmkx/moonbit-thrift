@@ -98,6 +98,7 @@ exports.run = async () => {
     await waitUntil(() => vscode.languages.getDiagnostics(service.uri).length === 0, 'The dependent file diagnostic did not clear after reverting the include.');
     const workspaceSymbols = (name) => vscode.commands.executeCommand('vscode.executeWorkspaceSymbolProvider', name);
     assert.ok((await workspaceSymbols('Resp')).some((symbol) => symbol.name === 'Resp'));
+    assert.ok((await workspaceSymbols('execute')).some((symbol) => symbol.name === 'execute' && symbol.containerName === 'Api'));
     await writeFile(join(directory, 'watched.thrift'), 'struct WatcherDiscovered {}');
     await waitUntil(async () => (await workspaceSymbols('WatcherDiscovered')).some((symbol) => symbol.name === 'WatcherDiscovered'),
       'VS Code did not refresh the workspace index after a disk file was added.');

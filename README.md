@@ -109,7 +109,7 @@ A `union` member marked `required` gets a warning because union members are impl
 
 ## Workspace Symbols
 
-Use **Go to Symbol in Workspace** to find top-level Thrift declarations, even in files you have not opened. The search includes all workspace folders and open Thrift buffers. Open buffers take precedence over disk content, and new searches pick up file additions, edits, and deletions.
+Use **Go to Symbol in Workspace** to find Thrift declarations, fields, enum members, RPC methods, parameters, and `throws` entries, even in files you have not opened. Child symbols display their containing declaration. The search includes all workspace folders and open Thrift buffers. Open buffers take precedence over disk content, and new searches pick up file additions, edits, and deletions.
 
 ## Find References and Rename
 

@@ -848,7 +848,7 @@ test('LSP completes unimported types and parent services with include edits', { 
 test('LSP workspace symbols search unopened files and refresh disk and editor changes', { timeout: 15000 }, async (t) => {
   const root = await fixture(t, {
     'one/first.thrift': 'namespace go example\nstruct CustomerProfile {}',
-    'two/second.thrift': 'service CustomerService { void hiddenMethod() }',
+    'two/second.thrift': 'service CustomerService { void hiddenMethod(1: i32 input) }',
     'one/node_modules/vendor/ignored.thrift': 'struct CustomerIgnored {}',
   });
   const one = pathToFileURL(join(root, 'one')).href;
@@ -860,7 +860,10 @@ test('LSP workspace symbols search unopened files and refresh disk and editor ch
   const found = await search('cstmer');
   assert.deepEqual(found.map(({ name }) => name), ['CustomerProfile', 'CustomerService']);
   assert.deepEqual(found[0].location, { uri: firstUri, range: { start: { line: 1, character: 7 }, end: { line: 1, character: 22 } } });
-  assert.deepEqual(await search('hiddenMethod'), []);
+  const [method] = await search('hiddenMethod');
+  assert.deepEqual([method.name, method.kind, method.containerName], ['hiddenMethod', 6, 'CustomerService']);
+  const [parameter] = await search('input');
+  assert.deepEqual([parameter.name, parameter.kind, parameter.containerName], ['input', 13, 'hiddenMethod']);
   await writeFile(first, 'struct CustomerDisk {}');
   assert.deepEqual((await search('customer')).map(({ name }) => name), ['CustomerDisk', 'CustomerService']);
   await open(connection, firstUri, 'struct CustomerUnsaved {}');
@@ -869,6 +872,7 @@ test('LSP workspace symbols search unopened files and refresh disk and editor ch
   await unlink(first);
   await writeFile(join(root, 'one', 'new.thrift'), 'enum CustomerStatus { ACTIVE }');
   assert.deepEqual((await search('customer')).map(({ name }) => name), ['CustomerService', 'CustomerStatus']);
+  assert.deepEqual((await search('ACTIVE')).map(({ name, containerName }) => [name, containerName]), [['ACTIVE', 'CustomerStatus']]);
 });
 
 test('LSP reuses the workspace index and refreshes watched files and moved directories', { timeout: 15000 }, async (t) => {

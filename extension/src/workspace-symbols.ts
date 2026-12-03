@@ -39,10 +39,15 @@ export function documentSymbols({ document, analysis }: DocumentAnalysis): Docum
 }
 
 function indexing({ document, analysis }: DocumentAnalysis): SymbolInformation[] {
-  return analysis.symbols.flatMap((symbol) => {
-    if (symbol.kind === 'include' || symbol.kind === 'namespace' || symbol.name === '<missing>') return [];
-    return [{ name: symbol.name, kind: symbolKinds[symbol.kind], location: { uri: document.uri, range: documentRange(document, symbol.selection) } }];
-  });
+  const result: SymbolInformation[] = [];
+  function add(symbol: CoreSymbol, containerName?: string): void {
+    if (symbol.kind === 'include' || symbol.kind === 'namespace' || symbol.name === '<missing>') return;
+    result.push({ name: symbol.name, kind: symbolKinds[symbol.kind], containerName,
+      location: { uri: document.uri, range: documentRange(document, symbol.selection) } });
+    for (const child of symbol.children) add(child, symbol.name);
+  }
+  for (const symbol of analysis.symbols) add(symbol);
+  return result;
 }
 
 function matches(name: string, query: string): boolean {

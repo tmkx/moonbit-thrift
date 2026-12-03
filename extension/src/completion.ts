@@ -168,7 +168,7 @@ export async function completeImports(
     if (cancellation.isCancellationRequested) return [];
     const kind = importable.get(symbol.kind);
     const uri = symbol.location.uri;
-    if (kind === undefined || (referenceKind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
+    if (kind === undefined || symbol.containerName !== undefined || (referenceKind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
         documentKey(uri) === documentKey(document.uri) || !symbol.name.toLowerCase().startsWith(needle)) continue;
     const path = fileURLToPath(uri);
     const alias = basename(path, '.thrift');
