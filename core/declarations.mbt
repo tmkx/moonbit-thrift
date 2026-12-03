@@ -54,7 +54,14 @@ fn Parser::field(
   let required_span = if self.take("required") {
     Some(required)
   } else {
-    ignore(self.take("optional"))
+    if self.take("optional") && kind == Parameter && self.check_semantics {
+      self.diagnostics.push({
+        code: "optional-rpc-parameter",
+        message: "The optional keyword is ignored for RPC parameters.",
+        span: required,
+        severity: Some("warning"),
+      })
+    }
     None
   }
   let (type_, type_span) = if kind == Throw {

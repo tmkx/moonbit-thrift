@@ -12,7 +12,7 @@ function edit({ document }: DocumentAnalysis, span: Span, newText: string): Text
 
 export function isFixableDiagnostic(diagnostic: Diagnostic): boolean {
   return diagnostic.source === 'moonbit-thrift' && (diagnostic.code === 'unresolved-type' || diagnostic.code === 'unresolved-service' ||
-    diagnostic.code === 'unresolved-value');
+    diagnostic.code === 'unresolved-value' || diagnostic.code === 'optional-rpc-parameter');
 }
 
 export async function quickFixes(
@@ -32,6 +32,15 @@ export async function quickFixes(
     if (!isFixableDiagnostic(diagnostic)) continue;
     const start = document.offsetAt(diagnostic.range.start);
     const end = document.offsetAt(diagnostic.range.end);
+    if (diagnostic.code === 'optional-rpc-parameter') {
+      if (!analysis.diagnostics.some((item) => item.code === diagnostic.code && item.span.start === start && item.span.end === end)) continue;
+      const text = document.getText();
+      let removeEnd = end;
+      while (text[removeEnd] === ' ' || text[removeEnd] === '\t') removeEnd++;
+      actions.push({ title: 'Remove ignored optional keyword', kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
+        edit: { changes: { [document.uri]: [edit(source, { start, end: removeEnd }, '')] } } });
+      continue;
+    }
     const ref = scope.referenceStartingAt(start);
     if (!ref || ref.span.end !== end || diagnostic.code !== `unresolved-${ref.kind}` || scope.find(ref.kind, ref.name)) continue;
     const createIn = ref.imported ? await resolver.importedScope(scope, ref) : scope;

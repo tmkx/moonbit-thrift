@@ -209,13 +209,13 @@ async function completion(connection, uri, source, needle, shift = 0) {
   return connection.sendRequest('textDocument/completion', { textDocument: { uri }, position: point });
 }
 
-test('LSP checks implicit field IDs', { timeout: 15000 }, async (t) => {
+test('LSP checks implicit field IDs and fixes ignored optional RPC parameters', { timeout: 15000 }, async (t) => {
   const source = [
     'exception Failure {}',
     'struct Item { string first, 1: i32 collision, 32767: i32 high, string overflow }',
     'union Choice { i32 first, 1: i32 collision }',
     'exception Clash { string first, 1: string collision }',
-    'service Api { void run(i32 first, 1: i32 collision) throws (Failure first, 1: Failure collision) }',
+    'service Api { void run(i32 first, 1: i32 collision, optional /* retain */ string argument) throws (Failure first, 1: Failure collision) }',
     'struct Ordinary { 1: optional string name }',
   ].join('\r\n');
   const uri = 'untitled:implicit-fields';
@@ -226,8 +226,16 @@ test('LSP checks implicit field IDs', { timeout: 15000 }, async (t) => {
   assert.deepEqual(found.map(({ code, severity, range }) => [code, severity, document.getText(range)]), [
     ['duplicate-field-id', 1, '1'], ['field-id-out-of-range', 2, 'overflow'],
     ['duplicate-field-id', 1, '1'], ['duplicate-field-id', 1, '1'], ['duplicate-field-id', 1, '1'],
-    ['duplicate-field-id', 1, '1'],
+    ['optional-rpc-parameter', 2, 'optional'], ['duplicate-field-id', 1, '1'],
   ]);
+  const warning = found.find(({ code }) => code === 'optional-rpc-parameter');
+  const [fix] = await connection.sendRequest('textDocument/codeAction', { textDocument: { uri }, range: warning.range, context: { diagnostics: [warning], only: ['quickfix'] } });
+  assert.equal(fix.isPreferred, true);
+  const updated = TextDocument.applyEdits(document, fix.edit.changes[uri]);
+  assert.equal(updated, source.replace('optional /* retain */', '/* retain */'));
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: updated }] });
+  assert.ok((await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics.every(({ code }) => code !== 'optional-rpc-parameter'));
+  assert.deepEqual(await connection.sendRequest('textDocument/codeAction', { textDocument: { uri }, range: warning.range, context: { diagnostics: [warning] } }), []);
 });
 
 test('LSP completes local and included types and filters service inheritance candidates', { timeout: 15000 }, async (t) => {
