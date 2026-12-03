@@ -344,7 +344,11 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             self.identifier()
           }
           let has_value = !string_enum && self.take("=")
-          let literal = if has_value { self.integer() } else { None }
+          let literal = if has_value {
+            self.integer(allow_octal=true)
+          } else {
+            None
+          }
           let mut enum_value = None
           if entry.text != "<missing>" {
             self.check_name(

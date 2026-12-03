@@ -8,7 +8,7 @@ A VS Code extension for Thrift, with its core language logic written in MoonBit.
 - Supports primitive types, nested containers, field defaults, method parameters, `throws`, `extends`, `oneway`, and traditional annotations.
 - Highlights service method names, including signatures with qualified return types, nested containers, multiline declarations, and RPC annotations.
 - Uses consistent custom type highlighting for return types, parameters, record fields, and nested container types.
-- Handles all three comment styles, single- and double-quoted strings, floating-point numbers, hexadecimal integers, and legacy `cpp_type` / XSD syntax.
+- Handles all three comment styles, single- and double-quoted strings, floating-point numbers, hexadecimal integers, and legacy `cpp_type` / XSD syntax. For thriftgo compatibility, it also recognizes explicit `0o` octal constants and enum values, but not octal field IDs; a leading zero alone does not change the decimal radix.
 - Recovers from incomplete code to preserve subsequent fields and declarations in the outline where possible.
 - Flags duplicates, missing includes, unresolved type and service references, and non-exception types in `throws` as you edit.
 - Uses UTF-16 source ranges, with support for Chinese text, emoji, BOM, and CRLF.

@@ -252,7 +252,10 @@ fn Parser::separator(self : Parser) -> Unit {
 }
 
 ///|
-fn Parser::integer(self : Parser) -> IntegerLiteral? {
+fn Parser::integer(
+  self : Parser,
+  allow_octal~ : Bool = false,
+) -> IntegerLiteral? {
   let start = self.current().span.start
   let negative = self.take("-")
   if !negative {
@@ -264,9 +267,25 @@ fn Parser::integer(self : Parser) -> IntegerLiteral? {
     return None
   }
   ignore(self.bump())
-  let hex = token.text.has_prefix("0x") || token.text.has_prefix("0X")
-  if hex {
-    // The lexer already reports a hexadecimal prefix with no digits.
+  let span = { start, end: token.span.end, }
+  let radix = if token.text.has_prefix("0x") || token.text.has_prefix("0X") {
+    16
+  } else if token.text.has_prefix("0o") {
+    if !allow_octal {
+      self.diagnostics.push({
+        code: "expected-integer",
+        message: "Octal literals are not supported for field IDs.",
+        span,
+        severity: None,
+      })
+      return None
+    }
+    8
+  } else {
+    10
+  }
+  if radix != 10 {
+    // The lexer already reports a radix prefix with no digits.
     if token.text.length() == 2 {
       return None
     }
@@ -281,12 +300,7 @@ fn Parser::integer(self : Parser) -> IntegerLiteral? {
     })
     return None
   }
-  Some({
-    text: token.text,
-    negative,
-    hex,
-    span: { start, end: token.span.end, },
-  })
+  Some({ text: token.text, negative, radix, span, })
 }
 
 ///|

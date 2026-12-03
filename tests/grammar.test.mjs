@@ -136,7 +136,7 @@ test('TextMate highlights const and typedef declarations without consuming their
     '    list<thread.Req>> ByTopic',
     'typedef thread.Resp Response',
     'const double SCALE = 1e3',
-    'const map<i32, thread.Req> REQUESTS = {0x2A: VALUE}',
+    'const map<i32, thread.Req> REQUESTS = {0x2A: VALUE, 0o17: VALUE}',
     'typedef i32',
     'struct Following {}',
   ].join('\n');
@@ -146,6 +146,7 @@ test('TextMate highlights const and typedef declarations without consuming their
   for (const needle of ['thread.Req>>', 'thread.Resp Response', 'thread.Req> REQUESTS']) assert.ok(scopesAt(source, needle).includes('entity.name.type.thrift'));
   assert.ok(scopesAt(source, '1e3').includes('constant.numeric.thrift'));
   assert.ok(scopesAt(source, '0x2A').includes('constant.numeric.thrift'));
+  assert.ok(scopesAt(source, '0o17').includes('constant.numeric.thrift'));
   assert.ok(!scopesAt(source, 'VALUE').includes('variable.other.constant.thrift'));
   assert.ok(scopesAt(source, 'Following').includes('entity.name.type.thrift'));
   assert.ok(!scopesAt(source, 'Following').includes('meta.typedef.thrift'));

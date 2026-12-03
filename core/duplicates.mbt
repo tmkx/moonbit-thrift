@@ -2,7 +2,7 @@
 priv struct IntegerLiteral {
   text : String
   negative : Bool
-  hex : Bool
+  radix : Int32
   span : Span
 }
 
@@ -10,10 +10,10 @@ priv struct IntegerLiteral {
 fn IntegerLiteral::value(self : IntegerLiteral) -> @bigint.BigInt? {
   // Normalize spellings without losing precision in JS.
   let value = try {
-    if self.hex {
-      @string.parse_bigint(self.text[2:], radix=16)
-    } else {
+    if self.radix == 10 {
       @string.parse_bigint(self.text[:])
+    } else {
+      @string.parse_bigint(self.text[2:], radix=self.radix)
     }
   } catch {
     _ => return None

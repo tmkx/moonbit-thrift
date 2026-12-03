@@ -8,7 +8,7 @@ const integerBits = new Map([['i8', 8n], ['byte', 8n], ['i16', 16n], ['i32', 32n
 const enumBits = 32n;
 
 function integerValue(text: string): bigint | undefined {
-  const parsed = /^([+-]?)(0[xX][0-9a-fA-F]+|\d+)$/.exec(text);
+  const parsed = /^([+-]?)(0[xX][0-9a-fA-F]+|0o[0-7]+|\d+)$/.exec(text);
   if (!parsed) return;
   const magnitude = BigInt(parsed[2]);
   return parsed[1] === '-' ? -magnitude : magnitude;

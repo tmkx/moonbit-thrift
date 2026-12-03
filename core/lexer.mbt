@@ -125,6 +125,24 @@ fn lex(source : String) -> (Array[Token], Array[Diagnostic], Array[Comment]) {
             severity: None,
           })
         }
+      } else if c == 48 && next == 111 {
+        i += 1
+        let digits_start = i
+        let mut invalid = false
+        while i < length && is_digit(source.code_unit_at(i).to_int()) {
+          if source.code_unit_at(i) > '7' {
+            invalid = true
+          }
+          i += 1
+        }
+        if invalid || i == digits_start {
+          diagnostics.push({
+            code: "invalid-number",
+            message: "Expected only octal digits (0–7) after '0o'.",
+            span: { start, end: i, },
+            severity: None,
+          })
+        }
       } else {
         while i < length && is_digit(source.code_unit_at(i).to_int()) {
           i += 1

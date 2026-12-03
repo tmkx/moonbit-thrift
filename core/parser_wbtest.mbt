@@ -361,6 +361,32 @@ test "analysis checks exact enum bounds and follows implicit values until overfl
 }
 
 ///|
+test "explicit octal values do not change decimal or field ID rules" {
+  let source =
+    #|enum Mode { START = 0o10, NEXT, REPEATED = 9, DECIMAL = 010 }
+    #|const i32 OCTAL = 0o17
+    #|struct Item { 0o11: i32 rejected, 9: i32 kept }
+    #|const i32 BAD = 0o18
+  let result = analyze(source)
+  assert_eq(
+    result.diagnostics.map(fn(d) {
+      (d.code, source[d.span.start:d.span.end].to_owned())
+    }),
+    [
+      ("invalid-number", "0o18"),
+      ("duplicate-enum-value", "9"),
+      ("expected-integer", "0o11"),
+    ],
+  )
+  assert_eq(result.symbols[0].children.map(fn(child) { child.enum_value }), [
+    Some(8),
+    Some(9),
+    Some(9),
+    Some(10),
+  ])
+}
+
+///|
 test "malformed integer positions do not cause duplicate IDs during recovery" {
   let result = analyze(
     (
