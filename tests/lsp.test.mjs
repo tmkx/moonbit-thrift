@@ -2418,13 +2418,22 @@ test('LSP treats multiple spellings of the same include as one destination', { t
   const transitive = 'include "shared/types.thrift"\ninclude "other/linked/types.thrift"\nstruct Api { 1: types.Payload data }';
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri: api, version: 5 }, contentChanges: [{ text: transitive }] });
   assert.deepEqual(await codes(5), ['ambiguous-include-prefix', 'ambiguous-include-prefix']);
+  const warning = Promise.withResolvers();
+  connection.onNotification('window/showMessage', ({ message }) => warning.resolve(message));
+  assert.equal(await connection.sendRequest('workspace/willRenameFiles', {
+    files: [{ oldUri: shared, newUri: uri('shared/renamed.thrift') }],
+  }), null);
+  assert.match(await warning.promise, /relative include context/);
 });
 
 test('LSP shares unsaved IDL and rename edits across equivalent symlink paths', { timeout: 15000 }, async (t) => {
   const model = 'struct Payload {}';
   const direct = 'include "models/model.thrift"\nstruct Direct { 1: model.Payload item }';
   const linked = 'include "models/linked.thrift"\nstruct Linked { 1: linked.Payload item }';
-  const root = await fixture(t, { 'models/model.thrift': model, 'direct.thrift': direct, 'linked.thrift': linked });
+  const annotations = 'include "models/model.thrift"\ninclude "models/linked.thrift"\n@model.Payload @linked.Payload struct Annotated {}';
+  const root = await fixture(t, {
+    'models/model.thrift': model, 'direct.thrift': direct, 'linked.thrift': linked, 'annotations.thrift': annotations,
+  });
   await symlink(join(root, 'models/model.thrift'), join(root, 'models/linked.thrift'), 'file');
   const uri = (path) => pathToFileURL(join(root, path)).href;
   const target = uri('models/model.thrift');
@@ -2436,25 +2445,41 @@ test('LSP shares unsaved IDL and rename edits across equivalent symlink paths', 
   });
   await open(connection, target, model);
   await open(connection, directUri, direct);
+  const symbols = () => connection.sendRequest('workspace/symbol', { query: 'Payload' });
+  assert.deepEqual((await symbols()).map(({ location }) => location.uri), [target]);
   const query = (uri, source, name) => ({ textDocument: { uri }, position: position(source, name) });
   const references = async (point) =>
     (await connection.sendRequest('textDocument/references', { ...point, context: { includeDeclaration: false } })).map(({ uri }) => uri).sort();
-  assert.deepEqual(await references(query(target, model, 'Payload')), [directUri, linkedUri]);
-  assert.deepEqual(await references(query(directUri, direct, 'models/model.thrift')), [directUri, linkedUri]);
+  const annotationUri = uri('annotations.thrift');
+  const referencing = [annotationUri, annotationUri, directUri, linkedUri];
+  assert.deepEqual(await references(query(target, model, 'Payload')), referencing);
+  assert.deepEqual(await references(query(directUri, direct, 'models/model.thrift')), referencing);
   await open(connection, linkedUri, linked);
   assertTarget(await definition(connection, linkedUri, linked, 'Payload'), target, model, 'Payload');
   const rename = () => connection.sendRequest('textDocument/rename', {
     ...query(linkedUri, linked, 'Payload'), newName: 'Renamed',
   });
   const { changes } = await rename();
-  assert.deepEqual(Object.keys(changes).sort(), [directUri, linkedUri, target].sort());
+  assert.deepEqual(Object.keys(changes).sort(), [directUri, linkedUri, target, uri('annotations.thrift')].sort());
   assert.equal(changes[target][0].newText, 'Renamed');
   assert.deepEqual((await diagnostics((item) => item.uri === linkedUri)).diagnostics, []);
+  await symlink(join(root, 'linked.thrift'), join(root, 'linked-copy.thrift'), 'file');
+  const moved = await connection.sendRequest('workspace/willRenameFiles', {
+    files: [{ oldUri: target, newUri: uri('models/renamed.thrift') }],
+  });
+  assert.equal(moved.changes[uri('linked-copy.thrift')], undefined);
+  for (const [consumer, source, prefix] of [[linkedUri, linked, 'linked'], [directUri, direct, 'model']]) {
+    assert.equal(TextDocument.applyEdits(TextDocument.create(consumer, 'thrift', 1, source), moved.changes[consumer]),
+      source.replace(prefix + '.thrift', 'renamed.thrift').replace(prefix + '.Payload', 'renamed.Payload'));
+  }
+  await open(connection, uri('annotations.thrift'), annotations);
+  assert.deepEqual((await diagnostics((item) => item.uri === uri('annotations.thrift'))).diagnostics.map(({ code }) => code), ['duplicate-annotation']);
   const refreshed = nextDiagnostics((item) => item.uri === linkedUri && item.diagnostics.some(({ code }) => code === 'unresolved-type'));
   await connection.sendNotification('textDocument/didChange', {
     textDocument: { uri: target, version: 2 }, contentChanges: [{ text: 'struct Unsaved {}' }],
   });
   const { diagnostics: [missing] } = await refreshed;
+  assert.deepEqual(await symbols(), []);
   assert.deepEqual(await definition(connection, linkedUri, linked, 'Payload'), []);
   assert.equal((await definition(connection, linkedUri, linked, 'linked.Payload'))[0].targetUri, targetAlias);
   const actions = await connection.sendRequest('textDocument/codeAction', {
@@ -3100,7 +3125,7 @@ test('LSP validates canonical annotation scopes and propagates deprecated metada
 });
 
 test('LSP offers standard organize imports and configurable parameter wrapping', { timeout: 15000 }, async (t) => {
-  const source = 'include "unused.thrift"\ninclude "used.thrift"\nservice Api { void call(1: used.Payload first, 2: string second) }';
+  const source = 'include "unused.thrift"\ninclude "used.thrift"\nservice Api { void call(1: used.Payload first, // First parameter.\n2: string second) }';
   const root = await fixture(t, { 'api.thrift': source, 'unused.thrift': 'struct Unused {}', 'used.thrift': 'struct Payload {}' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, diagnostics } = await startServer(t, {
@@ -3121,7 +3146,11 @@ test('LSP offers standard organize imports and configurable parameter wrapping',
   const edits = await connection.sendRequest('textDocument/formatting', { textDocument: { uri }, options: { insertSpaces: true, tabSize: 2 } });
   const formatted = TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, source), edits);
   assert.ok(formatted.includes('void call(\n'));
+  assert.ok(formatted.includes('first, // First parameter.\n'));
   assert.ok(formatted.includes('\n    2: string second\n'));
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: formatted }] });
+  assert.match((await hover(connection, uri, formatted, 'first,')).contents.value, /First parameter/);
+  assert.doesNotMatch((await hover(connection, uri, formatted, 'second')).contents.value, /First parameter/);
 });
 
 test('LSP refreshes unopened diagnostics for folder changes and newly created directories', { timeout: 15000 }, async (t) => {
@@ -3146,8 +3175,9 @@ test('LSP refreshes unopened diagnostics for folder changes and newly created di
 });
 
 test('LSP maps configured compiler output and generated symbols back to Thrift', { timeout: 15000 }, async (t) => {
+  const source = 'service Customer { void fetch() }\nservice order_api { string get_id() }';
   const root = await fixture(t, {
-    'workspace/idl/api.thrift': 'service Customer { void fetch() }',
+    'workspace/idl/api.thrift': source,
     'workspace/generated/CustomerService.java': 'class CustomerService {}',
     'external/api.thrift': 'struct SharedModel {}',
     'compiler.mjs': 'process.stderr.write(`${process.argv[2]}:1:9: warning: generated compiler warning\\n`); process.exitCode = 1;',
@@ -3163,7 +3193,7 @@ test('LSP maps configured compiler output and generated symbols back to Thrift',
     initializationOptions: { workspaceFileEvents: true },
     capabilities: { workspace: { configuration: true } },
   }, ({ items }) => items.map(({ section }) => section === 'moonbitThrift.generatedSources' ? configuration.generatedSources : configuration));
-  await open(connection, thrift, 'service Customer { void fetch() }');
+  await open(connection, thrift, source);
   await diagnostics((item) => item.uri === thrift && item.version === 1);
   await connection.sendNotification('textDocument/didSave', { textDocument: { uri: thrift } });
   const compiled = await diagnostics((item) => item.uri === thrift && item.diagnostics.some(({ source }) => source === 'thrift-compiler'));
@@ -3177,6 +3207,14 @@ test('LSP maps configured compiler output and generated symbols back to Thrift',
   assert.equal(methodLocations.length, 1);
   assert.equal(methodLocations[0].uri, thrift);
   assert.equal(methodLocations[0].range.start.character, 'service Customer { void '.length);
+  for (const [name, method] of [['CustomerFetchArgs', 'fetch'], ['OrderAPIGetIDResult', 'get_id']]) {
+    const found = await connection.sendRequest('moonbitThrift/generatedDefinition', {
+      uri: pathToFileURL(join(root, 'workspace/generated/customer.go')).href, name,
+    });
+    assert.equal(found.length, 1);
+    assert.equal(found[0].uri, thrift);
+    assert.equal(TextDocument.create(thrift, 'thrift', 1, source).getText(found[0].range), method);
+  }
   const generatedDefinition = (name) => connection.sendRequest('moonbitThrift/generatedDefinition', { uri: generated, name });
   const external = join(root, 'external/api.thrift');
   assert.equal((await generatedDefinition('SharedModel'))[0]?.uri, pathToFileURL(external).href);
@@ -3259,13 +3297,30 @@ test('compiler workspace deduplicates disk diagnostics and reports unlocated fai
   assert.deepEqual(await validate(), { files: 2, diagnosedFiles: 1, diagnostics: 1, configured: true });
   assert.deepEqual(published.filter((item) => item.uri === uri).at(-1).diagnostics.map(({ message }) => message), ['shared warning']);
 
-  await open(connection, uri, 'struct Shared {}');
+  const diskSource = 'struct Reloaded {}';
+  const clearedOnDisk = nextDiagnostics((item) => item.uri === uri && !item.diagnostics.length);
+  await writeFile(join(root, 'shared.thrift'), diskSource);
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri, type: 2 }] });
+  await clearedOnDisk;
+  assert.deepEqual(await validate(), { files: 2, diagnosedFiles: 1, diagnostics: 1, configured: true });
+
+  await open(connection, uri, diskSource);
   const opened = await diagnostics((item) => item.uri === uri && item.version === 1);
   assert.deepEqual(opened.diagnostics.map(({ message }) => message), ['shared warning']);
   const cleared = nextDiagnostics((item) => item.uri === uri && item.version === 2 && !item.diagnostics.length);
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: 'struct Edited {}' }] });
   await cleared;
   assert.deepEqual(await validate(), { files: 2, diagnosedFiles: 0, diagnostics: 0, configured: true });
+
+  compiler.arguments = ['-e', [
+    'console.error("[ERROR:" + process.argv[1] + ":1] (last token was \'}\')")',
+    'console.error("syntax error")',
+    'console.error("[WARNING:" + process.argv[1] + ":1] deprecated construct")',
+    'process.exitCode = 1',
+  ].join(';'), join(root, 'first.thrift')];
+  assert.equal((await connection.sendRequest('moonbitThrift/runCompiler', { uri: first })).diagnostics, 2);
+  const native = published.filter((item) => item.uri === first).at(-1).diagnostics;
+  assert.deepEqual(native.map(({ message, severity }) => [message, severity]), [['syntax error', 1], ['deprecated construct', 2]]);
 
   compiler.arguments = ['-e', 'process.stderr.write("configuration is invalid"); process.exitCode = 1;'];
   const failed = await connection.sendRequest('moonbitThrift/runCompiler', { uri: first });
@@ -3283,9 +3338,9 @@ test('compiler workspace deduplicates disk diagnostics and reports unlocated fai
   const started = once(watcher, 'change');
   const running = connection.sendRequest('moonbitThrift/runCompiler', { uri: first });
   assert.equal((await started)[1], 'started');
-  await connection.sendNotification('textDocument/didChange', { textDocument: { uri: first, version: 2 }, contentChanges: [{ text: 'struct NewVersion {}' }] });
+  await writeFile(join(root, 'first.thrift'), 'struct NewVersion {}');
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: first, type: 2 }] });
   assert.equal((await running).cancelled, true);
-  await diagnostics((item) => item.uri === first && item.version === 2);
   assert.ok(!published.some((item) => item.uri === first && item.diagnostics.some(({ message }) => message === 'old saved version')));
 });
 
@@ -3388,6 +3443,8 @@ test('dialect profiles validate packages, field policies, enum qualification, an
     'const float RATE = 1.25',
     'const float OVERFLOW = 1e40',
     'const list<float> INVALID = ["bad"]',
+    'service Stream { i32, stream<i32> read() }',
+    'service Duplex { sink<i32>, stream<i32> read() }',
   ].join('\n');
   const uri = 'untitled:dialect-policies';
   const strict = await startServer(t, { capabilities: { workspace: { configuration: true } } },
@@ -3403,6 +3460,8 @@ test('dialect profiles validate packages, field policies, enum qualification, an
   assert.deepEqual((await completion(strict.connection, uri, source, 'float RATE', 3)).map(({ label }) => label), ['float']);
   const [ready] = await completion(strict.connection, uri, source, '= READY', '= RE'.length);
   assert.equal(ready.textEdit.newText, 'State.READY');
+  assert.deepEqual((await completion(strict.connection, uri, source, 'i32, stream', 'i32, str'.length)).map(({ label }) => label), ['stream']);
+  assert.deepEqual((await completion(strict.connection, uri, source, 'sink<i32>, stream', 'sink<i32>, '.length)).map(({ label }) => label), ['stream']);
 
   const missing = 'untitled:missing-package';
   await open(strict.connection, missing, 'struct MissingPackage {}');
@@ -3417,6 +3476,9 @@ test('dialect profiles validate packages, field policies, enum qualification, an
     ({ items }) => items.map(() => ({ dialect: 'thriftgo' })));
   await open(thriftgo.connection, 'untitled:thriftgo', 'struct GoType {}');
   assert.ok((await thriftgo.diagnostics((item) => item.uri === 'untitled:thriftgo')).diagnostics.some(({ code }) => code === 'missing-go-namespace'));
+  const commentedGo = 'untitled:thriftgo-comment';
+  await open(thriftgo.connection, commentedGo, 'namespace /* note */ go example\nstruct GoType {}');
+  assert.deepEqual((await thriftgo.diagnostics((item) => item.uri === commentedGo)).diagnostics, []);
   const apache = await startServer(t, { capabilities: { workspace: { configuration: true } } },
     ({ items }) => items.map(() => ({ dialect: 'apache' })));
   const apacheUri = 'untitled:apache';
@@ -3435,6 +3497,48 @@ test('dialect profiles validate packages, field policies, enum qualification, an
   assert.deepEqual(await completion(apache.connection, 'untitled:apache-float', floating, 'float', 3), []);
   await open(apache.connection, 'untitled:apache-named-float', 'struct float {}\nstruct Holder { 1: float value }');
   assert.deepEqual((await apache.diagnostics((item) => item.uri === 'untitled:apache-named-float')).diagnostics, []);
+  const apacheCompletion = 'service Api { per }';
+  await open(apache.connection, 'untitled:apache-rpc-completion', apacheCompletion);
+  assert.deepEqual(await completion(apache.connection, 'untitled:apache-rpc-completion', apacheCompletion, 'per', 3), []);
+});
+
+test('LSP decodes compiler escapes and validates UUID values including references', { timeout: 15000 }, async (t) => {
+  const fb = [
+    'package "example.dev\\u002Fapi"',
+    'include "ty\\u0070es.thrift"',
+    'const i32 VALUE = types.VALUE',
+    'const map<string, i32> UNICODE = {"\\u0061": 1, "a": 1, "\\xC3\\xA9": 2, "é": 2}',
+    'const map<binary, i32> OCTETS = {"\\xff": 1, "\\xfe": 1, "�": 1, "\\xff": 1}',
+    'const string BAD = "\\uD800"',
+    'const string CONTINUED = "first\\\nsecond"',
+  ].join('\n');
+  const apache = [
+    'typedef uuid Identifier',
+    'const string BAD = "not-a-uuid"',
+    'const Identifier INVALID = BAD',
+    'const list<Identifier> MANY = ["bad", "{01234567-89AB-CDEF-0123-456789ABCDEF}"]',
+    'const string HEX = "\\u0061"',
+    'const string WRONG = "\\q"',
+  ].join('\n');
+  const root = await fixture(t, { 'fb.thrift': fb, 'apache.thrift': apache, 'types.thrift': 'const i32 VALUE = 1' });
+  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const { connection, diagnostics } = await startServer(t, {
+    rootUri: pathToFileURL(root).href,
+    capabilities: { workspace: { configuration: true }, textDocument: { definition: { linkSupport: true } } },
+  }, ({ items }) => items.map(({ scopeUri }) => ({ dialect: scopeUri === uri('apache.thrift') ? 'apache' : 'fbthrift' })));
+  const inspect = async (path, source) => {
+    await open(connection, uri(path), source);
+    const document = TextDocument.create(uri(path), 'thrift', 1, source);
+    return (await diagnostics((item) => item.uri === uri(path))).diagnostics.map(({ code, range }) => [code, document.getText(range)]);
+  };
+  assert.deepEqual(await inspect('fb.thrift', fb), [
+    ['duplicate-map-key', '"a"'], ['duplicate-map-key', '"é"'], ['duplicate-map-key', '"\\xff"'],
+    ['invalid-string-escape', '\\uD800'],
+  ]);
+  assertTarget(await definition(connection, uri('fb.thrift'), fb, 'types.VALUE', 'types.'.length), uri('types.thrift'), 'const i32 VALUE = 1', 'VALUE');
+  assert.deepEqual(await inspect('apache.thrift', apache), [
+    ['invalid-uuid', 'BAD'], ['invalid-uuid', '"bad"'], ['invalid-string-escape', '\\u0061'], ['invalid-string-escape', '\\q'],
+  ]);
 });
 
 test('LSP completes qualified fbthrift enum values and auto-imports interactions', { timeout: 15000 }, async (t) => {

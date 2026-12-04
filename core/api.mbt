@@ -16,6 +16,13 @@ pub(all) struct Diagnostic {
 
 ///|
 #derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct StringEscape {
+  span : Span
+  extended : Bool
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct OnewayMethod {
   nonvoid_return : Span?
   throws_clause : Span?
@@ -34,6 +41,7 @@ pub(all) struct Symbol {
   required_span : Span?
   qualifier : String?
   qualifier_span : Span?
+  namespace_scope : String?
   value_span : Span?
   deprecated : Bool?
   declared_type : ValueType?
@@ -112,6 +120,7 @@ pub(all) struct ValueField {
 pub(all) struct LiteralKey {
   kind : String
   text : String
+  bytes : Array[Int32]?
   span : Span
 }
 
@@ -129,6 +138,7 @@ pub(all) struct ValueLiteral {
   kind : String
   span : Span
   text : String
+  bytes : Array[Int32]?
   fields : Array[ValueField]?
   non_field_keys : Array[Span]?
   literal_keys : Array[LiteralKey]?
@@ -146,6 +156,7 @@ pub(all) struct Analysis {
   references : Array[Reference]
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]
+  string_escapes : Array[StringEscape]?
 }
 
 ///|
@@ -167,5 +178,10 @@ pub fn analyze(source : String, apache_field_ids~ : Bool = false) -> Analysis {
     references: parsed.references,
     value_literals: parsed.value_literals,
     comments: parsed.comments,
+    string_escapes: if parsed.string_escapes.is_empty() {
+      None
+    } else {
+      Some(parsed.string_escapes)
+    },
   }
 }

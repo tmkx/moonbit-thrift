@@ -23,31 +23,64 @@ fn Span::contains(self : Span, offset : Int32) -> Bool {
 
 ///|
 fn decode_string_content(text : String) -> String {
+  decode_literal(text).0
+}
+
+///|
+fn decode_literal(text : String) -> (String, Array[Int32]?) {
+  if !text.contains_code_unit('\\') {
+    return (text, None)
+  }
   let length = text.length()
   let buffer = StringBuilder()
+  let bytes : Array[Byte] = []
+  let mut byte_mode = false
+  fn flush() {
+    if !buffer.is_empty() {
+      for byte in @utf8.encode(buffer.to_string()).iter() {
+        bytes.push(byte)
+      }
+      buffer.reset()
+    }
+  }
   let mut start = 0
   let mut i = 0
   while i < length {
-    if text.code_unit_at(i) == '\\' && i + 1 < length {
+    if text.code_unit_at(i).to_int() == 92 && i + 1 < length {
       buffer.write_view(text[start:i])
-      let escaped = text.code_unit_at(i + 1)
-      match escaped {
-        '\\' => buffer.write_char('\\')
-        '\"' => buffer.write_char('\"')
-        '\'' => buffer.write_char('\'')
-        'n' => buffer.write_char('\n')
-        'r' => buffer.write_char('\r')
-        't' => buffer.write_char('\t')
-        _ => buffer.write_view(text[i:i + 2])
+      let (escape, end) = read_escape(text, i)
+      match escape {
+        Common(ch) | Unicode(ch) => buffer.write_char(ch)
+        HexByte(byte) => {
+          byte_mode = true
+          flush()
+          bytes.push(byte.to_byte())
+        }
+        ContinuedLine => ()
+        Preserved | InvalidEscape => buffer.write_view(text[i:end])
       }
-      i += 2
+      i = end
       start = i
     } else {
       i += 1
     }
   }
   buffer.write_view(text[start:])
-  buffer.to_string()
+  if !byte_mode {
+    return (buffer.to_string(), None)
+  }
+  flush()
+  let encoded = Bytes::from_array(bytes[:])
+  // Keep non-UTF-8 byte literals distinct in equality checks.
+  try @utf8.decode(encoded[:]) catch {
+    _ =>
+      (
+        @utf8.decode_lossy(encoded[:]),
+        Some(bytes.map(fn(byte) { byte.to_int() })),
+      )
+  } noraise {
+    decoded => (decoded, None)
+  }
 }
 
 ///|

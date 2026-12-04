@@ -32,8 +32,66 @@ fn is_hex(c : Int32) -> Bool {
 }
 
 ///|
+priv enum Escape {
+  Common(Char)
+  HexByte(Int32)
+  Unicode(Char)
+  ContinuedLine
+  Preserved
+  InvalidEscape
+}
+
+///|
+fn read_escape(source : String, start : Int32) -> (Escape, Int32) {
+  let end = start + 2
+  let code = source.code_unit_at(start + 1)
+  match code {
+    '\\' => (Common('\\'), end)
+    '"' => (Common('"'), end)
+    '\'' => (Common('\''), end)
+    'n' => (Common('\n'), end)
+    'r' => (Common('\r'), end)
+    't' => (Common('\t'), end)
+    '\n' => (ContinuedLine, end)
+    '\r' if end < source.length() && source.code_unit_at(end) == '\n' =>
+      (ContinuedLine, end + 1)
+    'x' | 'u' => {
+      let digits = if code == 'x' { 2 } else { 4 }
+      let mut value = 0
+      let mut index = end
+      while index < end + digits && index < source.length() {
+        let digit = source.code_unit_at(index).to_int()
+        if !is_hex(digit) {
+          break
+        }
+        let numeric = if is_digit(digit) {
+          digit - 48
+        } else {
+          (digit | 32) - 87
+        }
+        value = value * 16 + numeric
+        index += 1
+      }
+      if index < end + digits ||
+        (code == 'u' && value >= 0xD800 && value <= 0xDFFF) {
+        (InvalidEscape, index)
+      } else if code == 'x' {
+        (HexByte(value), index)
+      } else {
+        (Unicode(value.to_char().unwrap()), index)
+      }
+    }
+    _ if code >= 'A' && code <= 'Z' => (Preserved, end)
+    _ => (InvalidEscape, end)
+  }
+}
+
+///|
 // All source spans use UTF-16 code units, including on non-JS backends.
-fn lex(source : String) -> (Array[Token], Array[Diagnostic], Array[Comment]) {
+fn lex(
+  source : String,
+  string_escapes~ : Array[StringEscape]? = None,
+) -> (Array[Token], Array[Diagnostic], Array[Comment]) {
   let tokens : Array[Token] = []
   let diagnostics : Array[Diagnostic] = []
   let comments : Array[Comment] = []
@@ -189,11 +247,18 @@ fn lex(source : String) -> (Array[Token], Array[Diagnostic], Array[Comment]) {
           break
         }
         if unit == 92 && i + 1 < length {
-          let escaped = source.code_unit_at(i + 1).to_int()
-          if escaped == 10 || escaped == 13 {
+          if source.code_unit_at(i + 1) == '\r' &&
+            (i + 2 == length || source.code_unit_at(i + 2) != '\n') {
             break
           }
-          i += 2
+          let (escape, end) = read_escape(source, i)
+          if string_escapes is Some(escapes) && !(escape is Common(_)) {
+            escapes.push({
+              span: { start: i, end, },
+              extended: !(escape is InvalidEscape),
+            })
+          }
+          i = end
         } else {
           i += 1
         }

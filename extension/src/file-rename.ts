@@ -1,11 +1,11 @@
 import type { Stats } from 'node:fs';
-import { lstat, stat } from 'node:fs/promises';
+import { lstat, readlink, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken, FileRename, TextEdit } from 'vscode-languageserver/node';
 import type { Span } from './core';
 import { documentKey, documentRange, escapeIncludePath, includeCandidateUris, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
-import type { ReferenceResolver } from './navigation';
+import type { ReferenceResolver, ReferenceScope } from './navigation';
 import { isThriftFile, workspaceThriftFiles } from './workspace';
 
 type RenamePlan = { edits: Map<string, TextEdit[]> } | { conflict: string };
@@ -138,20 +138,42 @@ export async function planFileRename(
     return move && move[from === 'old' ? 'next' : 'old'] + uri.slice(move[from].length);
   }
 
+  const physicalMoves = await Promise.all(moves.filter((move) => !move.info.isSymbolicLink())
+    .map(async (move) => ({ ...move, old: await resolver.physicalKey(move.old) })));
+  async function physicalMove(uri: string): Promise<{ old: string; next: string } | undefined> {
+    if (!physicalMoves.length) return;
+    const old = await resolver.physicalKey(uri);
+    const move = physicalMoves.find((entry) => covers(entry, 'old', old));
+    if (move) return { old, next: move.next + old.slice(move.old.length) };
+  }
+
   // Look through the final layout without touching either the files or the editor buffers.
   async function afterRename(uri: string, path: string, directories: readonly string[]): Promise<string | undefined> {
     for (const candidate of includeCandidateUris(uri, path, directories)) {
       if (cancellation.isCancellationRequested) return;
       const original = translate(candidate, 'next');
-      if (original ? await resolver.load(original) : !translate(candidate, 'old') && await resolver.load(candidate)) return candidate;
+      if (!original && translate(candidate, 'old')) continue;
+      const previous = original ?? candidate;
+      const moved = await physicalMove(previous);
+      if (moved && candidate !== moved.next) {
+        // A retained symlink still points at the old location. A symlink that
+        // moves with its relative target can stay in use.
+        const link = original && await readlink(fileURLToPath(original)).catch(() => undefined);
+        if (!link || isAbsolute(link) ||
+            documentKey(pathToFileURL(resolve(dirname(fileURLToPath(candidate)), link)).href) !== moved.next) continue;
+      } else if (original && dirname(fileURLToPath(original)) !== dirname(fileURLToPath(candidate))) {
+        const link = await readlink(fileURLToPath(original)).catch(() => undefined);
+        if (link && !isAbsolute(link) && resolve(dirname(fileURLToPath(original)), link) !==
+            resolve(dirname(fileURLToPath(candidate)), link)) continue;
+      }
+      if (await resolver.load(previous)) return candidate;
     }
   }
 
   const movedDirectories = moves.filter((move) => move.directory).map((move) => move.old);
   const movedFiles = await workspaceThriftFiles(movedDirectories, moves.filter((move) => !move.directory).map((move) => move.old), cancellation);
   if (!movedFiles.length || cancellation.isCancellationRequested) return;
-  const names = new Set(moves.flatMap((move) => [basename(fileURLToPath(move.old)), basename(fileURLToPath(move.next))]));
-  const edits = new Map<string, TextEdit[]>();
+  const plans = new Map<string, { uri: string; scope: ReferenceScope; changes: TextEdit[] }>();
   for (const uri of await workspaceThriftFiles(folders, [...opened, ...movedFiles], cancellation)) {
     if (cancellation.isCancellationRequested) return;
     if (!uri.startsWith('file:')) continue;
@@ -159,6 +181,8 @@ export async function planFileRename(
     if (!scope) continue;
     const { document, analysis } = scope;
     const movedSource = translate(documentKey(document.uri), 'old');
+    // The move's original path owns edits to the moved file itself.
+    if (!movedSource && await physicalMove(document.uri)) continue;
     const sourceUri = movedSource ?? document.uri;
     let directories: Promise<readonly string[]> | undefined;
     const resolveAfter = async (path: string): Promise<string | undefined> => {
@@ -172,14 +196,29 @@ export async function planFileRename(
       if (cancellation.isCancellationRequested) return;
       const name = pathName(include.path);
       if (!movedSource) {
-        if (!movedDirectories.length && !names.has(name)) continue;
         const candidates = includeCandidateUris(document.uri, include.path, await resolver.includePathsFor(scope));
-        if (!candidates.some((candidate) => translate(candidate, 'old') || translate(candidate, 'next'))) continue;
+        let affected = false;
+        for (const candidate of candidates) {
+          if (translate(candidate, 'old') || translate(candidate, 'next') || await physicalMove(candidate)) {
+            affected = true;
+            break;
+          }
+        }
+        if (!affected) continue;
       }
       const current = await resolver.include(scope, include.path);
       if (!current) continue;
       const destination = documentKey(current.document.uri);
-      const movedTarget = translate(destination, 'old');
+      let movedTarget = translate(destination, 'old');
+      const alias = !movedTarget && await physicalMove(destination);
+      if (alias && await resolveAfter(include.path) !== destination) {
+        const original = translate(alias.next, 'next');
+        const canonical = original && await resolver.load(original);
+        if (!canonical || !await resolver.sameScope(current, canonical)) {
+          return { conflict: "moving the target of '" + include.path + "' would change its relative include context in '" + document.uri + "'" };
+        }
+        movedTarget = alias.next;
+      }
       if (!movedSource && !movedTarget) {
         if (await resolveAfter(include.path) !== destination) {
           return { conflict: `'${include.path}' would resolve to a different file in '${document.uri}'` };
@@ -224,7 +263,22 @@ export async function planFileRename(
       if (!replacements) return { conflict: `a qualified prefix in '${document.uri}' cannot be safely updated without changing its comments` };
       changes.push(...replacements);
     }
-    if (changes.length) edits.set(document.uri, changes);
+    const physical = await resolver.physicalKey(document.uri);
+    const editorUri = resolver.editorDocument(document).uri;
+    if (changes.length && editorUri !== document.uri) {
+      const editor = await resolver.load(editorUri);
+      if (movedSource || !editor || !await resolver.sameScope(scope, editor)) {
+        return { conflict: "the open symlink view '" + editorUri + "' needs different edits before moving '" + document.uri + "'" };
+      }
+    }
+    const previous = plans.get(physical);
+    if (previous && (changes.length || previous.changes.length) &&
+        (JSON.stringify(previous.changes) !== JSON.stringify(changes) || !await resolver.sameScope(previous.scope, scope))) {
+      return { conflict: "'" + document.uri + "' needs different edits through its symlink paths" };
+    }
+    if (!previous || editorUri !== document.uri || resolver.isOpen(scope)) plans.set(physical, { uri: editorUri, scope, changes });
   }
-  return cancellation.isCancellationRequested ? undefined : { edits };
+  return cancellation.isCancellationRequested ? undefined : {
+    edits: new Map([...plans.values()].filter(({ changes }) => changes.length).map(({ uri, changes }) => [uri, changes])),
+  };
 }

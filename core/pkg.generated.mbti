@@ -47,6 +47,7 @@ pub(all) struct Analysis {
   references : Array[Reference]
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]
+  string_escapes : Array[StringEscape]?
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
@@ -120,6 +121,7 @@ pub(all) struct LiteralElement {
 pub(all) struct LiteralKey {
   kind : String
   text : String
+  bytes : Array[Int32]?
   span : Span
 }
 
@@ -160,6 +162,7 @@ pub(all) struct ParseResult {
   references : Array[Reference]
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]
+  string_escapes : Array[StringEscape]
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
@@ -180,6 +183,12 @@ pub(all) struct Span {
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct StringEscape {
+  span : Span
+  extended : Bool
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct Symbol {
   name : String
   kind : String
@@ -191,6 +200,7 @@ pub(all) struct Symbol {
   required_span : Span?
   qualifier : String?
   qualifier_span : Span?
+  namespace_scope : String?
   value_span : Span?
   deprecated : Bool?
   declared_type : ValueType?
@@ -212,6 +222,7 @@ pub(all) struct SyntaxNode {
   required_span : Span?
   qualifier : String?
   qualifier_span : Span?
+  namespace_scope : String?
   value_span : Span?
   deprecated : Bool?
   field_id : Int32?
@@ -262,6 +273,7 @@ pub(all) struct ValueLiteral {
   kind : String
   span : Span
   text : String
+  bytes : Array[Int32]?
   fields : Array[ValueField]?
   non_field_keys : Array[Span]?
   literal_keys : Array[LiteralKey]?

@@ -66,6 +66,7 @@ fn Parser::value_literal(
   kind : String,
   start : Int32,
   text~ : String = "",
+  bytes~ : Array[Int32]? = None,
   fields~ : Array[ValueField]? = None,
   non_field_keys~ : Array[Span]? = None,
   literal_keys~ : Array[LiteralKey]? = None,
@@ -78,6 +79,7 @@ fn Parser::value_literal(
       kind,
       span: { start, end: self.last_end, },
       text,
+      bytes,
       fields,
       non_field_keys,
       literal_keys,
@@ -195,6 +197,11 @@ fn Parser::const_value(
             literal_keys.push({
               kind: "string",
               text: key.name,
+              bytes: if self.value_literals.length() == first_literal + 1 {
+                self.value_literals[first_literal].bytes
+              } else {
+                None
+              },
               span: key.span,
             })
           } else if token.text == "true" || token.text == "false" {
@@ -205,6 +212,7 @@ fn Parser::const_value(
               } else {
                 "0"
               },
+              bytes: None,
               span: token.span,
             })
           } else if (
@@ -216,6 +224,7 @@ fn Parser::const_value(
               literal_keys.push({
                 kind: key.kind,
                 text: key.text,
+                bytes: None,
                 span: key.span,
               })
             }
@@ -226,6 +235,7 @@ fn Parser::const_value(
               literal_keys.push({
                 kind: "reference",
                 text: reference.name,
+                bytes: None,
                 span: reference.span,
               })
             }
@@ -287,13 +297,13 @@ fn Parser::const_value(
   } else if token.kind == Quoted {
     ignore(self.bump())
     let length = token.text.length()
-    let text = if length >= 2 &&
+    let (text, bytes) = if length >= 2 &&
       token.text.code_unit_at(0) == token.text.code_unit_at(length - 1) {
-      decode_string_content(token.text[1:length - 1].to_owned())
+      decode_literal(token.text[1:length - 1].to_owned())
     } else {
-      ""
+      ("", None)
     }
-    self.value_literal(expected, "string", start, text~)
+    self.value_literal(expected, "string", start, text~, bytes~)
   } else if token.kind == Number {
     ignore(self.bump())
     self.value_literal(

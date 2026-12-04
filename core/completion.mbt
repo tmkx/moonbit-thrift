@@ -6,6 +6,7 @@ priv enum CompletionSite {
   FieldType
   ThrowType
   ReturnType
+  StreamingContinuation(Bool)
   MethodStart
   AfterParameters
   ServiceHeader
@@ -258,6 +259,8 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     Some(FieldType) => ("type", ["required", "optional"], "")
     Some(ThrowType) => ("exception", [], "")
     Some(ReturnType) => ("type", ["void", "stream", "sink"], "")
+    Some(StreamingContinuation(true)) => ("keyword", ["stream"], "")
+    Some(StreamingContinuation(false)) => ("keyword", ["stream", "sink"], "")
     Some(MethodStart) =>
       (
         "type",
@@ -267,7 +270,14 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
         "",
       )
     Some(AfterParameters) =>
-      ("type", ["void", "oneway", "readonly", "idempotent", "throws"], "")
+      (
+        "type",
+        [
+          "void", "oneway", "readonly", "idempotent", "stream", "sink", "performs",
+          "throws",
+        ],
+        "",
+      )
     _ => return None
   }
   let keywords = if kind == "type" {

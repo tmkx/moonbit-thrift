@@ -38,6 +38,7 @@ export interface CoreSymbol {
   required_span?: Span | null;
   qualifier?: string | null;
   qualifier_span?: Span | null;
+  namespace_scope?: string | null;
   value_span?: Span | null;
   deprecated?: boolean | null;
   declared_type?: ValueType | null;
@@ -76,9 +77,10 @@ export interface ValueLiteral {
   kind: 'integer' | 'double' | 'string' | 'list' | 'map';
   span: Span;
   text: string;
+  bytes?: number[] | null;
   fields?: { name: string; span: Span; assignment?: boolean }[] | null;
   non_field_keys?: Span[] | null;
-  literal_keys?: { kind: 'string' | 'integer' | 'double' | 'boolean' | 'reference'; text: string; span: Span }[] | null;
+  literal_keys?: { kind: 'string' | 'integer' | 'double' | 'boolean' | 'reference'; text: string; bytes?: number[] | null; span: Span }[] | null;
   elements?: { key?: Span | null; value: Span }[] | null;
   incomplete?: boolean | null;
 }
@@ -91,6 +93,7 @@ export interface Analysis {
   references: CoreReference[];
   value_literals: ValueLiteral[];
   comments: { kind: 'line' | 'hash' | 'block'; text: string; span: Span }[];
+  string_escapes?: { span: Span; extended: boolean }[] | null;
 }
 
 export interface DefinitionTarget {

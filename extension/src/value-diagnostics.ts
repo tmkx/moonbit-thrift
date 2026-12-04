@@ -6,6 +6,8 @@ import { compatibleTypes, isRecord, type ReferenceResolver, type ReferenceScope,
 
 const integerBits = new Map([['i8', 8n], ['byte', 8n], ['i16', 16n], ['i32', 32n], ['i64', 64n]]);
 const enumBits = 32n;
+const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
+const uuidLiteral = new RegExp('^(?:' + uuid + '|\\{' + uuid + '\\})$', 'i');
 
 function integerValue(text: string): bigint | undefined {
   const parsed = /^([+-]?)(0[xX][0-9a-fA-F]+|0o[0-7]+|\d+)$/.exec(text);
@@ -96,7 +98,12 @@ function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: Core
       matches = number !== undefined;
       break;
     }
-    case 'string': case 'binary': case 'uuid':
+    case 'uuid':
+      if (kind === 'string' && !uuidLiteral.test(literal.text)) {
+        return { code: 'invalid-uuid', message: 'Expected a UUID in 8-4-4-4-12 hexadecimal format.', span };
+      }
+      matches = kind === 'string'; break;
+    case 'string': case 'binary':
       matches = kind === 'string'; break;
     case 'list': case 'set': case 'slist': matches = kind === 'list'; break;
     case 'map': matches = kind === 'map'; break;
@@ -114,7 +121,7 @@ interface ScopedContext {
 
 type ValueEntry = { span: Span; context: ValueContext } & ({ literal: ValueLiteral } | { reference: CoreReference });
 
-type ScalarInput = { kind: string; text: string; span: Span };
+type ScalarInput = { kind: string; text: string; bytes?: number[] | null; span: Span };
 
 interface ValueComparison {
   active: Set<CoreSymbol>;
@@ -177,10 +184,10 @@ export class ValueDiagnostics {
 
   private async scalar(
     scope: ReferenceScope, key: ScalarInput, active = new Set<CoreSymbol>(),
-  ): Promise<(Pick<ValueLiteral, 'kind' | 'text'> & { member?: ResolvedReference; declared?: ScopedType }) | undefined> {
+  ): Promise<(Pick<ValueLiteral, 'kind' | 'text' | 'bytes'> & { member?: ResolvedReference; declared?: ScopedType }) | undefined> {
     if (this.cancellation.isCancellationRequested) return;
     if (key.kind === 'boolean') return { kind: 'integer', text: key.text };
-    if (key.kind === 'string' || key.kind === 'integer' || key.kind === 'double') return { kind: key.kind, text: key.text };
+    if (key.kind === 'string' || key.kind === 'integer' || key.kind === 'double') return { kind: key.kind, text: key.text, bytes: key.bytes };
     const ref = scope.referenceStartingAt(key.span.start);
     if (!ref || ref.kind !== 'value' || ref.span.end !== key.span.end) return;
     const resolved = await this.resolver.resolve(scope, ref);
@@ -254,7 +261,7 @@ export class ValueDiagnostics {
     } else {
       const bits = isEnum(declaration?.symbol) ? enumBits : integerBits.get(type.name);
       if (bits === undefined) {
-        if (kind === 'string') return text;
+        if (kind === 'string') return JSON.stringify(scalar.bytes ?? text);
       } else {
         const value = kind === 'integer' ? integerValue(text) : undefined;
         if (value !== undefined && fitsInteger(value, bits)) return value;

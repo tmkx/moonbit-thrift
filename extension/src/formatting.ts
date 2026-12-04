@@ -82,14 +82,20 @@ function render(source: string, options: FormattingOptions, preferences?: Format
   const spaces = tokens.map((token, index) => index > 0 && needsSpace(tokens[index - 1], token, methodNames, source));
 
   function wrapPair(open: number, close: number): void {
+    const breakAfter = (index: number): void => {
+      let next = index + 1;
+      // A comment on the separator's line documents the preceding member.
+      while (next < close && tokens[next].comment && !newlines[next]) next++;
+      forcedBreaks.add(next);
+    };
     wrapped.add(open);
-    forcedBreaks.add(open + 1);
+    breakAfter(open);
     forcedBreaks.add(close);
     for (let item = open + 1; item < close; item++) {
       if (tokens[item].comment) continue;
       const nestedClose = pairs.get(item);
       if (nestedClose !== undefined) item = nestedClose;
-      else if ((tokens[item].text === ',' || tokens[item].text === ';') && item + 1 < close) forcedBreaks.add(item + 1);
+      else if (tokens[item].text === ',' || tokens[item].text === ';') breakAfter(item);
     }
   }
 

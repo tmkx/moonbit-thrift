@@ -31,6 +31,10 @@ export function annotationsOn(scope: ReferenceScope, symbol: CoreSymbol): CoreRe
   return scope.analysis.references.filter((reference) => reference.annotation && annotationTarget(scope.analysis, reference.span) === symbol);
 }
 
+export function isCanonicalAnnotationPackage(scope: ReferenceScope): boolean {
+  return scope.analysis.symbols.find(({ kind }) => kind === 'package')?.string_value === 'facebook.com/thrift/annotation';
+}
+
 export async function annotationScopeInfo(
   target: ResolvedReference,
   resolver: ReferenceResolver,
@@ -50,9 +54,7 @@ export async function annotationScopeInfo(
       const declaration = await resolver.underlyingDeclaration(resolved);
       if (typeof declaration === 'string' || !isRecord(declaration.symbol)) continue;
       const name = declaration.symbol.name as AnnotationScope | 'Transitive';
-      const packageSymbol = declaration.scope.analysis.symbols.find((symbol) => symbol.kind === 'package');
-      const packageName = packageSymbol?.name.replace(/^(?:"|')|(?:"|')$/g, '');
-      const scopeMarker = dialect !== 'fbthrift' || packageName === 'facebook.com/thrift/annotation';
+      const scopeMarker = dialect !== 'fbthrift' || isCanonicalAnnotationPackage(declaration.scope);
       if (scopeMarker && name === 'Transitive') {
         transitive = true;
         continue;
@@ -97,9 +99,7 @@ export async function isDeprecatedResolved(
     if (typeof resolved === 'string') continue;
     const declaration = await resolver.underlyingDeclaration(resolved);
     if (typeof declaration === 'string' || declaration.symbol.name !== 'Deprecated') continue;
-    const packageName = declaration.scope.analysis.symbols.find((candidate) => candidate.kind === 'package')?.name
-      .replace(/^(?:"|')|(?:"|')$/g, '');
-    if (packageName === 'facebook.com/thrift/annotation') return true;
+    if (isCanonicalAnnotationPackage(declaration.scope)) return true;
   }
   return false;
 }

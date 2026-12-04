@@ -63,14 +63,28 @@ export async function compile(
     return diagnostics;
   }
   const custom = configuration.outputPattern ? new RegExp(configuration.outputPattern) : undefined;
-  for (const line of output.split(/\r?\n/)) {
+  const native = /^\[(error|warning|failure):(.+):(\d+)\]\s*(.*)$/i;
+  const located = (line: string) => line.match(/^(.+?):(\d+)(?::(\d+))?:\s*(?:(error|fatal|warning|warn|note|info)\s*:\s*)?(.+)$/i)
+    ?? line.match(/^\[(error|fatal|warning|warn|note|info)\]\s+(.+?):(\d+)(?::(\d+))?\s*:?\s*(.+)$/i);
+  const lines = output.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
     const groups = custom?.exec(line)?.groups;
     if (groups?.file && groups.message) {
       add({ file: groups.file, line: number(groups.line), column: number(groups.column), severity: groups.severity, message: groups.message });
       continue;
     }
-    const match = line.match(/^(.+?):(\d+)(?::(\d+))?:\s*(?:(error|fatal|warning|warn|note|info)\s*:\s*)?(.+)$/i)
-      ?? line.match(/^\[(error|fatal|warning|warn|note|info)\]\s+(.+?):(\d+)(?::(\d+))?\s*:?\s*(.+)$/i);
+    const apache = native.exec(line);
+    if (apache) {
+      const [, severity, file, row, header] = apache;
+      const next = lines[index + 1]?.trim();
+      const hasBody = (!header || header.startsWith('(last token was ')) && next &&
+        !native.test(next) && !located(next) && !custom?.exec(next)?.groups?.file;
+      add({ file, line: number(row), severity, message: hasBody ? next : header || 'Thrift compiler error.' });
+      if (hasBody) index++;
+      continue;
+    }
+    const match = located(line);
     if (!match) continue;
     if (match[1] && /^(?:error|fatal|warning|warn|note|info)$/i.test(match[1])) {
       add({ file: match[2], line: number(match[3]), column: number(match[4]), severity: match[1], message: match[5] });

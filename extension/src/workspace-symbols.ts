@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { CancellationTokenSource, FileChangeType, SymbolKind, SymbolTag, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation, type Position, type SelectionRange } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { selectionFor, type Analysis, type CoreSymbol, type ReferenceKind, type Span } from './core';
-import { documentKey, documentRange, type DocumentStore, type DocumentAnalysis } from './documents';
+import { documentKey, documentRange, physicalDocumentKey, type DocumentStore, type DocumentAnalysis } from './documents';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
 import { isDeprecatedResolved } from './metadata';
 import type { ReferenceResolver } from './navigation';
@@ -150,6 +150,7 @@ function referenceNames(analysis: Analysis): ReadonlySet<string> {
 
 type SymbolIndex = Map<string, {
   stamp: string;
+  physical: string;
   symbols: SymbolInformation[];
   references: ReadonlySet<string>;
   hasIncludes: boolean;
@@ -181,10 +182,11 @@ async function indexFile(index: SymbolIndex, uri: string, store: DocumentStore, 
   }
   const stamp = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
   if (!force && index.get(uri)?.stamp === stamp) return;
-  const loaded = await store.loadDisk(uri);
+  const [loaded, physical] = await Promise.all([store.loadDisk(uri), physicalDocumentKey(uri)]);
   if (cancellation.isCancellationRequested) return;
   if (loaded) index.set(uri, {
     stamp,
+    physical,
     symbols: indexing(loaded),
     references: referenceNames(loaded.analysis),
     hasIncludes: loaded.analysis.includes.length > 0,
@@ -310,7 +312,9 @@ export class WorkspaceSymbols {
     opened: Iterable<string>,
     store: DocumentStore,
     cancellation: CancellationToken,
-    { resolver, prefix = false }: { resolver?: ReferenceResolver; prefix?: boolean } = {},
+    { resolver, prefix = false, extraMatches }: {
+      resolver?: ReferenceResolver; prefix?: boolean; extraMatches?: (symbol: SymbolInformation) => boolean;
+    } = {},
   ): Promise<SymbolInformation[]> {
     const watched = this.watched;
     const indexes: SymbolIndex[] = [];
@@ -338,35 +342,52 @@ export class WorkspaceSymbols {
     }
     if (cancellation.isCancellationRequested || watched !== this.watched) return [];
 
-    const open = new Map<string, SymbolInformation[]>();
+    const open = new Map<string, { physical: string; symbols: SymbolInformation[] }>();
+    const openPaths = new Set<string>();
     const inScope = (uri: string) => !mapped || (uri.startsWith('file:') && isWorkspacePath(fileURLToPath(uri), folders));
     for (const uri of opened) {
-      if (!inScope(uri)) continue;
       const loaded = store.loadOpen(uri);
-      if (loaded) open.set(documentKey(uri), indexing(loaded));
+      if (!loaded) continue;
+      const physical = await physicalDocumentKey(uri);
+      openPaths.add(physical);
+      if (inScope(uri)) open.set(documentKey(uri), { physical, symbols: indexing(loaded) });
     }
     const result: SymbolInformation[] = [];
     const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
     const dot = needle.lastIndexOf('.');
-    const add = (symbols: SymbolInformation[]) => {
-      for (const symbol of symbols) {
-        const found = typeof query !== 'string' ? query.has(symbol.name)
-          : prefix ? symbol.name.toLowerCase().startsWith(needle)
-          : dot >= 0 && symbol.containerName
-          ? matches(symbol.containerName.toLowerCase(), needle.slice(0, dot)) && matches(symbol.name.toLowerCase(), needle.slice(dot + 1))
-          : matches(symbol.name.toLowerCase(), needle);
-        if (found) result.push({ ...symbol });
+    const views = new Map<string, string[]>();
+    const add = async (uri: string, physical: string, symbols: SymbolInformation[]) => {
+      const matching = symbols.filter((symbol) => typeof query !== 'string' ? query.has(symbol.name) || extraMatches?.(symbol)
+        : prefix ? symbol.name.toLowerCase().startsWith(needle)
+        : dot >= 0 && symbol.containerName
+        ? matches(symbol.containerName.toLowerCase(), needle.slice(0, dot)) && matches(symbol.name.toLowerCase(), needle.slice(dot + 1))
+        : matches(symbol.name.toLowerCase(), needle));
+      if (!matching.length) return;
+      if (!prefix && resolver) {
+        const peers = views.get(physical) ?? [];
+        if (peers.length) {
+          const scope = await resolver.load(uri);
+          if (scope) for (const peer of peers) {
+            const candidate = await resolver.load(peer);
+            if (candidate && await resolver.sameScope(scope, candidate)) return;
+          }
+        }
+        peers.push(uri);
+        views.set(physical, peers);
       }
+      for (const symbol of matching) result.push({ ...symbol });
     };
+    for (const [uri, { physical, symbols }] of open) await add(uri, physical, symbols);
     const seen = new Set(open.keys());
     for (const index of indexes) {
-      for (const [uri, { symbols }] of index) {
+      for (const [uri, { physical, symbols }] of index) {
+        if (cancellation.isCancellationRequested) return [];
         if (seen.has(uri) || !inScope(uri)) continue;
         seen.add(uri);
-        add(symbols);
+        const view = openPaths.has(physical) ? await store.load(uri) : undefined;
+        await add(uri, physical, view ? indexing(view) : symbols);
       }
     }
-    for (const symbols of open.values()) add(symbols);
     result.sort((a, b) => a.name.localeCompare(b.name) || a.location.uri.localeCompare(b.location.uri));
     if (resolver) await Promise.all(result.map(async (information) => {
       if (cancellation.isCancellationRequested || information.tags?.includes(SymbolTag.Deprecated)) return;

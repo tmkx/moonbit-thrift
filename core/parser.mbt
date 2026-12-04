@@ -592,7 +592,11 @@ fn parse_document(
   check_semantics~ : Bool,
   apache_field_ids~ : Bool = false,
 ) -> ParseResult {
-  let (tokens, diagnostics, comments) = lex(source)
+  let string_escapes : Array[StringEscape] = []
+  let (tokens, diagnostics, comments) = lex(
+    source,
+    string_escapes=Some(string_escapes),
+  )
   let parser = new_parser(
     source,
     tokens,
@@ -615,5 +619,6 @@ fn parse_document(
     }),
     value_literals: parser.value_literals,
     comments,
+    string_escapes,
   }
 }

@@ -11,6 +11,7 @@ fn Parser::node(
   required_span~ : Span? = None,
   qualifier~ : String? = None,
   qualifier_span~ : Span? = None,
+  namespace_scope~ : String? = None,
   value_span~ : Span? = None,
   deprecated~ : Bool = false,
 ) -> SyntaxNode {
@@ -22,6 +23,7 @@ fn Parser::node(
     required_span,
     qualifier,
     qualifier_span,
+    namespace_scope,
     value_span,
     deprecated: if deprecated {
       Some(true)
@@ -266,6 +268,13 @@ fn Parser::return_clause(self : Parser) -> (TypeExpr, Array[SyntaxNode]) {
     types.push(self.type_expr(0))
   }
   while self.take(",") {
+    if !types.any(fn(type_) { type_ is Stream(_) || type_ is Sink(_, Some(_)) }) {
+      self.complete(
+        StreamingContinuation(types.any(fn(type_) { type_ is Sink(_, _) })),
+      )
+    } else {
+      self.complete(Blocked)
+    }
     if self.at("stream") || self.at("sink") {
       let (type_, nested) = self.streaming_type()
       types.push(type_)
@@ -471,7 +480,16 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       }
       let documentation = self.documented_separator(documentation)
       Some(
-        self.node(Namespace, start, name, None, [], documentation~, deprecated~),
+        self.node(
+          Namespace,
+          start,
+          name,
+          None,
+          [],
+          documentation~,
+          deprecated~,
+          namespace_scope=Some(scope.text),
+        ),
       )
     }
     "php_namespace" | "xsd_namespace" => {

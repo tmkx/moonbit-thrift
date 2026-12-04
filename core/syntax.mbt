@@ -82,6 +82,7 @@ pub(all) struct SyntaxNode {
   required_span : Span?
   qualifier : String?
   qualifier_span : Span?
+  namespace_scope : String?
   value_span : Span?
   deprecated : Bool?
   field_id : Int32?
@@ -123,11 +124,12 @@ fn SyntaxNode::to_symbol(
     required_span: self.required_span,
     qualifier: self.qualifier,
     qualifier_span: self.qualifier_span,
+    namespace_scope: self.namespace_scope,
     value_span: self.value_span,
     deprecated: self.deprecated,
     field_id: self.field_id,
     enum_value: self.enum_value,
-    string_value: if string_enum_member &&
+    string_value: if (string_enum_member || self.kind == Package) &&
       self.name.length() >= 2 &&
       self.name.code_unit_at(0) ==
       self.name.code_unit_at(self.name.length() - 1) {
@@ -161,4 +163,5 @@ pub(all) struct ParseResult {
   references : Array[Reference]
   value_literals : Array[ValueLiteral]
   comments : Array[Comment]
+  string_escapes : Array[StringEscape]
 }

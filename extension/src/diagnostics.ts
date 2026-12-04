@@ -6,7 +6,7 @@ import { documentKey, documentRange, type DocumentAnalysis } from './documents';
 import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { declarationCycles } from './declaration-cycles';
 import { ValueDiagnostics } from './value-diagnostics';
-import { annotationsOn, annotationScopeInfo, annotationTarget, annotationTargetScopes } from './metadata';
+import { annotationsOn, annotationScopeInfo, annotationTarget, annotationTargetScopes, isCanonicalAnnotationPackage } from './metadata';
 import { canIdentifyUnusedIncludes } from './includes';
 
 export interface SemanticDiagnostic extends CoreDiagnostic {
@@ -36,9 +36,7 @@ async function hasCanonicalAnnotation(
     if (typeof resolved === 'string') continue;
     const declaration = await resolver.underlyingDeclaration(resolved);
     if (typeof declaration === 'string' || declaration.symbol.name !== name) continue;
-    const packageName = declaration.scope.analysis.symbols.find((candidate) => candidate.kind === 'package')?.name
-      .replace(/^(?:"|')|(?:"|')$/g, '');
-    if (packageName === 'facebook.com/thrift/annotation') return true;
+    if (isCanonicalAnnotationPackage(declaration.scope)) return true;
   }
   return false;
 }
@@ -66,14 +64,19 @@ async function dialectDiagnostics(
   if (dialect === 'compatible') return [];
   const diagnostics: SemanticDiagnostic[] = [];
   const modern = dialect === 'fbthrift';
+  if (dialect === 'apache' || modern) {
+    for (const { span, extended } of root.analysis.string_escapes ?? []) {
+      if (!extended || !modern) diagnostics.push({
+        code: 'invalid-string-escape', message: 'Invalid string escape for ' + dialect + '.', span,
+      });
+    }
+  }
   const packageSymbols = root.analysis.symbols.filter((symbol) => symbol.kind === 'package');
-  const sourceText = root.document.getText();
   if (!modern) {
     for (const symbol of packageSymbols) diagnostics.push({
       code: 'unsupported-package', message: `The ${dialect} dialect does not support package declarations.`, span: symbol.span,
     });
-    if (dialect === 'thriftgo' && !root.analysis.symbols.some((symbol) => symbol.kind === 'namespace' &&
-        /^\s*namespace\s+go(?:\s|$)/.test(sourceText.slice(symbol.span.start, symbol.span.end)))) {
+    if (dialect === 'thriftgo' && !root.analysis.symbols.some((symbol) => symbol.namespace_scope === 'go')) {
       diagnostics.push({
         code: 'missing-go-namespace', severity: 'warning',
         message: 'The thriftgo dialect should declare a Go namespace.', span: { start: 0, end: 0 },
@@ -86,7 +89,7 @@ async function dialectDiagnostics(
     });
   } else {
     for (const symbol of packageSymbols) {
-      const packageName = symbol.name.replace(/^(?:"|')|(?:"|')$/g, '');
+      const packageName = symbol.string_value;
       if (!packageName || packageName === ';') {
         diagnostics.push({ code: 'empty-package', severity: 'warning', message: 'The fbthrift package must not be empty.', span: symbol.selection });
         continue;
@@ -334,7 +337,7 @@ export async function validateReferences(
   const root = resolver.scope(source);
   const values = new ValueDiagnostics(resolver, cancellation, dialect);
   const diagnostics: SemanticDiagnostic[] = [];
-  const annotationApplications = new Map<CoreSymbol, Set<string>>();
+  const annotationApplications = new Map<CoreSymbol, ResolvedReference[]>();
   const performs = new Set(root.analysis.symbols.flatMap(({ children }) =>
     children.flatMap(({ kind, type_span }) => kind === 'performs' && type_span ? [type_span.start] : [])));
   const resolvedIncludes = new Set<string>();
@@ -419,13 +422,16 @@ export async function validateReferences(
       const target = annotationTarget(root.analysis, reference.span);
       const targetScope = target && annotationTargetScopes[target.kind];
       if (target && targetScope) {
-        const identity = `${documentKey(declaration.scope.document.uri)}:${declaration.symbol.selection.start}`;
         let applications = annotationApplications.get(target);
-        if (!applications) annotationApplications.set(target, applications = new Set());
-        if (applications.has(identity)) diagnostics.push({
-          code: 'duplicate-annotation', message: `Annotation '${reference.name}' is applied more than once.`, span: reference.span,
-        });
-        applications.add(identity);
+        if (!applications) annotationApplications.set(target, applications = []);
+        for (const application of applications) {
+          if (!await resolver.sameDeclaration(application, declaration)) continue;
+          diagnostics.push({
+            code: 'duplicate-annotation', message: `Annotation '${reference.name}' is applied more than once.`, span: reference.span,
+          });
+          break;
+        }
+        applications.push(declaration);
         const allowed = await annotationScopeInfo(declaration, resolver, cancellation, dialect);
         if (allowed.scopes.size && !allowed.scopes.has(targetScope)) {
           diagnostics.push({
@@ -433,9 +439,7 @@ export async function validateReferences(
             message: `Annotation '${reference.name}' cannot be applied to a ${target.kind}; allowed scopes: ${[...allowed.scopes].join(', ')}.`,
             span: reference.span,
           });
-        } else if (dialect === 'fbthrift' && !allowed.scopes.size &&
-          declaration.scope.analysis.symbols.find((symbol) => symbol.kind === 'package')?.name
-            .replace(/^(?:"|')|(?:"|')$/g, '') !== 'facebook.com/thrift/annotation') {
+        } else if (dialect === 'fbthrift' && !allowed.scopes.size && !isCanonicalAnnotationPackage(declaration.scope)) {
           diagnostics.push({
             code: 'missing-annotation-scope',
             message: `Annotation '${reference.name}' does not declare an fbthrift annotation scope.`,

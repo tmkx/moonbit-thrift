@@ -11,6 +11,7 @@ import type { WorkspaceSymbols } from './workspace-symbols';
 import { isDeprecatedResolved, type AnnotationFilter } from './metadata';
 import type { ThriftDialect } from './diagnostics';
 
+const modernKeywords = new Set(['float', 'readonly', 'idempotent', 'stream', 'sink', 'performs', 'interaction', 'package']);
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   typedef: CompletionItemKind.TypeParameter,
   enum: CompletionItemKind.Enum,
@@ -169,7 +170,7 @@ export async function complete(
     return [...items.values()];
   }
   for (const keyword of query.keywords) {
-    if (keyword === 'float' && (dialect === 'apache' || dialect === 'thriftgo' || scope.find('type', 'float'))) continue;
+    if ((!supportsModernThrift(dialect) && modernKeywords.has(keyword)) || (keyword === 'float' && scope.find('type', 'float'))) continue;
     if (queryKind === 'value' && expected && (keyword === 'true' || keyword === 'false') &&
         (expected.declaration || !['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'float', 'double'].includes(expected.type.name))) continue;
     add(keyword, CompletionItemKind.Keyword);
@@ -224,6 +225,10 @@ export async function complete(
     if (typeof target !== 'string') await addSymbols(target, qualifier);
   }
   return [...items.values()];
+}
+
+export function supportsModernThrift(dialect: ThriftDialect): boolean {
+  return dialect === 'compatible' || dialect === 'fbthrift';
 }
 
 const importable = new Map<SymbolKind, CompletionItemKind>([
