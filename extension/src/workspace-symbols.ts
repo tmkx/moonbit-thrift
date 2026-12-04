@@ -1,5 +1,4 @@
 import { lstat, stat } from 'node:fs/promises';
-import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CancellationTokenSource, FileChangeType, SymbolKind, SymbolTag, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation, type Position, type SelectionRange } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
@@ -153,7 +152,7 @@ type SymbolIndex = Map<string, {
   stamp: string;
   symbols: SymbolInformation[];
   references: ReadonlySet<string>;
-  includes: ReadonlySet<string>;
+  hasIncludes: boolean;
 }>;
 
 interface WatchedIndex {
@@ -188,7 +187,7 @@ async function indexFile(index: SymbolIndex, uri: string, store: DocumentStore, 
     stamp,
     symbols: indexing(loaded),
     references: referenceNames(loaded.analysis),
-    includes: new Set(loaded.analysis.includes.map(({ path }) => basename(path).toLowerCase())),
+    hasIncludes: loaded.analysis.includes.length > 0,
   });
   else index.delete(uri);
 }
@@ -291,17 +290,17 @@ export class WorkspaceSymbols {
     return candidates.sort();
   }
 
-  async includeFiles(uri: string, store: DocumentStore, cancellation: CancellationToken): Promise<string[] | undefined> {
+  async includeFiles(store: DocumentStore, cancellation: CancellationToken): Promise<string[] | undefined> {
     const watched = this.watched;
-    if (!watched || !uri.startsWith('file:')) return;
+    if (!watched) return;
     if (cancellation.isCancellationRequested) return [];
     await updateWatched(watched, store);
     if (cancellation.isCancellationRequested) return [];
     if (watched !== this.watched) return;
 
-    const name = basename(fileURLToPath(uri)).toLowerCase();
+    // A file symlink can give the same destination a different basename.
     const candidates: string[] = [];
-    for (const [candidate, entry] of watched.index) if (entry.includes.has(name)) candidates.push(candidate);
+    for (const [candidate, entry] of watched.index) if (entry.hasIncludes) candidates.push(candidate);
     return candidates.sort();
   }
 

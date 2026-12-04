@@ -16,7 +16,7 @@ priv enum CompletionSite {
   AnnotationType
   NamespaceScope
   Value(ValueContext?)
-  MapKey(ValueContext, Array[ValueField])
+  MapKey(ValueContext, Array[ValueField], Int32)
 }
 
 ///|
@@ -36,6 +36,7 @@ priv struct CompletionQuery {
   exclude : String
   value_context : ValueContext?
   used_fields : Array[String]?
+  container_start : Int32?
 }
 
 ///|
@@ -166,7 +167,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     .unwrap_or("")
   let span = { start, end, }
   let prefix = qualifier.unwrap_or("") + source[start:offset].to_owned()
-  if probe.site is Some(MapKey(value_context, fields)) {
+  if probe.site is Some(MapKey(value_context, fields, container_start)) {
     return Some({
       kind: "map-key",
       keywords: ["true", "false"],
@@ -181,6 +182,37 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       exclude: value_exclude,
       value_context: Some(value_context),
       used_fields: Some(fields.map(fn(field) { field.name })),
+      container_start: Some(container_start),
+    })
+  }
+  if probe.site is Some(Value(value_context)) {
+    if quote != "" {
+      match value_context {
+        None => return None
+        Some(context) if primitive_types.contains(context.root.name) =>
+          return None
+        _ => ()
+      }
+    }
+    return Some({
+      kind: "value",
+      keywords: if quote == "" {
+        ["true", "false"]
+      } else {
+        []
+      },
+      prefix: if quote == "" {
+        prefix
+      } else {
+        decode_string_content(prefix)
+      },
+      qualifier,
+      span,
+      quote,
+      exclude: value_exclude,
+      value_context,
+      used_fields: None,
+      container_start: None,
     })
   }
   if quote != "" {
@@ -200,23 +232,11 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
         exclude: "",
         value_context: None,
         used_fields: None,
+        container_start: None,
       })
     } else {
       None
     }
-  }
-  if probe.site is Some(Value(value_context)) {
-    return Some({
-      kind: "value",
-      keywords: ["true", "false"],
-      prefix,
-      qualifier,
-      span,
-      quote,
-      exclude: value_exclude,
-      value_context,
-      used_fields: None,
-    })
   }
   let (kind, extra, exclude) = match probe.site {
     Some(TopLevel) => ("keyword", definition_keywords, "")
@@ -251,7 +271,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     _ => return None
   }
   let keywords = if kind == "type" {
-    [..primitive_types, "list", "set", "map", ..extra]
+    [..primitive_types, "float", "list", "set", "map", ..extra]
   } else {
     extra
   }
@@ -265,6 +285,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     exclude,
     value_context: None,
     used_fields: None,
+    container_start: None,
   })
 }
 

@@ -39,6 +39,7 @@ pub(all) struct Symbol {
   declared_type : ValueType?
   field_id : Int32?
   enum_value : Int32?
+  string_value : String?
   implicit_value : Bool?
   oneway : OnewayMethod?
   children : Array[Symbol]
@@ -132,6 +133,7 @@ pub(all) struct ValueLiteral {
   non_field_keys : Array[Span]?
   literal_keys : Array[LiteralKey]?
   elements : Array[LiteralElement]?
+  incomplete : Bool?
 }
 
 ///|

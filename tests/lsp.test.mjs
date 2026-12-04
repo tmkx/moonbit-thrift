@@ -887,10 +887,12 @@ test('LSP resolves structured annotations and validates their known fields', { t
 
 test('LSP completes record keys without duplicating quotes or commented separators', { timeout: 15000 }, async (t) => {
   const source = [
-    'struct Config { 1: string name }',
+    'struct Config { 1: string name, 2: string option }',
     'const Config CLOSED = {"na"}',
     'const Config COMMENTED = {na /* keep */ : "x"}',
     '@Config{na /* keep */ = "x"} struct Annotated {}',
+    '@Config{na = "x", option = "y"} struct WithOption {}',
+    'const Config LATER = {"": "x", "option": "y"',
   ].join('\n');
   const uri = 'untitled:record-key-completion';
   const { connection } = await startServer(t);
@@ -900,6 +902,8 @@ test('LSP completes record keys without duplicating quotes or commented separato
   assert.match(apply(await completeName('"na"', 3)), /CLOSED = \{"name": \}/);
   assert.match(apply(await completeName('na \/\* keep \*\/ :', 2)), /COMMENTED = \{"name" \/\* keep \*\/ : "x"\}/);
   assert.match(apply(await completeName('@Config{na', '@Config{na'.length)), /@Config\{name \/\* keep \*\/ = "x"\}/);
+  assert.deepEqual((await completion(connection, uri, source, '@Config{na =', '@Config{'.length)).map(({ label }) => label), ['name']);
+  assert.deepEqual((await completion(connection, uri, source, 'LATER = {""', 'LATER = {"'.length)).map(({ label }) => label), ['name']);
 });
 
 test('LSP completes include paths from local and configured directories without changing quotes', { timeout: 15000 }, async (t) => {
@@ -971,12 +975,14 @@ test('LSP completes annotation names, namespaces, and C++ include paths', { time
 
 test('LSP validates and completes legacy slist and senum values', { timeout: 15000 }, async (t) => {
   const source = [
-    'senum Flavor { "vanilla", "chocolate" }',
+    'senum Flavor { "vanilla", "chocolate", "cafe\'s" }',
     'const Flavor GOOD = "vanilla"',
     'const Flavor BAD = 1',
     'const Flavor NEXT = ',
     'const slist NAMES = ["ok", 1]',
     'const list<i32> NUMBERS = NAMES',
+    'const list<Flavor> ITEMS = ["ch"]',
+    "const Flavor SINGLE = 'caf'",
   ].join('\n');
   const uri = 'untitled:legacy-values';
   const { connection, diagnostics } = await startServer(t);
@@ -985,7 +991,16 @@ test('LSP validates and completes legacy slist and senum values', { timeout: 150
   const found = (await diagnostics((item) => item.uri === uri)).diagnostics;
   assert.deepEqual(found.filter(({ code }) => code === 'value-type-mismatch').map(({ range }) => document.getText(range)).sort(), ['1', '1', 'NAMES'].sort());
   const values = await completion(connection, uri, source, 'const Flavor NEXT = ', 'const Flavor NEXT = '.length);
-  assert.deepEqual(values.map(({ label }) => label).filter((label) => label.startsWith('"')), ['"vanilla"', '"chocolate"']);
+  assert.deepEqual(values.map(({ label }) => label).filter((label) => label.startsWith('"')), ['"vanilla"', '"chocolate"', '"cafe\'s"']);
+  for (const [prefix, text, result] of [
+    ['"ch"', 'chocolate', 'ITEMS = ["chocolate"]'],
+    ["'caf'", "cafe\\'s", "SINGLE = 'cafe\\'s'"],
+  ]) {
+    const [match, ...rest] = await completion(connection, uri, source, prefix, prefix.length - 1);
+    assert.deepEqual(rest, []);
+    assert.equal(match.textEdit.newText, text);
+    assert.ok(TextDocument.applyEdits(document, [match.textEdit]).includes(result));
+  }
 });
 
 test('LSP offers conservative typo fixes for symbols and record fields', { timeout: 15000 }, async (t) => {
@@ -2352,7 +2367,9 @@ test('LSP treats multiple spellings of the same include as one destination', { t
   const types = 'include "base.thrift"\n// Main payload.\nstruct Payload { 1: base.Data data }\nconst i32 COUNT = 42';
   const root = await fixture(t, {
     'api.thrift': '', 'shared/types.thrift': types, 'other/types.thrift': 'struct Payload {}',
-    'shared/base.thrift': 'struct Data {}', 'other/base.thrift': 'struct Data { 1: string path }',
+    'shared/base.thrift': 'include "../up.thrift"\nstruct Data { 1: up.Marker marker }',
+    'other/base.thrift': 'struct Data { 1: string path }',
+    'up.thrift': 'struct Marker {}', 'other/up.thrift': 'struct Marker { 1: string path }',
   });
   const uri = (path) => pathToFileURL(join(root, path)).href;
   const api = uri('api.thrift');
@@ -2396,6 +2413,58 @@ test('LSP treats multiple spellings of the same include as one destination', { t
   await symlink(join(root, 'shared/types.thrift'), join(root, 'shared/model.thrift'), 'file');
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri: api, version: 4 }, contentChanges: [{ text: moved }] });
   assert.deepEqual(await codes(4), ['ambiguous-include-prefix', 'ambiguous-include-prefix']);
+
+  await symlink(join(root, 'shared'), join(root, 'other/linked'), 'dir');
+  const transitive = 'include "shared/types.thrift"\ninclude "other/linked/types.thrift"\nstruct Api { 1: types.Payload data }';
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri: api, version: 5 }, contentChanges: [{ text: transitive }] });
+  assert.deepEqual(await codes(5), ['ambiguous-include-prefix', 'ambiguous-include-prefix']);
+});
+
+test('LSP shares unsaved IDL and rename edits across equivalent symlink paths', { timeout: 15000 }, async (t) => {
+  const model = 'struct Payload {}';
+  const direct = 'include "models/model.thrift"\nstruct Direct { 1: model.Payload item }';
+  const linked = 'include "models/linked.thrift"\nstruct Linked { 1: linked.Payload item }';
+  const root = await fixture(t, { 'models/model.thrift': model, 'direct.thrift': direct, 'linked.thrift': linked });
+  await symlink(join(root, 'models/model.thrift'), join(root, 'models/linked.thrift'), 'file');
+  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const target = uri('models/model.thrift');
+  const targetAlias = uri('models/linked.thrift');
+  const directUri = uri('direct.thrift');
+  const linkedUri = uri('linked.thrift');
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t, {
+    rootUri: pathToFileURL(root).href, initializationOptions: { workspaceFileEvents: true },
+  });
+  await open(connection, target, model);
+  await open(connection, directUri, direct);
+  const query = (uri, source, name) => ({ textDocument: { uri }, position: position(source, name) });
+  const references = async (point) =>
+    (await connection.sendRequest('textDocument/references', { ...point, context: { includeDeclaration: false } })).map(({ uri }) => uri).sort();
+  assert.deepEqual(await references(query(target, model, 'Payload')), [directUri, linkedUri]);
+  assert.deepEqual(await references(query(directUri, direct, 'models/model.thrift')), [directUri, linkedUri]);
+  await open(connection, linkedUri, linked);
+  assertTarget(await definition(connection, linkedUri, linked, 'Payload'), target, model, 'Payload');
+  const rename = () => connection.sendRequest('textDocument/rename', {
+    ...query(linkedUri, linked, 'Payload'), newName: 'Renamed',
+  });
+  const { changes } = await rename();
+  assert.deepEqual(Object.keys(changes).sort(), [directUri, linkedUri, target].sort());
+  assert.equal(changes[target][0].newText, 'Renamed');
+  assert.deepEqual((await diagnostics((item) => item.uri === linkedUri)).diagnostics, []);
+  const refreshed = nextDiagnostics((item) => item.uri === linkedUri && item.diagnostics.some(({ code }) => code === 'unresolved-type'));
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri: target, version: 2 }, contentChanges: [{ text: 'struct Unsaved {}' }],
+  });
+  const { diagnostics: [missing] } = await refreshed;
+  assert.deepEqual(await definition(connection, linkedUri, linked, 'Payload'), []);
+  assert.equal((await definition(connection, linkedUri, linked, 'linked.Payload'))[0].targetUri, targetAlias);
+  const actions = await connection.sendRequest('textDocument/codeAction', {
+    textDocument: { uri: linkedUri }, range: missing.range, context: { diagnostics: [missing] },
+  });
+  const create = actions.find(({ title }) => title === "Create struct 'Payload'");
+  assert.deepEqual(Object.keys(create.edit.changes), [target]);
+  await open(connection, targetAlias, model);
+  assertTarget(await definition(connection, linkedUri, linked, 'Payload'), targetAlias, model, 'Payload');
+  await assert.rejects(rename(), /different contents or include resolution/);
 });
 
 test('LSP points ambiguous include prefixes at their paths instead of at their uses', { timeout: 15000 }, async (t) => {
@@ -2580,6 +2649,9 @@ test('LSP filters local and auto-imported annotations by the application scope',
     '@scope.Field struct MarkField {}',
     'struct Holder { @Mark 1: string field }',
     '@Mark struct TopLevel {}',
+    '@MarkFeld struct Misspelling {}',
+    '@MarkStruc struct ValidCandidate {}',
+    '@MarkExternalField struct ExternalWrong {}',
   ].join('\n');
   const annotations = [
     'package "example.dev/annotations"',
@@ -2593,7 +2665,7 @@ test('LSP filters local and auto-imported annotations by the application scope',
     'scope.thrift': 'package "facebook.com/thrift/annotation"\nstruct Field {}\nstruct Struct {}',
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
-  const { connection } = await startServer(t, {
+  const { connection, diagnostics } = await startServer(t, {
     rootUri: pathToFileURL(root).href,
     capabilities: { workspace: { configuration: true } },
   }, ({ items }) => items.map(() => ({ dialect: 'fbthrift' })));
@@ -2601,6 +2673,19 @@ test('LSP filters local and auto-imported annotations by the application scope',
   const labels = async (needle, shift) => (await completion(connection, uri, source, needle, shift)).map(({ label }) => label).sort();
   assert.deepEqual(await labels('@Mark 1:', 5), ['MarkField', 'external.MarkExternalField']);
   assert.deepEqual(await labels('@Mark struct', 5), ['MarkStruct', 'external.MarkExternalStruct']);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const listed = (await diagnostics((item) => item.uri === uri)).diagnostics;
+  for (const [name, expected] of [
+    ['MarkFeld', ["Create struct 'MarkFeld'"]],
+    ['MarkStruc', ["Change to 'MarkStruct'", "Create struct 'MarkStruc'"]],
+    ['MarkExternalField', ["Create struct 'MarkExternalField'"]],
+  ]) {
+    const diagnostic = listed.find(({ code, range }) => code === 'unresolved-annotation' && document.getText(range) === name);
+    const actions = await connection.sendRequest('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    assert.deepEqual(actions.map(({ title }) => title), expected);
+  }
 });
 
 test('LSP validates unopened workspace files on demand', { timeout: 15000 }, async (t) => {
@@ -2658,20 +2743,28 @@ test('LSP diagnoses and organizes redundant includes conservatively', { timeout:
   const source = 'include "z.thrift"\ninclude "./z.thrift"\ninclude "a.thrift"\nstruct Use { 1: z.Z value }\n';
   const root = await fixture(t, { 'api.thrift': source, 'z.thrift': 'struct Z {}', 'a.thrift': 'struct A {}' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
-  const { connection, diagnostics } = await startServer(t, { capabilities: { workspace: { configuration: true } } },
+  const { connection, diagnostics } = await startServer(t, {
+    capabilities: { workspace: { configuration: true, workspaceEdit: { documentChanges: true } } },
+  },
     ({ items }) => items.map(({ section }) => section === 'moonbitThrift.organizeIncludes.onSave' ? true : {}));
   await open(connection, uri, source);
   const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
   assert.deepEqual(found.map(({ code }) => code), ['redundant-include', 'unused-include']);
-  const [fix] = await connection.sendRequest('textDocument/codeAction', {
-    textDocument: { uri }, range: found[0].range, context: { diagnostics: found, only: ['quickfix'] },
+  const fixes = (items) => connection.sendRequest('textDocument/codeAction', {
+    textDocument: { uri }, range: items[0].range, context: { diagnostics: items, only: ['quickfix'] },
   });
+  const [fix] = await fixes(found);
   assert.equal(fix.title, 'Remove redundant include');
   const document = TextDocument.create(uri, 'thrift', 1, source);
-  assert.ok(!TextDocument.applyEdits(document, fix.edit.changes[uri]).includes('./z.thrift'));
+  const [change] = fix.edit.documentChanges;
+  assert.deepEqual(change.textDocument, { uri, version: 1 });
+  assert.ok(!TextDocument.applyEdits(document, change.edits).includes('./z.thrift'));
   const edits = await connection.sendRequest('moonbitThrift/organizeIncludes', { uri });
   assert.equal(TextDocument.applyEdits(document, edits),
     'include "z.thrift"\nstruct Use { 1: z.Z value }\n');
+  const nowUsed = source.replace('z.Z value', 'z.Z value, 2: a.A second');
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: nowUsed }] });
+  assert.deepEqual(await fixes([found[1]]), []);
   const preserve = [
     'include "a.thrift" // The "default" import.',
     '// Keep the following import.',
@@ -2681,7 +2774,7 @@ test('LSP diagnoses and organizes redundant includes conservatively', { timeout:
   const organize = () => connection.sendRequest('moonbitThrift/organizeIncludes', { uri });
   const organizeOnSave = () => connection.sendRequest('textDocument/willSaveWaitUntil', { textDocument: { uri }, reason: 1 });
   for (const [index, text] of [preserve, 'include "z.thrift"\nstruct Use { 1: z. }'].entries()) {
-    const version = index + 2;
+    const version = index + 3;
     await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version }, contentChanges: [{ text }] });
     assert.deepEqual(await organize(), []);
     assert.deepEqual(await organizeOnSave(), []);
@@ -3292,6 +3385,9 @@ test('dialect profiles validate packages, field policies, enum qualification, an
     'const State CURRENT = READY',
     'struct Item { 1: required i32 id, 2: optional string label = "x" }',
     'union Choice { 1: i32 number = 1 }',
+    'const float RATE = 1.25',
+    'const float OVERFLOW = 1e40',
+    'const list<float> INVALID = ["bad"]',
   ].join('\n');
   const uri = 'untitled:dialect-policies';
   const strict = await startServer(t, { capabilities: { workspace: { configuration: true } } },
@@ -3301,6 +3397,12 @@ test('dialect profiles validate packages, field policies, enum qualification, an
   for (const code of ['deprecated-required-field', 'optional-field-default', 'union-field-default', 'unqualified-enum-value']) {
     assert.ok(codes.includes(code), `Missing ${code}: ${codes.join(', ')}`);
   }
+
+  assert.deepEqual(codes.filter((code) => ['unresolved-type', 'value-type-mismatch', 'float-out-of-range'].includes(code)),
+    ['float-out-of-range', 'value-type-mismatch']);
+  assert.deepEqual((await completion(strict.connection, uri, source, 'float RATE', 3)).map(({ label }) => label), ['float']);
+  const [ready] = await completion(strict.connection, uri, source, '= READY', '= RE'.length);
+  assert.equal(ready.textEdit.newText, 'State.READY');
 
   const missing = 'untitled:missing-package';
   await open(strict.connection, missing, 'struct MissingPackage {}');
@@ -3327,6 +3429,53 @@ test('dialect profiles validate packages, field policies, enum qualification, an
     textDocument: { uri: apacheUri }, range: { start: { line: 0, character: 0 }, end: { line: 3, character: 0 } },
   });
   assert.deepEqual(hints.map(({ label }) => label), ['-1:', '-2:', '-4:', '-1:', '-2:']);
+  const floating = 'const float VALUE = 1';
+  await open(apache.connection, 'untitled:apache-float', floating);
+  assert.deepEqual((await apache.diagnostics((item) => item.uri === 'untitled:apache-float')).diagnostics.map(({ code }) => code), ['unsupported-float']);
+  assert.deepEqual(await completion(apache.connection, 'untitled:apache-float', floating, 'float', 3), []);
+  await open(apache.connection, 'untitled:apache-named-float', 'struct float {}\nstruct Holder { 1: float value }');
+  assert.deepEqual((await apache.diagnostics((item) => item.uri === 'untitled:apache-named-float')).diagnostics, []);
+});
+
+test('LSP completes qualified fbthrift enum values and auto-imports interactions', { timeout: 15000 }, async (t) => {
+  const source = [
+    'package "example.dev/api"',
+    'include "types.thrift"',
+    'include "aliases.thrift"',
+    'const types.State CURRENT = RE',
+    'const aliases.Status TRANSITIVE = OP',
+    'service Api { performs Rem; }',
+    'service Child extends Rem {}',
+  ].join('\n');
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'types.thrift': 'enum State { READY }',
+    'aliases.thrift': 'include "transitive.thrift"\ntypedef transitive.Mode Status',
+    'transitive.thrift': 'enum Mode { OPEN }',
+    'rooms.thrift': 'interaction RemoteRoom {}\nservice RemoteService {}',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection } = await startServer(t, {
+    rootUri: pathToFileURL(root).href, initializationOptions: { dialect: 'fbthrift' },
+  });
+  await open(connection, uri, source);
+  const completeAt = (needle) => completion(connection, uri, source, needle, needle.length);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const [direct, ...otherValues] = await completeAt('CURRENT = RE');
+  assert.deepEqual(otherValues, []);
+  assert.equal(direct.textEdit.newText, 'types.State.READY');
+  assert.equal(direct.additionalTextEdits, undefined);
+  const [transitive] = await completeAt('TRANSITIVE = OP');
+  assert.equal(transitive.textEdit.newText, 'transitive.Mode.OPEN');
+  const applied = TextDocument.applyEdits(document, [...transitive.additionalTextEdits, transitive.textEdit]);
+  assert.ok(applied.includes('include "transitive.thrift"'));
+  assert.ok(applied.includes('TRANSITIVE = transitive.Mode.OPEN'));
+
+  const interactions = await completeAt('performs Rem');
+  assert.deepEqual(interactions.map(({ label }) => label), ['rooms.RemoteRoom']);
+  assert.ok(TextDocument.applyEdits(document, [...interactions[0].additionalTextEdits, interactions[0].textEdit])
+    .includes('performs rooms.RemoteRoom;'));
+  assert.deepEqual((await completeAt('extends Rem')).map(({ label }) => label), ['rooms.RemoteService']);
 });
 
 test('deprecated metadata resolves the canonical annotation and reaches auto-import completion', { timeout: 15000 }, async (t) => {

@@ -62,7 +62,7 @@ export class ServiceHierarchy {
         const parent = scope.serviceParent(symbol);
         if (!parent) continue;
         const resolved = await this.resolver.resolve(scope, parent);
-        if (typeof resolved !== 'string' && resolved.scope === target.scope && resolved.symbol === target.symbol) result.push(this.item(scope, symbol));
+        if (typeof resolved !== 'string' && await this.resolver.sameDeclaration(resolved, target)) result.push(this.item(scope, symbol));
       }
     }
     return result.sort((a, b) => a.name.localeCompare(b.name) || a.uri.localeCompare(b.uri));

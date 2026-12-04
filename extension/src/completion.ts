@@ -1,14 +1,15 @@
 import { readdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CompletionItemKind, CompletionItemTag, SymbolKind, type CancellationToken, type CompletionItem } from 'vscode-languageserver/node';
+import { CompletionItemKind, CompletionItemTag, SymbolKind, type CancellationToken, type CompletionItem, type TextEdit } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
 import { documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis, type DocumentStore } from './documents';
-import { compatibleTypes, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
+import { compatibleTypes, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { isThriftFile } from './workspace';
 import type { WorkspaceSymbols } from './workspace-symbols';
 import { isDeprecatedResolved, type AnnotationFilter } from './metadata';
+import type { ThriftDialect } from './diagnostics';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   typedef: CompletionItemKind.TypeParameter,
@@ -63,6 +64,25 @@ async function includePaths(
   return [...items.values()];
 }
 
+async function qualifiedEnumName(
+  source: DocumentAnalysis, query: CompletionQuery, target: ResolvedReference, resolver: ReferenceResolver,
+): Promise<{ name: string; include?: TextEdit } | undefined> {
+  const scope = resolver.scope(source);
+  if (await resolver.sameScope(scope, target.scope)) return { name: target.symbol.name };
+  for (const prefix of scope.includesByPrefix.keys()) {
+    const included = await resolver.prefixTarget(scope, prefix);
+    if (typeof included !== 'string' && await resolver.sameScope(included, target.scope)) return { name: `${prefix}.${target.symbol.name}` };
+  }
+  const uri = target.scope.document.uri;
+  if (!source.document.uri.startsWith('file:') || !uri.startsWith('file:')) return;
+  const path = fileURLToPath(uri);
+  const prefix = includeFilePrefix(path);
+  if (!includePrefix.test(prefix) || source.analysis.includes.some((entry) => includePrefixesOverlap(entry.prefix, prefix))) return;
+  const from = dirname(fileURLToPath(source.document.uri));
+  const include = includeEdit(source, relative(from, path).split(sep).join('/'));
+  if (source.document.offsetAt(include.range.start) < query.span.start) return { name: `${prefix}.${target.symbol.name}`, include };
+}
+
 export async function complete(
   source: DocumentAnalysis,
   offset: number,
@@ -70,7 +90,7 @@ export async function complete(
   resolver: ReferenceResolver,
   directories: readonly string[],
   cancellation: CancellationToken,
-  allowAnnotation?: AnnotationFilter,
+  { allowAnnotation, dialect }: { allowAnnotation?: AnnotationFilter; dialect: ThriftDialect },
 ): Promise<CompletionItem[]> {
   const { document } = source;
   if (query.kind === 'include' || query.kind === 'cpp-include') {
@@ -100,6 +120,10 @@ export async function complete(
         ? documentRange(document, { start: query.span.start, end: query.span.end + 1 })
         : range;
       const used = new Set(query.used_fields);
+      const literal = source.analysis.value_literals.find(({ kind, span }) => kind === 'map' && span.start === query.container_start);
+      for (const field of literal?.fields ?? []) {
+        if (field.span.end <= query.span.start || field.span.start >= query.span.end) used.add(field.name);
+      }
       return record.children.filter((field) => field.name !== '<missing>' && !used.has(field.name) && field.name.toLowerCase().startsWith(prefix)).map((field) => ({
         label: field.name,
         kind: CompletionItemKind.Field,
@@ -112,35 +136,56 @@ export async function complete(
             : JSON.stringify(field.name) + (hasSeparator ? '' : ': ') },
       }));
     }
-    if (query.quote) return [];
   }
   const queryKind = query.kind === 'map-key' ? 'value'
     : query.kind === 'exception' || query.kind === 'annotation' || query.kind === 'interaction' ? 'type' : query.kind;
   const items = new Map<string, CompletionItem>();
-  const accepts = (label: string) => label.toLowerCase().startsWith(prefix) && !items.has(label) &&
+  const accepts = (label: string, match = label) => match.toLowerCase().startsWith(prefix) && !items.has(label) &&
     (!query.qualifier || label.startsWith(query.qualifier));
-  function add(label: string, kind: CompletionItemKind, documentation?: string, deprecated = false): void {
-    if (!accepts(label)) return;
+  function add(label: string, kind: CompletionItemKind, documentation?: string, deprecated = false, match?: string, include?: TextEdit): void {
+    if (!accepts(label, match)) return;
     const newText = label.slice(query.qualifier?.length ?? 0);
     items.set(label, { label, kind, documentation, tags: deprecated ? [CompletionItemTag.Deprecated] : undefined,
-      filterText: query.qualifier ? newText : undefined, textEdit: { range, newText } });
+      filterText: query.qualifier ? newText : match, textEdit: { range, newText }, additionalTextEdits: include ? [include] : undefined });
   }
   const expected = queryKind === 'value' ? await resolver.expectedType(scope, query.value_context) : undefined;
+  const expectedDeclaration = expected?.declaration;
+  const symbol = expectedDeclaration?.symbol;
+  if (query.quote) {
+    if (symbol?.kind !== 'enum' || symbol.detail !== 'senum' || !expectedDeclaration) return [];
+    const text = document.getText();
+    const closed = text[query.span.end] === query.quote;
+    const rawPrefix = text.slice(query.span.start, offset);
+    for (const member of symbol.children) {
+      const value = member.string_value;
+      if (value == null || !accepts(member.name, value)) continue;
+      if (cancellation.isCancellationRequested) return [];
+      const newText = escapeIncludePath(value, query.quote) + (closed ? '' : query.quote);
+      const deprecated = await isDeprecatedResolved(expectedDeclaration.scope, member, resolver);
+      items.set(member.name, { label: member.name, kind: CompletionItemKind.EnumMember, documentation: member.documentation || undefined,
+        filterText: rawPrefix + escapeIncludePath(value.slice(query.prefix.length), query.quote),
+        textEdit: { range, newText }, tags: deprecated ? [CompletionItemTag.Deprecated] : undefined });
+    }
+    return [...items.values()];
+  }
   for (const keyword of query.keywords) {
+    if (keyword === 'float' && (dialect === 'apache' || dialect === 'thriftgo' || scope.find('type', 'float'))) continue;
     if (queryKind === 'value' && expected && (keyword === 'true' || keyword === 'false') &&
-        (expected.declaration || !['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'double'].includes(expected.type.name))) continue;
+        (expected.declaration || !['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'float', 'double'].includes(expected.type.name))) continue;
     add(keyword, CompletionItemKind.Keyword);
   }
   if (queryKind === 'keyword' || queryKind === 'namespace') return [...items.values()];
   if (queryKind === 'value' && !expected && query.value_context?.path.includes('key')) return [];
-  const expectedDeclaration = expected?.declaration;
-  const symbol = expectedDeclaration?.symbol;
   const expectedEnum = symbol?.kind === 'enum' && symbol.detail !== 'senum' ? symbol : undefined;
   if (expectedDeclaration && symbol?.kind === 'enum' && !prefix.includes('.')) {
+    const requireQualifier = dialect === 'fbthrift' && expectedEnum !== undefined;
+    const qualified = requireQualifier ? await qualifiedEnumName(source, query, expectedDeclaration, resolver) : undefined;
     for (const member of symbol.children) {
       if (cancellation.isCancellationRequested) return [];
-      if (accepts(member.name)) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined,
-        await isDeprecatedResolved(expectedDeclaration.scope, member, resolver));
+      if (requireQualifier && !qualified) break;
+      const label = qualified ? `${qualified.name}.${member.name}` : member.name;
+      if (accepts(label, member.name)) add(label, CompletionItemKind.EnumMember, member.documentation || undefined,
+        await isDeprecatedResolved(expectedDeclaration.scope, member, resolver), qualified ? member.name : undefined, qualified?.include);
     }
   }
 
@@ -157,7 +202,8 @@ export async function complete(
         if (allowAnnotation && !await allowAnnotation(declaration)) continue;
       }
       if (query.kind === 'interaction' && entry.symbol.kind !== 'interaction') continue;
-      if (entry.enumOwner && expectedEnum && entry.enumOwner !== expectedEnum) continue;
+      if (entry.enumOwner && expectedEnum && expectedDeclaration &&
+          !await resolver.sameDeclaration({ scope: target, symbol: entry.enumOwner }, expectedDeclaration)) continue;
       if (queryKind === 'value' && expected) {
         const actual = entry.enumOwner
           ? { scope: target, type: { name: entry.enumOwner.name, args: [] }, declaration: { scope: target, symbol: entry.enumOwner, span: entry.enumOwner.selection } }
@@ -201,7 +247,9 @@ export async function completeImports(
   const { document, analysis } = source;
   const referenceKind = query.kind === 'exception' || query.kind === 'annotation' || query.kind === 'interaction' ? 'type'
     : query.kind === 'map-key' && !query.quote ? 'value' : query.kind;
-  if ((referenceKind !== 'type' && referenceKind !== 'service' && referenceKind !== 'value') || !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
+  if ((referenceKind !== 'type' && referenceKind !== 'service' && referenceKind !== 'value') || query.quote ||
+      !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
+  const interfaceKind = query.kind === 'interaction' ? 'interaction' : referenceKind === 'service' ? 'service' : undefined;
   if (query.kind === 'map-key' && query.value_context) {
     const parent = await resolver.expectedType(resolver.scope(source), { ...query.value_context, path: query.value_context.path.slice(0, -1) });
     if (isRecord(parent?.declaration?.symbol)) return [];
@@ -223,7 +271,7 @@ export async function completeImports(
     const member = referenceKind === 'value' && symbol.kind === SymbolKind.EnumMember && symbol.containerName !== undefined;
     if (kind === undefined || (symbol.containerName !== undefined && !member) ||
         (referenceKind === 'value') !== (symbol.kind === SymbolKind.Constant || member) ||
-        (referenceKind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
+        (interfaceKind !== undefined) !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
         documentKey(uri) === documentKey(document.uri)) continue;
     const path = fileURLToPath(uri);
     const alias = includeFilePrefix(path);
@@ -241,7 +289,7 @@ export async function completeImports(
     if (document.offsetAt(includeChange.range.start) >= query.span.start) continue;
     const tagged = !!symbol.tags?.length;
     const needsDeclaration: boolean = referenceKind === 'value' || query.kind === 'exception' ||
-      query.kind === 'annotation' || query.kind === 'interaction';
+      query.kind === 'annotation' || interfaceKind !== undefined;
     const target: ReferenceScope | undefined = needsDeclaration || !tagged ? await resolver.load(uri) : undefined;
     const declaration = target?.find(referenceKind, name);
     if (referenceKind === 'value') {
@@ -262,7 +310,7 @@ export async function completeImports(
       if (!resolved || typeof resolved === 'string' || !isRecord(resolved.symbol)) continue;
       if (allowAnnotation && !await allowAnnotation(resolved)) continue;
     }
-    if (query.kind === 'interaction' && declaration?.kind !== 'interaction') continue;
+    if (interfaceKind && declaration?.kind !== interfaceKind) continue;
     seen.add(key);
     const newText = label.slice(query.qualifier?.length ?? 0);
     const deprecated = tagged || (!!target && !!declaration && await isDeprecatedResolved(target, declaration, resolver));

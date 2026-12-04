@@ -34,11 +34,14 @@ function isEnum(symbol?: CoreSymbol): boolean {
   return symbol?.kind === 'enum' && symbol.detail !== 'senum';
 }
 
-function checkEnumMember(ref: CoreReference, value: ResolvedReference, expected?: ScopedType): CoreDiagnostic | undefined {
+async function checkEnumMember(
+  resolver: ReferenceResolver, ref: CoreReference, value: ResolvedReference, expected?: ScopedType,
+): Promise<CoreDiagnostic | undefined> {
   if (value.symbol.kind !== 'enum-member' || !expected) return;
   const { type, declaration } = expected;
   if (declaration && isEnum(declaration.symbol)) {
-    if (value.scope !== declaration.scope || !declaration.symbol.children.includes(value.symbol)) {
+    const member = declaration.symbol.children.find(({ name }) => name === value.symbol.name);
+    if (!member || !await resolver.sameDeclaration(value, { scope: declaration.scope, symbol: member })) {
       return { code: 'value-type-mismatch', message: `Expected a member of enum '${declaration.symbol.name}', got '${ref.name}'.`, span: ref.span };
     }
   } else if (isRecord(declaration?.symbol) || (!declaration && (type.args.length || ['string', 'binary', 'uuid'].includes(type.name)))) {
@@ -85,10 +88,10 @@ function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: Core
   switch (type.name) {
     case 'byte': case 'i8': case 'i16': case 'i32': case 'i64': case 'bool':
       matches = kind === 'integer'; break;
-    case 'double': {
+    case 'float': case 'double': {
       const number = doubleValue(kind, literal.text);
-      if (number === Infinity || number === -Infinity) {
-        return { code: 'double-out-of-range', message: 'Numeric literal is out of range for double.', span };
+      if (number !== undefined && !Number.isFinite(type.name === 'float' ? Math.fround(number) : number)) {
+        return { code: `${type.name}-out-of-range`, message: `Numeric literal is out of range for ${type.name}.`, span };
       }
       matches = number !== undefined;
       break;
@@ -119,11 +122,11 @@ interface ValueComparison {
   intern(value: readonly (string | number)[]): number;
 }
 
-function checkEntry(
-  entry: ValueEntry, expected: ScopedType, value?: ResolvedReference,
-): CoreDiagnostic | undefined {
+async function checkEntry(
+  resolver: ReferenceResolver, entry: ValueEntry, expected: ScopedType, value?: ResolvedReference,
+): Promise<CoreDiagnostic | undefined> {
   if ('literal' in entry) return checkLiteral(entry.literal, expected.type, expected.declaration?.symbol);
-  if (value) return checkEnumMember(entry.reference, value, expected);
+  if (value) return checkEnumMember(resolver, entry.reference, value, expected);
 }
 
 function atPath({ scope, context }: ScopedContext, path: ValueContext['path']): ScopedContext {
@@ -146,7 +149,8 @@ export class ValueDiagnostics {
   private entries(scope: ReferenceScope): ValueEntry[] {
     let entries = this.byScope.get(scope);
     if (!entries) {
-      entries = scope.analysis.value_literals.map((literal) => ({ span: literal.span, context: literal.context, literal }));
+      entries = scope.analysis.value_literals.filter((literal) => !literal.incomplete)
+        .map((literal) => ({ span: literal.span, context: literal.context, literal }));
       for (const reference of scope.analysis.references) {
         if (reference.kind !== 'value' || !reference.value_context) continue;
         entries.push({ span: reference.span, context: reference.value_context, reference });
@@ -194,7 +198,7 @@ export class ValueDiagnostics {
       const source = 'literal' in entry ? entry.literal : { kind: 'reference', text: entry.reference.name, span: entry.span };
       const scalar = await this.scalar(resolved.scope, source, active);
       if (!scalar || checkLiteral({ ...scalar, span: entry.span, context: entry.context }, expected.type, expected.declaration?.symbol)) return;
-      if (scalar.member && checkEnumMember({ name: ref.name, kind: 'value', span: entry.span }, scalar.member, expected)) return;
+      if (scalar.member && await checkEnumMember(this.resolver, { name: ref.name, kind: 'value', span: entry.span }, scalar.member, expected)) return;
       return { ...scalar, declared: expected };
     } finally {
       active.delete(symbol);
@@ -208,7 +212,7 @@ export class ValueDiagnostics {
     if (!expected) return [];
     const target = expected.declaration?.symbol;
     if (target ? !isEnum(target) : !integerBits.has(expected.type.name) &&
-        !['bool', 'double', 'string', 'binary'].includes(expected.type.name)) return [];
+        !['bool', 'float', 'double', 'string', 'binary'].includes(expected.type.name)) return [];
 
     const diagnostics: SemanticDiagnostic[] = [];
     const seen = new Map<string | bigint | number, Span>();
@@ -240,13 +244,13 @@ export class ValueDiagnostics {
     const { span } = source;
     const { type, declaration } = expected;
     if (checkLiteral({ kind, text, span, context }, type, declaration?.symbol)) return;
-    if (scalar.member && checkEnumMember({ name: source.text, kind: 'value', span }, scalar.member, expected)) return;
+    if (scalar.member && await checkEnumMember(this.resolver, { name: source.text, kind: 'value', span }, scalar.member, expected)) return;
     if (!declaration && type.name === 'bool') {
       const value = kind === 'integer' ? integerValue(text) : undefined;
       if (value === 0n || value === 1n) return value;
-    } else if (!declaration && type.name === 'double') {
+    } else if (!declaration && (type.name === 'float' || type.name === 'double')) {
       const value = doubleValue(kind, text);
-      if (value !== undefined && Number.isFinite(value)) return value;
+      if (value !== undefined && Number.isFinite(value)) return type.name === 'float' ? Math.fround(value) : value;
     } else {
       const bits = isEnum(declaration?.symbol) ? enumBits : integerBits.get(type.name);
       if (bits === undefined) {
@@ -375,7 +379,7 @@ export class ValueDiagnostics {
   }
 
   async literal(scope: ReferenceScope, literal: ValueLiteral): Promise<SemanticDiagnostic[]> {
-    if (hasSyntaxError(scope, literal.span)) return [];
+    if (literal.incomplete || hasSyntaxError(scope, literal.span)) return [];
     const expected = await this.resolver.expectedType(scope, literal.context);
     if (!expected) return [];
     const record = expected.declaration?.symbol;
@@ -424,7 +428,7 @@ export class ValueDiagnostics {
     const target = expected.declaration;
     const source = actual.declaration;
     if (target && source && isRecord(target.symbol) && isRecord(source.symbol) &&
-        (target.scope !== source.scope || target.symbol !== source.symbol)) return [target, source];
+        !await this.resolver.sameDeclaration(target, source)) return [target, source];
     if (!expected.type.args.length || expected.type.name !== actual.type.name || expected.type.args.length !== actual.type.args.length) return;
     // Container aliases can revisit the same pair through a cycle or shared subtypes.
     let peers = seen.get(expected.type);
@@ -444,7 +448,7 @@ export class ValueDiagnostics {
   async reference(scope: ReferenceScope, ref: CoreReference, value: ResolvedReference): Promise<SemanticDiagnostic | undefined> {
     if (!ref.value_context) return;
     if (value.symbol.kind === 'enum-member') {
-      return checkEnumMember(ref, value, await this.resolver.expectedType(scope, ref.value_context));
+      return checkEnumMember(this.resolver, ref, value, await this.resolver.expectedType(scope, ref.value_context));
     }
     if (value.symbol.kind !== 'const' || !value.symbol.value_span || hasSyntaxError(value.scope, value.symbol.value_span)) return;
     const expected = await this.resolver.expectedType(scope, ref.value_context);
@@ -519,13 +523,13 @@ export class ValueDiagnostics {
             if (problem) return problem;
             continue;
           }
-          const problem = checkEntry(entry, expected, resolved);
+          const problem = await checkEntry(this.resolver, entry, expected, resolved);
           if (!problem) continue;
           // Do not echo a mismatch already present in the source or an intermediate assignment.
           let valid = true;
           for (const origin of origins) {
             const original = await this.resolver.expectedType(origin.scope, origin.context);
-            if (!original || !checkable(original.declaration?.symbol) || checkEntry(entry, original, resolved)) {
+            if (!original || !checkable(original.declaration?.symbol) || await checkEntry(this.resolver, entry, original, resolved)) {
               valid = false;
               break;
             }

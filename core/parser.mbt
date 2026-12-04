@@ -494,10 +494,17 @@ fn Parser::structured_annotations(self : Parser) -> Unit {
         }
       }
       if key is Some(key) {
-        self.complete(MapKey(key, fields))
+        self.complete(MapKey(key, fields, start))
       }
-      if self.expect("}") {
-        self.value_literal(context, "map", start, fields=Some(fields))
+      let closed = self.expect("}")
+      if closed || self.eof() {
+        self.value_literal(
+          context,
+          "map",
+          start,
+          fields=Some(fields),
+          incomplete=if closed { None } else { Some(true) },
+        )
       }
     }
   }

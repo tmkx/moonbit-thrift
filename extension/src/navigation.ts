@@ -1,10 +1,10 @@
 import { realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { basename, dirname, isAbsolute, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { CancellationToken, LocationLink, Position, Range } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { findDefinition, findHover, isDeclarationName, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span, type ValueContext, type ValueLiteral, type ValueType } from './core';
-import { documentKey, documentRange, type DocumentAnalysis, type DocumentStore } from './documents';
+import { documentKey, documentRange, includeCandidateUris, physicalDocumentKey, type DocumentAnalysis, type DocumentStore } from './documents';
 
 function contains(span: Span, offset: number): boolean {
   return span.start < span.end && span.start <= offset && offset <= span.end;
@@ -123,7 +123,8 @@ export class Navigation {
     const value = await this.referenceAt(source, offset, directories, cancellation, true);
     if (value !== undefined) {
       if (!value || !this.store.isCurrent(source, version, cancellation)) return [];
-      return [{ originSelectionRange: documentRange(source, value.origin), targetUri: value.document.uri,
+      const targetUri = (value.symbol ? this.store.editorDocument(value.document) : value.document).uri;
+      return [{ originSelectionRange: documentRange(source, value.origin), targetUri,
         targetRange: documentRange(value.document, value.span), targetSelectionRange: documentRange(value.document, value.selection) }];
     }
     const query = queryDefinition(this.store.analyze(source), offset);
@@ -136,7 +137,7 @@ export class Navigation {
     if (!target || !this.store.isCurrent(source, version, cancellation)) return [];
     return [{
       originSelectionRange: documentRange(source, query.origin),
-      targetUri: destination.document.uri,
+      targetUri: (query.kind === 'include' ? destination.document : this.store.editorDocument(destination.document)).uri,
       targetRange: documentRange(destination.document, target.span),
       targetSelectionRange: documentRange(destination.document, target.selection),
     }];
@@ -196,7 +197,7 @@ export class Navigation {
     const { document } = target.scope;
     return [{
       originSelectionRange: documentRange(source, origin),
-      targetUri: document.uri,
+      targetUri: this.store.editorDocument(document).uri,
       targetRange: documentRange(document, target.symbol.span),
       targetSelectionRange: documentRange(document, target.symbol.selection),
     }];
@@ -330,9 +331,11 @@ export async function compatibleTypes(
 ): Promise<boolean | undefined> {
   const left = expected.declaration?.symbol;
   const right = actual.declaration?.symbol;
-  if (isRecord(left) || isRecord(right)) return left === right && expected.scope === actual.scope;
+  if (isRecord(left) || isRecord(right)) {
+    return isRecord(left) && isRecord(right) && resolver.sameDeclaration(expected.declaration!, actual.declaration!);
+  }
   if (left?.kind === 'enum' && left.detail !== 'senum' && right?.kind === 'enum' && right.detail !== 'senum') {
-    return left === right && expected.scope === actual.scope;
+    return resolver.sameDeclaration(expected.declaration!, actual.declaration!);
   }
   if (!left && !right && expected.type.name === 'string' && actual.type.name === 'binary') return false;
   const family = (type: ScopedType): string | undefined => {
@@ -341,7 +344,7 @@ export async function compatibleTypes(
     if (symbol) return;
     const name = type.type.name;
     if (name === 'bool') return 'boolean';
-    if (['byte', 'i8', 'i16', 'i32', 'i64', 'double'].includes(name)) return 'number';
+    if (['byte', 'i8', 'i16', 'i32', 'i64', 'float', 'double'].includes(name)) return 'number';
     if (['string', 'binary', 'uuid'].includes(name)) return 'text';
     if (name === 'list' || name === 'set' || name === 'slist') return 'sequence';
     if (name === 'map') return 'map';
@@ -375,7 +378,7 @@ const builtinTypes = new Set(['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'double
 export class ReferenceResolver {
   private readonly scopes = new Map<string, ReferenceScope>();
   private readonly includeIdentities = new WeakMap<ReferenceScope, Promise<string>>();
-  private readonly realPaths = new Map<string, Promise<string>>();
+  private readonly physicalFiles = new Map<string, Promise<string>>();
 
   constructor(
     private readonly store: DocumentStore,
@@ -402,6 +405,53 @@ export class ReferenceResolver {
     return uri === scope.document.uri ? (scope.directories ??= this.directoriesFor(uri)) : this.directoriesFor(uri);
   }
 
+  physicalKey(uri: string): Promise<string> {
+    const key = documentKey(uri);
+    let physical = this.physicalFiles.get(key);
+    if (!physical) this.physicalFiles.set(key, physical = physicalDocumentKey(key));
+    return physical;
+  }
+
+  loadedScopes(): Iterable<ReferenceScope> {
+    return this.scopes.values();
+  }
+
+  isOpen(scope: ReferenceScope): boolean {
+    return this.store.loadOpen(scope.document.uri)?.document === scope.document;
+  }
+
+  editorDocument(document: TextDocument): TextDocument {
+    return this.store.editorDocument(document);
+  }
+
+  async sameScope(left: ReferenceScope, right: ReferenceScope, seen = new Map<ReferenceScope, Set<ReferenceScope>>()): Promise<boolean> {
+    if (left === right) return true;
+    if (await this.physicalKey(left.document.uri) !== await this.physicalKey(right.document.uri) ||
+        left.document.getText() !== right.document.getText() ||
+        await this.includeIdentity(left) !== await this.includeIdentity(right)) return false;
+    let peers = seen.get(left);
+    if (peers?.has(right)) return true;
+    if (!peers) seen.set(left, peers = new Set());
+    peers.add(right);
+    for (const { path } of left.analysis.includes) {
+      if (this.cancellation.isCancellationRequested) return false;
+      if (!path || isAbsolute(path.replaceAll('\\', sep))) continue;
+      const [a, b] = await Promise.all([this.include(left, path), this.include(right, path)]);
+      if (a === b) continue;
+      if (!a || !b || !await this.sameScope(a, b, seen)) return false;
+    }
+    return true;
+  }
+
+  async sameDeclaration(
+    left: { scope: ReferenceScope; symbol: CoreSymbol }, right: { scope: ReferenceScope; symbol: CoreSymbol },
+  ): Promise<boolean> {
+    return left.scope === right.scope ? left.symbol === right.symbol
+      : left.symbol.kind === right.symbol.kind && left.symbol.name === right.symbol.name &&
+        left.symbol.selection.start === right.symbol.selection.start && left.symbol.selection.end === right.symbol.selection.end &&
+        await this.sameScope(left.scope, right.scope);
+  }
+
   include(scope: ReferenceScope, path: string): Promise<ReferenceScope | undefined> {
     let pending = scope.includes.get(path);
     if (!pending) {
@@ -420,17 +470,23 @@ export class ReferenceResolver {
       pending = (async () => {
         const uri = scope.document.uri;
         if (!uri.startsWith('file:')) return uri;
-        const canonicalPath = (path: string) => {
-          let resolved = this.realPaths.get(path);
-          if (!resolved) this.realPaths.set(path, resolved = realpath(path).catch(() => path));
-          return resolved;
-        };
-        const path = fileURLToPath(uri);
-        const physical = documentKey(pathToFileURL(await canonicalPath(path)).href);
-        if (!scope.analysis.includes.some(({ path }) => path && !isAbsolute(path.replaceAll('\\', sep)))) return physical;
-        // Symlinked files may resolve their own relative includes differently.
-        const directories = [dirname(path), ...await this.includePathsFor(scope)];
-        return JSON.stringify([physical, ...await Promise.all(directories.map(canonicalPath))]);
+        const physical = await this.physicalKey(uri);
+        const relative = scope.analysis.includes.filter(({ path }) => path && !isAbsolute(path.replaceAll('\\', sep)));
+        if (!relative.length) return physical;
+        const directories = await this.includePathsFor(scope);
+        // Normalize the complete relative path before comparing its parent. Resolving
+        // a symlinked directory first changes the meaning of paths containing '..'.
+        const context = await Promise.all(relative.map(async ({ path }) => {
+          const candidates = includeCandidateUris(uri, path, directories);
+          const paths = await Promise.all(candidates.map(async (candidate) => {
+            const file = fileURLToPath(candidate);
+            const parent = dirname(file);
+            const directory = await realpath(parent).catch(() => parent);
+            return JSON.stringify([directory, basename(file)]);
+          }));
+          return [...new Set(paths)];
+        }));
+        return JSON.stringify([physical, context]);
       })();
       this.includeIdentities.set(scope, pending);
     }
@@ -454,10 +510,13 @@ export class ReferenceResolver {
           }
           if (targets.has(target)) continue;
           if (paths && paths.size > 1) {
-            const identity = await this.includeIdentity(target);
+            const identity = await this.physicalKey(target.document.uri);
             const equivalents = identities.get(identity) ?? [];
-            const text = target.document.getText();
-            if (equivalents.some((item) => item.document.getText() === text)) continue;
+            let duplicate = false;
+            for (const item of equivalents) {
+              if (await this.sameScope(item, target)) { duplicate = true; break; }
+            }
+            if (duplicate) continue;
             equivalents.push(target);
             identities.set(identity, equivalents);
           }
@@ -486,7 +545,8 @@ export class ReferenceResolver {
   async resolveType(scope: ReferenceScope, type: ValueType): Promise<ScopedType | undefined> {
     const seen = new Set<CoreSymbol>();
     while (!this.cancellation.isCancellationRequested) {
-      if (type.args.length || builtinTypes.has(type.name)) return { scope, type };
+      // Float is a primitive in fbthrift and can be a user-defined type in other dialects.
+      if (type.args.length || builtinTypes.has(type.name) || (type.name === 'float' && !scope.find('type', type.name))) return { scope, type };
       const ref = scope.typeReference(type.name);
       if (!ref) return;
       const target = await this.resolve(scope, ref);

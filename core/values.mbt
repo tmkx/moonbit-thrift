@@ -70,6 +70,7 @@ fn Parser::value_literal(
   non_field_keys~ : Array[Span]? = None,
   literal_keys~ : Array[LiteralKey]? = None,
   elements~ : Array[LiteralElement]? = None,
+  incomplete~ : Bool? = None,
 ) -> Unit {
   if context is Some(context) {
     self.value_literals.push({
@@ -81,6 +82,7 @@ fn Parser::value_literal(
       non_field_keys,
       literal_keys,
       elements,
+      incomplete,
     })
   }
 }
@@ -257,9 +259,11 @@ fn Parser::const_value(
       }
     }
     if bind && key is Some(key) {
-      self.complete(MapKey(key, fields))
+      self.complete(MapKey(key, fields, start))
     }
-    if self.expect("}") {
+    let closed = self.expect("}")
+    // Keep keys found before EOF for editing incomplete records.
+    if closed || (self.eof() && self.last_end > start) {
       let invalid = if non_field_keys.is_empty() {
         None
       } else {
@@ -272,6 +276,7 @@ fn Parser::const_value(
         fields=Some(fields),
         non_field_keys=invalid,
         elements=Some(elements),
+        incomplete=if closed { None } else { Some(true) },
         literal_keys=if literal_keys.is_empty() {
           None
         } else {

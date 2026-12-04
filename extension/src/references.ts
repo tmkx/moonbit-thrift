@@ -57,7 +57,7 @@ export class ReferenceSearch {
 
   async includeReferences(
     loaded: DocumentAnalysis, position: Position, folders: readonly string[], opened: Iterable<string>,
-    indexed?: (target: string) => Promise<readonly string[] | undefined>,
+    indexed?: () => Promise<readonly string[] | undefined>,
   ): Promise<Location[] | undefined> {
     const offset = loaded.document.offsetAt(position);
     const scope = this.resolver.scope(loaded);
@@ -75,9 +75,8 @@ export class ReferenceSearch {
       if (typeof included !== 'string') target = included;
     }
     if (!target || this.cancellation.isCancellationRequested) return [];
-    const key = documentKey(target.document.uri);
     const result: Location[] = [];
-    const candidates = await indexed?.(target.document.uri);
+    const candidates = await indexed?.();
     const local = [...opened, target.document.uri];
     const uris = candidates
       ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
@@ -89,12 +88,13 @@ export class ReferenceSearch {
       for (const include of scope.analysis.includes) {
         if (this.cancellation.isCancellationRequested) return [];
         const resolved = await this.resolver.include(scope, include.path);
-        if (resolved && documentKey(resolved.document.uri) === key) {
+        if (resolved && await this.resolver.sameScope(resolved, target)) {
           result.push({ uri: scope.document.uri, range: documentRange(scope.document, include.span) });
         }
       }
     }
-    return this.cancellation.isCancellationRequested ? [] : result.sort((a, b) => a.uri.localeCompare(b.uri) ||
+    const unique = await this.distinctLocations(result);
+    return this.cancellation.isCancellationRequested ? [] : unique.sort((a, b) => a.uri.localeCompare(b.uri) ||
       a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
   }
 
@@ -118,6 +118,11 @@ export class ReferenceSearch {
         const known = distances.get(symbol);
         if (known !== undefined) {
           distance = known;
+          break;
+        }
+        if (symbol.name === target.symbol.name && await this.resolver.sameDeclaration({ scope, symbol }, target)) {
+          distances.set(symbol, 0);
+          distance = 0;
           break;
         }
         if (trail.has(symbol)) break;
@@ -226,7 +231,7 @@ export class ReferenceSearch {
           const keys = literal.fields?.filter((key) => key.name === name || key.name === newName);
           if (!keys?.length) continue;
           const record = await this.resolver.recordFor(scope, literal.context);
-          if (record?.scope !== target.scope || record.symbol !== target.owner) continue;
+          if (!record || !target.owner || !await this.resolver.sameDeclaration(record, { scope: target.scope, symbol: target.owner })) continue;
           for (const key of keys) {
             if (key.name !== name) conflict(key.name);
             const replacement = newName === undefined ? undefined : fieldKeyReplacement(scope.document, key, newName, quoteBareField);
@@ -239,7 +244,7 @@ export class ReferenceSearch {
       for (const ref of scope.analysis.references) {
         if (this.cancellation.isCancellationRequested) return [];
         const imported = ref.imported;
-        if (scope === target.scope && ref.kind === 'value' && imported && newEnumValues.has(ref.name)) {
+        if (ref.kind === 'value' && imported && newEnumValues.has(ref.name) && await this.resolver.sameScope(scope, target.scope)) {
           const existing = await this.resolver.resolve(scope, ref);
           if (typeof existing !== 'string' && existing.span === imported.name_span) {
             throw new ResponseError(ErrorCodes.InvalidParams, `Renaming would change '${ref.name}' from an imported value to a local enum member.`);
@@ -247,7 +252,7 @@ export class ReferenceSearch {
         }
         if (target.owner?.kind === 'enum' && ref.kind === 'value' && ref.name === newName) {
           const expected = (await this.resolver.expectedType(scope, ref.value_context))?.declaration;
-          if (expected?.scope === target.scope && expected.symbol === target.owner) {
+          if (expected && await this.resolver.sameDeclaration(expected, { scope: target.scope, symbol: target.owner })) {
             const existing = await this.resolver.resolve(scope, ref);
             if (typeof existing !== 'string') conflict(ref.name);
           }
@@ -265,7 +270,7 @@ export class ReferenceSearch {
           if (!ownerRef) continue;
           resolved = ownerRef;
         }
-        if (resolved.scope !== target.scope || resolved.symbol !== target.symbol) continue;
+        if (!await this.resolver.sameDeclaration(resolved, target)) continue;
         if (newName !== undefined) {
           if (imported && resolved.span.start === imported.name_span.start) {
             const prefix = ref.name.slice(0, -imported.name.length);
@@ -281,6 +286,44 @@ export class ReferenceSearch {
         result.push({ uri: scope.document.uri, range: documentRange(scope.document, span) });
       }
     }
-    return this.cancellation.isCancellationRequested ? [] : result;
+    return this.distinctLocations(result, newName !== undefined);
+  }
+
+  private async distinctLocations(locations: Occurrence[], rename = false): Promise<Occurrence[]> {
+    const files = new Map<string, { scope: ReferenceScope; locations: Map<string, Occurrence> }[]>();
+    for (const location of locations) {
+      if (this.cancellation.isCancellationRequested) return [];
+      const scope = await this.resolver.load(location.uri);
+      if (!scope) continue;
+      const physical = await this.resolver.physicalKey(location.uri);
+      const groups = files.get(physical) ?? [];
+      let group;
+      for (const candidate of groups) {
+        if (await this.resolver.sameScope(candidate.scope, scope)) { group = candidate; break; }
+      }
+      if (!group) {
+        group = { scope, locations: new Map() };
+        groups.push(group);
+        files.set(physical, groups);
+      } else if (this.resolver.isOpen(scope) && !this.resolver.isOpen(group.scope)) {
+        group.scope = scope;
+      }
+      const { start, end } = location.range;
+      const key = `${start.line}:${start.character}:${end.line}:${end.character}`;
+      group.locations.set(key, location);
+    }
+    if (rename) {
+      for (const scope of this.resolver.loadedScopes()) {
+        if (this.cancellation.isCancellationRequested) return [];
+        const groups = files.get(await this.resolver.physicalKey(scope.document.uri));
+        if (!groups) continue;
+        if (groups.length > 1 || !await this.resolver.sameScope(groups[0].scope, scope)) {
+          throw new ResponseError(ErrorCodes.InvalidParams, `Renaming would affect another view of '${scope.document.uri}' with different contents or include resolution.`);
+        }
+        if (this.resolver.isOpen(scope) && !this.resolver.isOpen(groups[0].scope)) groups[0].scope = scope;
+      }
+    }
+    return this.cancellation.isCancellationRequested ? [] : [...files.values()].flatMap((groups) =>
+      groups.flatMap(({ scope, locations }) => [...locations.values()].map((location) => ({ ...location, uri: scope.document.uri }))));
   }
 }

@@ -111,6 +111,7 @@ test('TextMate separates field IDs, requiredness, types, and names in records an
     '  4: string namespace,',
     '  5: optional.Entry custom,',
     '  6: map<i32, string> values = {7: "optional"},',
+    '  7: list<float> samples,',
     '}',
     'service Api {',
     '  void fetch(1: required thread.Request request) throws (2: optional legacy.Failure failure)',
@@ -121,6 +122,7 @@ test('TextMate separates field IDs, requiredness, types, and names in records an
     assert.ok(scopesAt(source, needle).includes('keyword.other.requiredness.thrift'), `Missing requiredness for ${needle}`);
   }
   assert.ok(scopesAt(source, 'string title').includes('storage.type.thrift'));
+  assert.ok(scopesAt(source, 'float>').includes('storage.type.thrift'));
   for (const needle of ['title,', 'items,', 'required,', 'namespace,', 'request)', 'failure)']) {
     assert.ok(scopesAt(source, needle).includes('variable.other.property.thrift'), `Missing field name scope for ${needle}`);
   }

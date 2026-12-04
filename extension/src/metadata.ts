@@ -72,7 +72,7 @@ export async function annotationScopeInfo(
 
 export type AnnotationFilter = (declaration: ResolvedReference) => Promise<boolean>;
 
-export function annotationCompletionFilter(
+export function annotationScopeFilter(
   source: DocumentAnalysis, span: Span, resolver: ReferenceResolver, cancellation: CancellationToken, dialect: ThriftDialect,
 ): AnnotationFilter | undefined {
   const target = annotationTarget(source.analysis, span);

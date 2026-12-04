@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -16,6 +16,16 @@ export function documentKey(uri: string): string {
     return process.platform === 'win32' ? key.replace(/^file:\/\/\/[A-Z]:/, (drive) => drive.toLowerCase()) : key;
   } catch {
     return uri;
+  }
+}
+
+export async function physicalDocumentKey(uri: string): Promise<string> {
+  const key = documentKey(uri);
+  if (!key.startsWith('file:')) return key;
+  try {
+    return documentKey(pathToFileURL(await realpath(fileURLToPath(key))).href);
+  } catch {
+    return key;
   }
 }
 
@@ -102,9 +112,36 @@ export function includePrefixesOverlap(a: string, b: string): boolean {
 
 export class DocumentStore {
   private readonly open = new WeakMap<TextDocument, { version: number; standard?: Analysis; apache?: Analysis }>();
+  private readonly openPaths = new Map<TextDocument, Promise<string>>();
+  private aliases?: Promise<Map<string, TextDocument[]>>;
+  private readonly aliasViews = new WeakMap<TextDocument, { version: number; documents: Map<string, TextDocument> }>();
+  private readonly aliasSources = new WeakMap<TextDocument, TextDocument>();
   private readonly disk = new Map<string, DocumentAnalysis>();
 
   constructor(private readonly openDocument: (uri: string) => TextDocument | undefined) {}
+
+  opened(document: TextDocument): void {
+    if (!document.uri.startsWith('file:')) return;
+    this.openPaths.set(document, physicalDocumentKey(document.uri));
+    this.aliases = undefined;
+  }
+
+  closed(document: TextDocument): void {
+    if (this.openPaths.delete(document)) this.aliases = undefined;
+  }
+
+  private openAliases() {
+    return this.aliases ??= Promise.all([...this.openPaths].map(async ([document, path]) => [await path, document] as const))
+      .then((entries) => {
+        const aliases = new Map<string, TextDocument[]>();
+        for (const [path, document] of entries) {
+          let documents = aliases.get(path);
+          if (!documents) aliases.set(path, documents = []);
+          documents.push(document);
+        }
+        return aliases;
+      });
+  }
 
   analyze(document: TextDocument, apacheFieldIds = false): Analysis {
     let cache = this.open.get(document);
@@ -117,6 +154,10 @@ export class DocumentStore {
     return !cancellation.isCancellationRequested && document.version === version && this.openDocument(document.uri) === document;
   }
 
+  editorDocument(document: TextDocument): TextDocument {
+    return this.aliasSources.get(document) ?? document;
+  }
+
   loadOpen(uri: string): DocumentAnalysis | null {
     const document = this.openDocument(uri);
     return document ? { document, analysis: this.analyze(document) } : null;
@@ -125,6 +166,28 @@ export class DocumentStore {
   async load(uri: string): Promise<DocumentAnalysis | null> {
     const opened = this.loadOpen(uri);
     if (opened) return opened;
+    if (uri.startsWith('file:') && this.openPaths.size) {
+      const [physical, index] = await Promise.all([physicalDocumentKey(uri), this.openAliases()]);
+      const aliases = index.get(physical)?.filter((document) => this.openPaths.has(document)) ?? [];
+      const alias = aliases[0];
+      if (alias && (documentKey(alias.uri) === physical || await physicalDocumentKey(alias.uri) === physical) &&
+          this.openPaths.has(alias) && aliases.every((document) => !this.openPaths.has(document) || document.getText() === alias.getText())) {
+        const exact = this.loadOpen(uri);
+        if (exact) return exact;
+        // Use the open text with a separate lexical document and symbol table.
+        // Relative includes and the symbols they resolve can differ between paths.
+        let views = this.aliasViews.get(alias);
+        if (views?.version !== alias.version) this.aliasViews.set(alias, views = { version: alias.version, documents: new Map() });
+        let document = views.documents.get(uri);
+        if (!document) {
+          document = TextDocument.create(uri, 'thrift', alias.version, alias.getText());
+          this.aliasSources.set(document, alias);
+          views.documents.set(uri, document);
+          if (views.documents.size > 64) views.documents.delete(views.documents.keys().next().value!);
+        }
+        return { document, analysis: this.analyze(document) };
+      }
+    }
     const disk = await this.loadDisk(uri);
     // An editor buffer may have opened while the disk read was in progress.
     return this.loadOpen(uri) ?? disk;
@@ -161,12 +224,21 @@ export class DocumentStore {
       onCandidate?.(uri);
       const loaded = await this.load(uri);
       if (cancellation.isCancellationRequested) return null;
-      if (loaded) return loaded;
+      if (loaded) {
+        if (onCandidate) {
+          const physical = await physicalDocumentKey(uri);
+          if (cancellation.isCancellationRequested) return null;
+          if (physical !== uri) onCandidate(physical);
+        }
+        return loaded;
+      }
     }
     return null;
   }
 
   clear(): void {
     this.disk.clear();
+    this.openPaths.clear();
+    this.aliases = undefined;
   }
 }

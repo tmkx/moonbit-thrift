@@ -95,7 +95,10 @@ pub(all) struct SyntaxNode {
 }
 
 ///|
-fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
+fn SyntaxNode::to_symbol(
+  self : SyntaxNode,
+  string_enum_member~ : Bool = false,
+) -> Symbol {
   {
     name: self.name,
     kind: self.kind.label(),
@@ -124,6 +127,16 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     deprecated: self.deprecated,
     field_id: self.field_id,
     enum_value: self.enum_value,
+    string_value: if string_enum_member &&
+      self.name.length() >= 2 &&
+      self.name.code_unit_at(0) ==
+      self.name.code_unit_at(self.name.length() - 1) {
+      Some(
+        decode_string_content(self.name[1:self.name.length() - 1].to_owned()),
+      )
+    } else {
+      None
+    },
     implicit_value: self.implicit_value,
     oneway: self.oneway,
     declared_type: match self.kind {
@@ -131,7 +144,9 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
       Const | Field | Parameter | Throw | Method => self.type_.bind(value_type)
       _ => None
     },
-    children: self.children.map(fn(child) { child.to_symbol() }),
+    children: self.children.map(fn(child) {
+      child.to_symbol(string_enum_member=self.kind == StringEnum)
+    }),
     documentation: self.documentation,
   }
 }

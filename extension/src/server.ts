@@ -30,11 +30,11 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { complete, completeImports } from './completion';
 import { foldingFor, queryCompletion } from './core';
 import { IncludeDependencies, validateReferences, type SemanticDiagnostic, type ThriftDialect } from './diagnostics';
-import { DocumentStore, documentKey, documentRange, includeDirectories } from './documents';
+import { DocumentStore, documentKey, documentRange, includeDirectories, physicalDocumentKey } from './documents';
 import { planFileRename } from './file-rename';
 import { formatDocument, formatSelection, type FormatPreferences } from './formatting';
 import { Navigation, ReferenceResolver } from './navigation';
-import { annotationCompletionFilter } from './metadata';
+import { annotationScopeFilter } from './metadata';
 import { isFixableDiagnostic, quickFixes } from './quick-fixes';
 import { organizeIncludes } from './includes';
 import { ReferenceSearch } from './references';
@@ -334,6 +334,7 @@ function isWorkspaceThriftUri(uri: string): boolean {
 documents.onDidOpen(({ document }) => {
   const uri = documentKey(document.uri);
   openFiles.set(uri, document.uri);
+  store.opened(document);
   justOpened.add(document);
   if (compilerDiagnostics.has(uri)) {
     const version = document.version;
@@ -346,6 +347,13 @@ documents.onDidOpen(({ document }) => {
   }
   if (workspaceDiagnosticsEnabled && isWorkspaceThriftUri(document.uri)) workspaceDiagnosticUris.add(document.uri);
 });
+function refreshIncludeDependents(uri: string): void {
+  dependencies.changed(uri);
+  if (uri.startsWith('file:')) void physicalDocumentKey(uri).then((physical) => {
+    if (physical !== documentKey(uri)) dependencies.changed(physical);
+  });
+}
+
 documents.onDidChangeContent(({ document }) => {
   languageDiagnostics.delete(document.uri);
   // TextDocuments emits a content event for both didOpen and didChange.
@@ -355,14 +363,15 @@ documents.onDidChangeContent(({ document }) => {
     clearCompilerTarget(uri);
   }
   scheduleDiagnostics(document.uri);
-  dependencies.changed(document.uri);
+  refreshIncludeDependents(document.uri);
 });
 documents.onDidClose(({ document }) => {
   const key = documentKey(document.uri);
   if (openFiles.get(key) === document.uri) openFiles.delete(key);
+  store.closed(document);
   clearPending(document.uri);
   dependencies.keep(document.uri, new Set());
-  dependencies.changed(document.uri);
+  refreshIncludeDependents(document.uri);
   workspaceSymbols.changed([{ uri: document.uri, type: FileChangeType.Changed }]);
   if (workspaceDiagnosticUris.has(document.uri)) scheduleDiagnostics(document.uri);
   else {
@@ -866,11 +875,13 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   if (!directories) return [];
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
   const source = { document, analysis: store.analyze(document) };
+  const dialect = query.kind === 'type' || query.kind === 'annotation' || query.kind === 'value' || query.kind === 'map-key'
+    ? await dialectFor(document.uri) : initialDialect;
   const allowAnnotation = query.kind === 'annotation'
-    ? annotationCompletionFilter(source, query.span, resolver, cancellation, await dialectFor(document.uri))
+    ? annotationScopeFilter(source, query.span, resolver, cancellation, dialect)
     : undefined;
   if (!store.isCurrent(document, version, cancellation)) return [];
-  const items = await complete(source, offset, query, resolver, directories, cancellation, allowAnnotation);
+  const items = await complete(source, offset, query, resolver, directories, cancellation, { allowAnnotation, dialect });
   if (!store.isCurrent(document, version, cancellation)) return [];
   const imported = await completeImports(source, query, workspaceSymbols, workspaceFolders, documents.keys(), store, resolver, cancellation, allowAnnotation);
   return store.isCurrent(document, version, cancellation) ? [...items, ...imported] : [];
@@ -971,7 +982,7 @@ connection.onReferences(async ({ textDocument, position, context }, cancellation
   const source = { document, analysis: store.analyze(document) };
   const includes = await search.includeReferences(
     source, position, workspaceFolders, documents.keys(),
-    (target) => workspaceSymbols.includeFiles(target, store, cancellation),
+    () => workspaceSymbols.includeFiles(store, cancellation),
   );
   if (includes !== undefined) return store.isCurrent(document, version, cancellation) ? includes : [];
   const target = await search.target(source, position);
@@ -1041,18 +1052,35 @@ connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
   const document = documents.get(textDocument.uri);
   if (!document || cancellation.isCancellationRequested) return [];
   const version = document.version;
+  const versions = documentVersions();
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
   if (context.only?.some((kind) => CodeActionKind.SourceOrganizeImports.startsWith(kind) || kind.startsWith(CodeActionKind.SourceOrganizeImports))) {
     const edits = await organizeIncludes({ document, analysis: store.analyze(document) }, resolver, cancellation);
     return edits.length && store.isCurrent(document, version, cancellation) ? [{
       title: 'Organize Thrift includes', kind: CodeActionKind.SourceOrganizeImports,
-      edit: { changes: { [document.uri]: edits } },
+      edit: workspaceEdit(new Map([[document.uri, edits]]), versions),
     }] : [];
   }
   if (context.only && !context.only.includes(CodeActionKind.QuickFix)) return [];
-  if (!context.diagnostics.some(isFixableDiagnostic)) return [];
-  const result = await quickFixes({ document, analysis: store.analyze(document) }, context.diagnostics, workspaceFolders, documents.keys(), resolver, cancellation);
-  return store.isCurrent(document, version, cancellation) ? result : [];
+  const selected = context.diagnostics.filter(isFixableDiagnostic);
+  if (!selected.length) return [];
+  const dialect = await dialectFor(document.uri);
+  if (!store.isCurrent(document, version, cancellation)) return [];
+  const source = { document, analysis: store.analyze(document, dialect === 'apache') };
+  const diagnostics = [...source.analysis.diagnostics, ...await validateReferences(source, resolver, cancellation, dialect)];
+  if (!store.isCurrent(document, version, cancellation)) return [];
+  const current = selected.filter((diagnostic) => {
+    const start = document.offsetAt(diagnostic.range.start);
+    const end = document.offsetAt(diagnostic.range.end);
+    return diagnostics.some(({ code, message, span }) =>
+      code === diagnostic.code && message === diagnostic.message && span.start === start && span.end === end);
+  });
+  if (!current.length) return [];
+  const result = await quickFixes(source, current, workspaceFolders, documents.keys(), resolver, cancellation, dialect);
+  if (!store.isCurrent(document, version, cancellation) || !versionsAreCurrent(versions)) return [];
+  return result.map((action) => action.edit?.changes
+    ? { ...action, edit: workspaceEdit(new Map(Object.entries(action.edit.changes)), versions) }
+    : action);
 });
 
 connection.onShutdown(() => {

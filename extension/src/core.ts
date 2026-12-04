@@ -43,6 +43,7 @@ export interface CoreSymbol {
   declared_type?: ValueType | null;
   field_id?: number | null;
   enum_value?: number | null;
+  string_value?: string | null;
   implicit_value?: boolean | null;
   oneway?: { nonvoid_return?: Span; throws_clause?: Span };
   children: CoreSymbol[];
@@ -79,6 +80,7 @@ export interface ValueLiteral {
   non_field_keys?: Span[] | null;
   literal_keys?: { kind: 'string' | 'integer' | 'double' | 'boolean' | 'reference'; text: string; span: Span }[] | null;
   elements?: { key?: Span | null; value: Span }[] | null;
+  incomplete?: boolean | null;
 }
 
 export interface Analysis {
@@ -127,6 +129,7 @@ export interface CompletionQuery {
   exclude: string;
   value_context?: ValueContext | null;
   used_fields?: string[] | null;
+  container_start?: number | null;
 }
 
 export function analyzeDocument(source: string, apacheFieldIds = false): Analysis {

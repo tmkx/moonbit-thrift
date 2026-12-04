@@ -335,6 +335,8 @@ export async function validateReferences(
   const values = new ValueDiagnostics(resolver, cancellation, dialect);
   const diagnostics: SemanticDiagnostic[] = [];
   const annotationApplications = new Map<CoreSymbol, Set<string>>();
+  const performs = new Set(root.analysis.symbols.flatMap(({ children }) =>
+    children.flatMap(({ kind, type_span }) => kind === 'performs' && type_span ? [type_span.start] : [])));
   const resolvedIncludes = new Set<string>();
   const redundantIncludes = new Set<number>();
   if (source.document.uri.startsWith('file:')) {
@@ -391,6 +393,12 @@ export async function validateReferences(
     if (cancellation.isCancellationRequested) return [];
     const resolved = await resolver.resolve(root, reference);
     if (resolved === 'unresolved') {
+      if (reference.kind === 'type' && reference.name === 'float' && !reference.annotation && !performs.has(reference.span.start)) {
+        if (dialect === 'apache' || dialect === 'thriftgo') diagnostics.push({
+          code: 'unsupported-float', message: `The ${dialect} dialect does not support the primitive type 'float'.`, span: reference.span,
+        });
+        continue;
+      }
       diagnostics.push({
         code: reference.annotation ? 'unresolved-annotation' : `unresolved-${reference.kind}`,
         message: reference.annotation
@@ -436,9 +444,7 @@ export async function validateReferences(
           });
         }
       }
-    } else if (typeof resolved !== 'string' && root.analysis.symbols.some((symbol) => (symbol.kind === 'service' || symbol.kind === 'interaction') &&
-      symbol.children.some((child) => child.kind === 'performs' && child.type_span?.start === reference.span.start)) &&
-      resolved.symbol.kind !== 'interaction') {
+    } else if (typeof resolved !== 'string' && performs.has(reference.span.start) && resolved.symbol.kind !== 'interaction') {
       diagnostics.push({
         code: 'invalid-performs-type',
         message: `'${reference.name}' is not an interaction.`,
