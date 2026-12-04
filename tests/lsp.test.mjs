@@ -1673,7 +1673,7 @@ test('LSP formats whole documents with stable indentation and preserves literals
     '\tstream<R> follow(1: i64 cursor)',
     '}',
     'exception Error {}',
-    '@meta.Tag {label = "Hi"}',
+    '@meta.Tag{label = "Hi"}',
     'senum Choice {',
     '\t"yes",',
     '\t"no"',
@@ -2969,4 +2969,149 @@ test('LSP maps configured compiler output and generated symbols back to Thrift',
   const locations = await connection.sendRequest('moonbitThrift/generatedDefinition', { uri: generated, name: 'CustomerService' });
   assert.equal(locations.length, 1);
   assert.equal(locations[0].uri, thrift);
+  const methodLocations = await connection.sendRequest('moonbitThrift/generatedDefinition', {
+    uri: pathToFileURL(join(root, 'generated/customer.go')).href, name: 'Customer_fetch_args',
+  });
+  assert.equal(methodLocations.length, 1);
+  assert.equal(methodLocations[0].uri, thrift);
+  assert.equal(methodLocations[0].range.start.character, 'service Customer { void '.length);
+});
+
+test('workspace validation excludes open Thrift files outside configured folders', { timeout: 15000 }, async (t) => {
+  const root = await fixture(t, { 'workspace/inside.thrift': 'struct Inside {}', 'outside.thrift': 'struct Outside { 1: Missing value }' });
+  const workspace = pathToFileURL(join(root, 'workspace')).href;
+  const outside = pathToFileURL(join(root, 'outside.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, { workspaceFolders: [{ uri: workspace, name: 'workspace' }] });
+  await open(connection, outside, 'struct Outside { 1: Missing value }');
+  await diagnostics((item) => item.uri === outside);
+  assert.deepEqual(await connection.sendRequest('moonbitThrift/validateWorkspace', {}), { files: 1, diagnostics: 0 });
+});
+
+test('compiler runs cancel stale saves, clear failed results, and accept JSON diagnostics', { timeout: 20000 }, async (t) => {
+  const root = await fixture(t, {
+    'api.thrift': 'struct Api {}',
+    'race.mjs': [
+      "import { existsSync, writeFileSync } from 'node:fs';",
+      'const first = !existsSync(process.argv[2]);',
+      "if (first) writeFileSync(process.argv[2], 'started');",
+      "setTimeout(() => process.stderr.write(`${process.argv[3]}:1:1: warning: ${first ? 'old' : 'new'} result\\n`), first ? 600 : 10);",
+    ].join('\n'),
+    'json.mjs': "process.stdout.write(JSON.stringify({ diagnostics: [{ file: process.argv[2], line: 1, column: 2, severity: 'warning', message: 'json result' }] }));",
+    'pattern.mjs': "process.stdout.write(`WARN ${process.argv[2]}(2,3): patterned result\\n`);",
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  let compiler = { path: process.execPath, arguments: [join(root, 'race.mjs'), join(root, 'started'), '${file}'] };
+  const { connection, diagnostics, nextDiagnostics } = await startServer(t, {
+    workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
+    capabilities: { workspace: { configuration: true } },
+  }, ({ items }) => items.map(() => ({ compiler })));
+  await open(connection, uri, 'struct Api {}');
+  await diagnostics((item) => item.uri === uri && item.version === 1);
+  await connection.sendNotification('textDocument/didSave', { textDocument: { uri } });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await connection.sendNotification('textDocument/didSave', { textDocument: { uri } });
+  const latest = await diagnostics((item) => item.uri === uri && item.diagnostics.some(({ message }) => message === 'new result'));
+  assert.ok(!latest.diagnostics.some(({ message }) => message === 'old result'));
+
+  compiler = { path: process.execPath, arguments: [join(root, 'json.mjs'), '${file}'], outputFormat: 'json' };
+  await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
+  const result = await connection.sendRequest('moonbitThrift/runCompiler', { uri });
+  assert.deepEqual(result, { files: 1, diagnostics: 1, configured: true });
+  await diagnostics((item) => item.uri === uri && item.diagnostics.some(({ message }) => message === 'json result'));
+
+  compiler = {
+    path: process.execPath,
+    arguments: [join(root, 'pattern.mjs'), '${file}'],
+    outputFormat: 'text',
+    outputPattern: '^(?<severity>WARN) (?<file>.+)\\((?<line>\\d+),(?<column>\\d+)\\): (?<message>.+)$',
+  };
+  await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
+  assert.equal((await connection.sendRequest('moonbitThrift/runCompiler', { uri })).diagnostics, 1);
+  const patterned = await diagnostics((item) => item.uri === uri && item.diagnostics.some(({ message }) => message === 'patterned result'));
+  assert.deepEqual(patterned.diagnostics.find(({ message }) => message === 'patterned result').range.start, { line: 1, character: 2 });
+
+  const cleared = nextDiagnostics((item) => item.uri === uri && !item.diagnostics.some(({ source }) => source === 'thrift-compiler'));
+  compiler = undefined;
+  await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
+  await cleared;
+});
+
+test('dialect profiles validate packages, field policies, enum qualification, and thriftgo namespaces', { timeout: 15000 }, async (t) => {
+  const source = [
+    'package "example.dev/api"',
+    'enum State { READY }',
+    'const State CURRENT = READY',
+    'struct Item { 1: required i32 id, 2: optional string label = "x" }',
+    'union Choice { 1: i32 number = 1 }',
+  ].join('\n');
+  const uri = 'untitled:dialect-policies';
+  const strict = await startServer(t, { capabilities: { workspace: { configuration: true } } },
+    ({ items }) => items.map(() => ({ dialect: 'fbthrift' })));
+  await open(strict.connection, uri, source);
+  const codes = (await strict.diagnostics((item) => item.uri === uri)).diagnostics.map(({ code }) => code);
+  for (const code of ['deprecated-required-field', 'optional-field-default', 'union-field-default', 'unqualified-enum-value']) {
+    assert.ok(codes.includes(code), `Missing ${code}: ${codes.join(', ')}`);
+  }
+
+  const missing = 'untitled:missing-package';
+  await open(strict.connection, missing, 'struct MissingPackage {}');
+  assert.ok((await strict.diagnostics((item) => item.uri === missing)).diagnostics.some(({ code }) => code === 'missing-package'));
+
+  const thriftgo = await startServer(t, { capabilities: { workspace: { configuration: true } } },
+    ({ items }) => items.map(() => ({ dialect: 'thriftgo' })));
+  await open(thriftgo.connection, 'untitled:thriftgo', 'struct GoType {}');
+  assert.ok((await thriftgo.diagnostics((item) => item.uri === 'untitled:thriftgo')).diagnostics.some(({ code }) => code === 'missing-go-namespace'));
+  const apache = await startServer(t, { capabilities: { workspace: { configuration: true } } },
+    ({ items }) => items.map(() => ({ dialect: 'apache' })));
+  await open(apache.connection, 'untitled:apache', 'struct ApacheType {}');
+  assert.ok(!(await apache.diagnostics((item) => item.uri === 'untitled:apache')).diagnostics.some(({ code }) => code === 'missing-go-namespace'));
+});
+
+test('deprecated metadata resolves the canonical annotation and reaches auto-import completion', { timeout: 15000 }, async (t) => {
+  const root = await fixture(t, {
+    'scope.thrift': 'package "facebook.com/thrift/annotation"\nstruct Deprecated {}',
+    'annotations.thrift': 'package "example.dev/annotations"\ninclude "scope.thrift"\n@scope.Deprecated struct Old {}',
+    'fake.thrift': 'package "evil.example/annotations"\nstruct Deprecated {}',
+    'fake-use.thrift': 'include "fake.thrift"\n@fake.Deprecated struct NotOld {}',
+    'auto.thrift': 'struct Auto { 1: Ol value }',
+  });
+  const fake = pathToFileURL(join(root, 'fake-use.thrift')).href;
+  const auto = pathToFileURL(join(root, 'auto.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, {
+    workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
+    capabilities: { workspace: { configuration: true } },
+  }, ({ items }) => items.map(() => ({})));
+  await open(connection, fake, 'include "fake.thrift"\n@fake.Deprecated struct NotOld {}');
+  await diagnostics((item) => item.uri === fake);
+  const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri: fake } });
+  assert.equal(symbols.find(({ name }) => name === 'NotOld').tags, undefined);
+  const workspace = await connection.sendRequest('workspace/symbol', { query: 'NotOld' });
+  assert.equal(workspace.find(({ name }) => name === 'NotOld').tags, undefined);
+
+  const source = 'struct Auto { 1: Ol value }';
+  await open(connection, auto, source);
+  await diagnostics((item) => item.uri === auto);
+  const items = await completion(connection, auto, source, 'Ol', 2);
+  assert.deepEqual(items.find(({ label }) => label === 'annotations.Old').tags, [1]);
+});
+
+test('formatter wraps full long signatures, type arguments, and structured annotation bodies', { timeout: 15000 }, async (t) => {
+  const source = [
+    '@meta.Info{owner = "a very long owner name", reason = "a very long reason"} struct Annotated {}',
+    'typedef map<string, list<VeryLongElementType>> LongIndex',
+    'service VeryLongServiceName { void veryLongMethodName(1: i32 x) }',
+  ].join('\n');
+  const uri = 'untitled:format-wraps';
+  const { connection } = await startServer(t, { capabilities: { workspace: { configuration: true } } },
+    ({ items }) => items.map(() => ({ formatting: {
+      maxLineLength: 40, wrapParameters: 'whenLong', wrapCollections: 'whenLong', wrapAnnotations: 'whenLong',
+    } })));
+  await open(connection, uri, source);
+  const edits = await connection.sendRequest('textDocument/formatting', {
+    textDocument: { uri }, options: { insertSpaces: true, tabSize: 2 },
+  });
+  const formatted = TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, source), edits);
+  assert.ok(formatted.includes('@meta.Info{\n'));
+  assert.ok(formatted.includes('map<\n'));
+  assert.ok(formatted.includes('veryLongMethodName(\n'));
 });

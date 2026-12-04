@@ -38,6 +38,24 @@ function annotationsOn(scope: ReferenceScope, symbol: CoreSymbol): CoreReference
   return scope.analysis.references.filter((reference) => reference.annotation && annotationTarget(scope.analysis, reference) === symbol);
 }
 
+async function hasCanonicalAnnotation(
+  scope: ReferenceScope,
+  symbol: CoreSymbol,
+  name: string,
+  resolver: ReferenceResolver,
+): Promise<boolean> {
+  for (const reference of annotationsOn(scope, symbol)) {
+    const resolved = await resolver.resolve(scope, reference);
+    if (typeof resolved === 'string') continue;
+    const declaration = await resolver.underlyingDeclaration(resolved);
+    if (typeof declaration === 'string' || declaration.symbol.name !== name) continue;
+    const packageName = declaration.scope.analysis.symbols.find((candidate) => candidate.kind === 'package')?.name
+      .replace(/^(?:"|')|(?:"|')$/g, '');
+    if (packageName === 'facebook.com/thrift/annotation') return true;
+  }
+  return false;
+}
+
 async function annotationScopeInfo(
   target: ResolvedReference,
   resolver: ReferenceResolver,
@@ -101,10 +119,39 @@ async function dialectDiagnostics(
   const diagnostics: SemanticDiagnostic[] = [];
   const modern = dialect === 'fbthrift';
   const packageSymbols = root.analysis.symbols.filter((symbol) => symbol.kind === 'package');
+  const sourceText = root.document.getText();
   if (!modern) {
     for (const symbol of packageSymbols) diagnostics.push({
       code: 'unsupported-package', message: `The ${dialect} dialect does not support package declarations.`, span: symbol.span,
     });
+    if (dialect === 'thriftgo' && !root.analysis.symbols.some((symbol) => symbol.kind === 'namespace' &&
+        /^\s*namespace\s+go(?:\s|$)/.test(sourceText.slice(symbol.span.start, symbol.span.end)))) {
+      diagnostics.push({
+        code: 'missing-go-namespace', severity: 'warning',
+        message: 'The thriftgo dialect should declare a Go namespace.', span: { start: 0, end: 0 },
+      });
+    }
+  } else if (!packageSymbols.length) {
+    diagnostics.push({
+      code: 'missing-package', severity: 'warning',
+      message: 'The fbthrift dialect should declare a non-empty package.', span: { start: 0, end: 0 },
+    });
+  } else {
+    for (const symbol of packageSymbols) {
+      const packageName = symbol.name.replace(/^(?:"|')|(?:"|')$/g, '');
+      if (!packageName || packageName === ';') {
+        diagnostics.push({ code: 'empty-package', severity: 'warning', message: 'The fbthrift package must not be empty.', span: symbol.selection });
+        continue;
+      }
+      const slash = packageName.indexOf('/');
+      const domain = slash < 0 ? packageName : packageName.slice(0, slash);
+      const path = slash < 0 ? '' : packageName.slice(slash + 1);
+      const validDomain = domain.includes('.') && domain.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(part));
+      const validPath = !!path && path.split('/').every((part) => /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(part));
+      if (!validDomain || !validPath) diagnostics.push({
+        code: 'invalid-package', message: 'The fbthrift package must use a valid universal name such as example.com/project/module.', span: symbol.selection,
+      });
+    }
   }
   for (const symbol of root.analysis.symbols) {
     if (cancellation.isCancellationRequested) return [];
@@ -127,6 +174,21 @@ async function dialectDiagnostics(
       }
       if (field.kind === 'throw' && field.qualifier_span) diagnostics.push({
         code: 'throws-field-qualifier', message: `The '${field.qualifier}' qualifier is not allowed in a throws clause.`, span: field.qualifier_span,
+      });
+      if (field.kind === 'field' && field.qualifier === 'required' && field.qualifier_span &&
+          !await hasCanonicalAnnotation(root, field, 'AllowUnsafeRequiredFieldQualifier', resolver)) diagnostics.push({
+        code: 'deprecated-required-field', severity: 'warning',
+        message: "The 'required' qualifier is deprecated and ignored by most language implementations.", span: field.qualifier_span,
+      });
+      if (field.kind === 'field' && field.value_span && symbol.kind === 'union' &&
+          !await hasCanonicalAnnotation(root, field, 'AllowUnsafeUnionFieldCustomDefaultValue', resolver)) diagnostics.push({
+        code: 'union-field-default', severity: 'warning',
+        message: 'Union fields are implicitly optional and should not have custom default values.', span: field.value_span,
+      });
+      if (field.kind === 'field' && field.value_span && symbol.kind !== 'union' && field.qualifier === 'optional' &&
+          !await hasCanonicalAnnotation(root, field, 'AllowUnsafeOptionalCustomDefaultValue', resolver)) diagnostics.push({
+        code: 'optional-field-default', severity: 'warning',
+        message: 'Optional fields should not have custom default values in fbthrift.', span: field.value_span,
       });
     }
     if (symbol.kind !== 'service' && symbol.kind !== 'interaction') continue;
@@ -178,6 +240,18 @@ async function dialectDiagnostics(
           code: 'nested-interaction-return', message: 'An interaction cannot return another interaction.', span: method.type_span ?? method.selection,
         });
       }
+    }
+  }
+  if (modern) {
+    const scope = resolver.scope(root);
+    for (const reference of root.analysis.references) {
+      if (cancellation.isCancellationRequested) return [];
+      if (reference.annotation || reference.kind !== 'value' || reference.name.includes('.')) continue;
+      const resolved = await resolver.resolve(scope, reference);
+      if (typeof resolved !== 'string' && resolved.symbol.kind === 'enum-member') diagnostics.push({
+        code: 'unqualified-enum-value', severity: 'warning',
+        message: `Unqualified enum value '${reference.name}' is deprecated in fbthrift; qualify it with its enum name.`, span: reference.span,
+      });
     }
   }
   return diagnostics;

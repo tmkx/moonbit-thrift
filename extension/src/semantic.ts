@@ -10,7 +10,7 @@ import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CoreSymbol, Span } from './core';
 import { documentRange, type DocumentAnalysis } from './documents';
 import { enumMemberSpan, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ResolvedReference } from './navigation';
-import { isDeprecated } from './metadata';
+import { isDeprecatedResolved } from './metadata';
 
 export const semanticTokenTypes = ['type', 'enum', 'interface', 'parameter', 'variable', 'property', 'enumMember', 'method', 'namespace'] as const;
 export const semanticTokenModifiers = ['declaration', 'readonly', 'deprecated'] as const;
@@ -59,14 +59,14 @@ export async function semanticTokens(
     if (!span) return;
     for (const identifier of identifiers(document, span)) tokens.set(`${identifier.start}:${identifier.end}`, { span: identifier, type, modifiers });
   };
-  const declarations = (symbols: CoreSymbol[]) => {
+  const declarations = async (symbols: CoreSymbol[]): Promise<void> => {
     for (const symbol of symbols) {
       const token = symbolToken(symbol);
-      if (token) add(symbol.selection, token.type, ['declaration', ...(token.modifiers ?? []), ...(isDeprecated(source, symbol) ? ['deprecated' as const] : [])]);
-      declarations(symbol.children);
+      if (token) add(symbol.selection, token.type, ['declaration', ...(token.modifiers ?? []), ...(await isDeprecatedResolved(source, symbol, resolver) ? ['deprecated' as const] : [])]);
+      await declarations(symbol.children);
     }
   };
-  declarations(analysis.symbols);
+  await declarations(analysis.symbols);
 
   for (const ref of analysis.references) {
     if (cancellation.isCancellationRequested) return { data: [] };
@@ -75,11 +75,11 @@ export async function semanticTokens(
       const type = resolvedToken(resolved);
       if (type) {
         if (resolved.symbol.kind === 'enum-member') {
-          add(enumMemberSpan(ref, resolved.symbol), type, ['readonly', ...(isDeprecated(resolved.scope, resolved.symbol) ? ['deprecated' as const] : [])]);
+          add(enumMemberSpan(ref, resolved.symbol), type, ['readonly', ...(await isDeprecatedResolved(resolved.scope, resolved.symbol, resolver) ? ['deprecated' as const] : [])]);
           if (ref.value_qualifier) add(ref.value_qualifier, 'enum');
         } else {
           add(resolved.span, type, [...(resolved.symbol.kind === 'const' ? ['readonly' as const] : []),
-            ...(isDeprecated(resolved.scope, resolved.symbol) ? ['deprecated' as const] : [])]);
+            ...(await isDeprecatedResolved(resolved.scope, resolved.symbol, resolver) ? ['deprecated' as const] : [])]);
         }
       }
     }

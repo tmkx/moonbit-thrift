@@ -40,6 +40,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   client = new LanguageClient('moonbitThrift', 'MoonBit Thrift', serverOptions, clientOptions);
   await client.start();
+  const compilerOutput = vscode.window.createOutputChannel('MoonBit Thrift Compiler');
+  const compilerStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
+  context.subscriptions.push(compilerOutput, compilerStatus);
+  type CompilerResult = { files: number; diagnostics: number; configured: boolean; failed?: string };
+  const reportCompiler = (result: CompilerResult | undefined, workspace = false): void => {
+    compilerStatus.hide();
+    if (!result?.configured) {
+      void vscode.window.showInformationMessage('No Thrift compiler is configured. Set moonbitThrift.compiler.path first.');
+      return;
+    }
+    const scope = workspace ? 'workspace' : 'file';
+    const message = result.failed
+      ? `Thrift compiler failed for the ${scope}: ${result.failed}`
+      : `Thrift compiler checked the ${scope}; found ${result.diagnostics} diagnostics in ${result.files} files.`;
+    compilerOutput.appendLine(`[${new Date().toISOString()}] ${message}`);
+    if (result.failed) {
+      compilerOutput.show(true);
+      void vscode.window.showWarningMessage('Thrift compiler failed. See MoonBit Thrift Compiler output for details.');
+    } else {
+      void vscode.window.showInformationMessage(message);
+    }
+  };
   context.subscriptions.push(vscode.commands.registerCommand('moonbitThrift.validateWorkspace', () =>
     vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Validating Thrift workspace…', cancellable: true }, async (_progress, token) => {
       const result = await client?.sendRequest<{ files: number; diagnostics: number }>('moonbitThrift/validateWorkspace', {}, token);
@@ -54,6 +76,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     for (const edit of edits) workspaceEdit.replace(editor.document.uri, new vscode.Range(edit.range.start, edit.range.end), edit.newText);
     await vscode.workspace.applyEdit(workspaceEdit);
   }));
+  context.subscriptions.push(vscode.commands.registerCommand('moonbitThrift.runCompiler', async () => {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document.languageId !== 'thrift') return;
+    compilerStatus.text = '$(sync~spin) Thrift compiler';
+    compilerStatus.show();
+    try {
+      reportCompiler(await client?.sendRequest<CompilerResult>('moonbitThrift/runCompiler', { uri: editor.document.uri.toString() }));
+    } finally {
+      compilerStatus.hide();
+    }
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('moonbitThrift.validateWorkspaceWithCompiler', () =>
+    vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Running Thrift compiler for workspace…', cancellable: true }, async (_progress, token) => {
+      compilerStatus.text = '$(sync~spin) Thrift compiler workspace';
+      compilerStatus.show();
+      try {
+        const result = await client?.sendRequest<CompilerResult>('moonbitThrift/validateWorkspaceWithCompiler', {}, token);
+        reportCompiler(result, true);
+      } finally {
+        compilerStatus.hide();
+      }
+    })));
   context.subscriptions.push(vscode.commands.registerCommand('moonbitThrift.goToThriftDefinition', async () => {
     const editor = vscode.window.activeTextEditor;
     const range = editor && editor.document.getWordRangeAtPosition(editor.selection.active);

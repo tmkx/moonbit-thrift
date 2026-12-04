@@ -19,6 +19,8 @@ interface FormatPlan {
 export interface FormatPreferences {
   maxLineLength: number;
   wrapParameters: 'preserve' | 'whenLong' | 'always';
+  wrapCollections: 'preserve' | 'whenLong' | 'always';
+  wrapAnnotations: 'preserve' | 'whenLong' | 'always';
 }
 
 const closing = new Map([['{', '}'], ['[', ']'], ['(', ')'], ['<', '>']]);
@@ -26,9 +28,13 @@ const closers = new Set(closing.values());
 const tightBefore = new Set([')', ']', '}', '>', ',', ';', ':', '.', '<']);
 const tightAfter = new Set(['(', '[', '{', '<', '.', '+', '-', '@']);
 
-function needsSpace(left: Lexeme, right: Lexeme, methodNames: ReadonlySet<number>): boolean {
+function needsSpace(left: Lexeme, right: Lexeme, methodNames: ReadonlySet<number>, source: string): boolean {
   if (left.comment || right.comment) return true;
   if (right.text === '(' && methodNames.has(left.span.end)) return false;
+  if (right.text === '{') {
+    const lineStart = Math.max(source.lastIndexOf('\n', right.span.start - 1), source.lastIndexOf('\r', right.span.start - 1)) + 1;
+    if (/@[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*\s*$/.test(source.slice(lineStart, right.span.start))) return false;
+  }
   return !tightBefore.has(right.text) && !tightAfter.has(left.text);
 }
 
@@ -65,16 +71,24 @@ function render(source: string, options: FormattingOptions, preferences?: Format
   const forcedBreaks = new Set<number>();
   const wrappedOpen = new Set<number>();
   const wrappedClose = new Set<number>();
-  const wrapping = preferences?.wrapParameters ?? 'preserve';
   const maxLineLength = preferences?.maxLineLength ?? 100;
-  if (wrapping !== 'preserve') {
-    const methodNames = new Set(plan.method_names);
-    for (const [open, close] of pairs) {
-      if (tokens[open].text !== '(' || close <= open + 1) continue;
-      const left = tokens[open - 1];
-      if (!left || (!methodNames.has(left.span.end) && left.text !== 'throws')) continue;
-      if (wrapping === 'whenLong' &&
-          tokens[close].span.end - tokens[open].span.start <= maxLineLength) continue;
+  const methodNames = new Set(plan.method_names);
+  const lineWidth = (open: number, close: number): number => {
+    const start = Math.max(source.lastIndexOf('\n', tokens[open].span.start - 1), source.lastIndexOf('\r', tokens[open].span.start - 1)) + 1;
+    return Math.max(...source.slice(start, tokens[close].span.end).split(/\r?\n|\r/).map((line) => line.length));
+  };
+  for (const [open, close] of pairs) {
+    if (close <= open + 1 || bodyOpen.has(open)) continue;
+    const left = tokens[open - 1];
+    let wrapping: FormatPreferences['wrapParameters'] = 'preserve';
+    if (tokens[open].text === '(' && left && (methodNames.has(left.span.end) || left.text === 'throws')) {
+      wrapping = preferences?.wrapParameters ?? 'preserve';
+    } else if (tokens[open].text === '(') {
+      wrapping = preferences?.wrapAnnotations ?? 'preserve';
+    } else if (tokens[open].text === '<' || tokens[open].text === '[' || tokens[open].text === '{') {
+      wrapping = preferences?.wrapCollections ?? 'preserve';
+    }
+    if (wrapping !== 'preserve' && (wrapping === 'always' || lineWidth(open, close) > maxLineLength)) {
       wrappedOpen.add(open);
       wrappedClose.add(close);
       forcedBreaks.add(open + 1);
@@ -83,7 +97,7 @@ function render(source: string, options: FormattingOptions, preferences?: Format
       for (let item = open + 1; item < close; item++) {
         if (closing.has(tokens[item].text)) depth++;
         else if (closers.has(tokens[item].text)) depth--;
-        else if (tokens[item].text === ',' && depth === 0 && item + 1 < close) forcedBreaks.add(item + 1);
+        else if ((tokens[item].text === ',' || tokens[item].text === ';') && depth === 0 && item + 1 < close) forcedBreaks.add(item + 1);
       }
     }
   }
@@ -96,7 +110,6 @@ function render(source: string, options: FormattingOptions, preferences?: Format
     }
   }
   const breaks = new Set(plan.breaks);
-  const methodNames = new Set(plan.method_names);
   const eol = source.match(/\r\n|\r|\n/)?.[0] ?? '\n';
   const tabSize = Math.max(1, Math.min(32, options.tabSize));
   const indent = options.insertSpaces ? ' '.repeat(tabSize) : '\t';
@@ -117,7 +130,7 @@ function render(source: string, options: FormattingOptions, preferences?: Format
       const wrap = breaks.has(token.span.start) || forcedBreaks.has(index) || bodyClose.has(index) || wrappedClose.has(index) ||
         ((bodyOpen.has(index - 1) || wrappedOpen.has(index - 1)) && !token.comment);
       if (newlines !== 0 || wrap) emit(eol.repeat(Math.min(2, Math.max(1, newlines))) + indent.repeat(depth));
-      else if (needsSpace(left, token, methodNames)) emit(' ');
+      else if (needsSpace(left, token, methodNames, source)) emit(' ');
     }
     tokenRanges.set(token.span.start, { start: length, end: length + token.text.length });
     emit(token.text);

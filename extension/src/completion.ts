@@ -8,7 +8,7 @@ import { documentKey, documentRange, escapeIncludePath, includeEdit, includeFile
 import { compatibleTypes, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import { isThriftFile } from './workspace';
 import type { WorkspaceSymbols } from './workspace-symbols';
-import { isDeprecated } from './metadata';
+import { isDeprecatedResolved } from './metadata';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   typedef: CompletionItemKind.TypeParameter,
@@ -159,7 +159,7 @@ export async function complete(
       const label = qualifier + entry.name;
       if (query.kind === 'exception' && (!label.toLowerCase().startsWith(prefix) ||
           !await resolver.isExceptionType(target, entry.symbol))) continue;
-      add(label, kind, entry.symbol.documentation || undefined, isDeprecated(target, entry.symbol));
+      add(label, kind, entry.symbol.documentation || undefined, await isDeprecatedResolved(target, entry.symbol, resolver));
     }
   }
   await addSymbols(scope);
@@ -203,7 +203,7 @@ export async function completeImports(
   const prefix = query.prefix.toLowerCase();
   const dot = prefix.lastIndexOf('.');
   const needle = prefix.slice(dot + 1);
-  const symbols = await workspace.find(needle, folders, opened, store, cancellation);
+  const symbols = await workspace.find(needle, folders, opened, store, cancellation, resolver);
   const range = documentRange(document, query.span);
   const from = dirname(fileURLToPath(document.uri));
   const expected = referenceKind === 'value' ? await resolver.expectedType(resolver.scope(source), query.value_context) : undefined;
@@ -262,9 +262,13 @@ export async function completeImports(
     if (document.offsetAt(includeChange.range.start) >= query.span.start) continue;
     seen.add(key);
     const newText = label.slice(query.qualifier?.length ?? 0);
+    const target = await resolver.load(uri);
+    const declaration = target?.find(referenceKind, name);
+    const deprecated = !!target && !!declaration && await isDeprecatedResolved(target, declaration, resolver);
     candidates.push({
       label, kind, detail: `Add include "${include}"`, filterText: dot < 0 ? symbol.name : newText,
       sortText: `~${symbol.name}:${include}`, textEdit: { range, newText }, additionalTextEdits: [includeChange],
+      tags: deprecated || symbol.tags?.length ? [CompletionItemTag.Deprecated] : undefined,
     });
     if (candidates.length === 40) break;
   }

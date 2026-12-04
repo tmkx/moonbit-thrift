@@ -7,6 +7,8 @@ import { selectionFor, type Analysis, type CoreSymbol, type ReferenceKind, type 
 import { documentKey, documentRange, type DocumentStore, type DocumentAnalysis } from './documents';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
 import { isDeprecated } from './metadata';
+import { isDeprecatedResolved } from './metadata';
+import type { ReferenceResolver } from './navigation';
 
 const symbolKinds: Record<CoreSymbol['kind'], SymbolKind> = {
   include: SymbolKind.File,
@@ -28,7 +30,7 @@ const symbolKinds: Record<CoreSymbol['kind'], SymbolKind> = {
   throw: SymbolKind.Variable,
 };
 
-function documentSymbol(source: DocumentAnalysis, symbol: CoreSymbol): DocumentSymbol {
+async function documentSymbol(source: DocumentAnalysis, symbol: CoreSymbol, resolver: ReferenceResolver): Promise<DocumentSymbol> {
   const { document } = source;
   return {
     name: outlineName(symbol),
@@ -36,8 +38,8 @@ function documentSymbol(source: DocumentAnalysis, symbol: CoreSymbol): DocumentS
     kind: symbolKinds[symbol.kind],
     range: documentRange(document, symbol.span),
     selectionRange: documentRange(document, symbol.selection),
-    tags: isDeprecated(source, symbol) ? [SymbolTag.Deprecated] : undefined,
-    children: symbol.children.map((child) => documentSymbol(source, child)),
+    tags: await isDeprecatedResolved(source, symbol, resolver) ? [SymbolTag.Deprecated] : undefined,
+    children: await Promise.all(symbol.children.map((child) => documentSymbol(source, child, resolver))),
   };
 }
 
@@ -50,9 +52,9 @@ function outlineName(symbol: CoreSymbol): string {
   })[escaped] ?? _match);
 }
 
-export function documentSymbols({ document, analysis }: DocumentAnalysis): DocumentSymbol[] {
+export async function documentSymbols({ document, analysis }: DocumentAnalysis, resolver: ReferenceResolver): Promise<DocumentSymbol[]> {
   const source = { document, analysis };
-  return analysis.symbols.map((symbol) => documentSymbol(source, symbol));
+  return Promise.all(analysis.symbols.map((symbol) => documentSymbol(source, symbol, resolver)));
 }
 
 export function documentSelectionRanges({ document, analysis }: DocumentAnalysis, positions: Position[]): SelectionRange[] {
@@ -309,6 +311,7 @@ export class WorkspaceSymbols {
     opened: Iterable<string>,
     store: DocumentStore,
     cancellation: CancellationToken,
+    resolver?: ReferenceResolver,
   ): Promise<SymbolInformation[]> {
     const watched = this.watched;
     const index = watched?.index ?? this.index;
@@ -332,12 +335,28 @@ export class WorkspaceSymbols {
         const found = dot >= 0 && symbol.containerName
           ? matches(symbol.containerName.toLowerCase(), needle.slice(0, dot)) && matches(symbol.name.toLowerCase(), needle.slice(dot + 1))
           : matches(symbol.name.toLowerCase(), needle);
-        if (found) result.push(symbol);
+        if (found) result.push({ ...symbol });
       }
     };
     for (const [uri, { symbols }] of index) if (!open.has(uri)) add(symbols);
     for (const symbols of open.values()) add(symbols);
-    return result.sort((a, b) => a.name.localeCompare(b.name) || a.location.uri.localeCompare(b.location.uri));
+    result.sort((a, b) => a.name.localeCompare(b.name) || a.location.uri.localeCompare(b.location.uri));
+    if (resolver) await Promise.all(result.map(async (information) => {
+      if (cancellation.isCancellationRequested || information.tags?.includes(SymbolTag.Deprecated)) return;
+      const target = await resolver.load(information.location.uri);
+      if (!target) return;
+      const offset = target.document.offsetAt(information.location.range.start);
+      const find = (symbols: readonly CoreSymbol[]): CoreSymbol | undefined => {
+        for (const symbol of symbols) {
+          if (symbol.selection.start === offset) return symbol;
+          const child = find(symbol.children);
+          if (child) return child;
+        }
+      };
+      const symbol = find(target.analysis.symbols);
+      if (symbol && await isDeprecatedResolved(target, symbol, resolver)) information.tags = [SymbolTag.Deprecated];
+    }));
+    return result;
   }
 
   clear(): void {

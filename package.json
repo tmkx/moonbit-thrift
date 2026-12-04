@@ -59,6 +59,14 @@
         "title": "Thrift: Organize Includes"
       },
       {
+        "command": "moonbitThrift.runCompiler",
+        "title": "Thrift: Run Configured Compiler"
+      },
+      {
+        "command": "moonbitThrift.validateWorkspaceWithCompiler",
+        "title": "Thrift: Validate Workspace with Configured Compiler"
+      },
+      {
         "command": "moonbitThrift.goToThriftDefinition",
         "title": "Thrift: Go to Definition from Generated Source"
       }
@@ -128,6 +136,20 @@
           "scope": "resource",
           "description": "Control multiline formatting for RPC parameters and throws clauses."
         },
+        "moonbitThrift.formatting.wrapCollections": {
+          "type": "string",
+          "enum": ["preserve", "whenLong", "always"],
+          "default": "preserve",
+          "scope": "resource",
+          "description": "Control multiline formatting for generic type arguments, collection literals, record literals, and structured annotation bodies."
+        },
+        "moonbitThrift.formatting.wrapAnnotations": {
+          "type": "string",
+          "enum": ["preserve", "whenLong", "always"],
+          "default": "preserve",
+          "scope": "resource",
+          "description": "Control multiline formatting for parenthesized annotations and other non-RPC parentheses."
+        },
         "moonbitThrift.compiler.path": {
           "type": "string",
           "default": "",
@@ -155,6 +177,19 @@
           "scope": "resource",
           "description": "Compiler timeout in milliseconds."
         },
+        "moonbitThrift.compiler.outputFormat": {
+          "type": "string",
+          "enum": ["auto", "text", "json"],
+          "default": "auto",
+          "scope": "resource",
+          "description": "Compiler diagnostic output format. Auto accepts JSON diagnostics and conventional file:line:column text."
+        },
+        "moonbitThrift.compiler.outputPattern": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Optional JavaScript regular expression for text output with named groups file, line, column, severity, and message."
+        },
         "moonbitThrift.generatedSources.mappings": {
           "type": "array",
           "items": {
@@ -162,7 +197,13 @@
             "required": ["generatedRoot", "thriftRoot"],
             "properties": {
               "generatedRoot": { "type": "string", "description": "Generated-source directory, relative to the workspace or absolute." },
-              "thriftRoot": { "type": "string", "description": "Thrift source directory, relative to the workspace or absolute." }
+              "thriftRoot": { "type": "string", "description": "Thrift source directory, relative to the workspace or absolute." },
+              "language": {
+                "type": "string",
+                "enum": ["auto", "java", "go", "cpp", "python"],
+                "default": "auto",
+                "description": "Generated-language naming profile. Auto infers it from the active file extension."
+              }
             },
             "additionalProperties": false
           },

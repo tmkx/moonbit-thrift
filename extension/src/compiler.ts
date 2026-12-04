@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DiagnosticSeverity, type Diagnostic } from 'vscode-languageserver/node';
+import { DiagnosticSeverity, type CancellationToken, type Diagnostic } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 
 export interface CompilerConfiguration {
@@ -9,6 +9,8 @@ export interface CompilerConfiguration {
   arguments: string[];
   cwd?: string;
   timeout: number;
+  outputFormat: 'auto' | 'text' | 'json';
+  outputPattern?: string;
 }
 
 function expand(value: string, file: string, workspace: string): string {
@@ -19,6 +21,7 @@ export async function compile(
   document: TextDocument,
   configuration: CompilerConfiguration,
   workspaceFolder: string,
+  cancellation?: CancellationToken,
 ): Promise<Map<string, Diagnostic[]>> {
   if (!document.uri.startsWith('file:')) return new Map();
   const file = fileURLToPath(document.uri);
@@ -26,28 +29,110 @@ export async function compile(
   const executable = expand(configuration.path, file, workspaceFolder);
   const args = configuration.arguments.map((argument) => expand(argument, file, workspaceFolder));
   const output = await new Promise<string>((done, reject) => {
-    execFile(executable, args, { cwd, timeout: configuration.timeout, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+    const child = execFile(executable, args, { cwd, timeout: configuration.timeout, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+      subscription.dispose();
       const text = `${stdout}\n${stderr}`;
       if (error && !text.trim()) reject(error);
       else done(text);
     });
+    const subscription = cancellation?.onCancellationRequested(() => child.kill()) ?? { dispose() {} };
+    if (cancellation?.isCancellationRequested) child.kill();
   });
   const diagnostics = new Map<string, Diagnostic[]>();
-  for (const line of output.split(/\r?\n/)) {
-    const match = line.match(/^(.+?):(\d+)(?::(\d+))?:\s*(?:(error|fatal|warning|note)\s*:\s*)?(.+)$/i);
-    if (!match) continue;
-    const path = isAbsolute(match[1]) ? match[1] : resolve(cwd, match[1]);
-    const uri = pathToFileURL(path).href;
-    const row = Math.max(0, Number(match[2]) - 1);
-    const column = Math.max(0, Number(match[3] ?? 1) - 1);
-    const severity = match[4]?.toLowerCase() === 'warning' || match[4]?.toLowerCase() === 'note'
+  const add = (entry: { file: string; line?: number; column?: number; severity?: string | number; message: string }): void => {
+    const path = isAbsolute(entry.file) ? entry.file : resolve(cwd, entry.file);
+    const uri = entry.file.startsWith('file:') ? entry.file : pathToFileURL(path).href;
+    const row = Math.max(0, (entry.line ?? 1) - 1);
+    const column = Math.max(0, (entry.column ?? 1) - 1);
+    const level = typeof entry.severity === 'string' ? entry.severity.toLowerCase() : entry.severity;
+    const severity = level === 'warning' || level === 'warn' || level === 'note' || level === 'info' ||
+        level === 2 || level === 3 || level === 4
       ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error;
     let entries = diagnostics.get(uri);
     if (!entries) diagnostics.set(uri, entries = []);
     entries.push({
       range: { start: { line: row, character: column }, end: { line: row, character: column + 1 } },
-      message: match[5].trim(), severity, source: 'thrift-compiler', code: 'external-compiler',
+      message: entry.message.trim(), severity, source: 'thrift-compiler', code: 'external-compiler',
     });
+  };
+  const json = configuration.outputFormat !== 'text' ? parseJsonDiagnostics(output) : [];
+  if (json.length) {
+    for (const entry of json) add(entry);
+    return diagnostics;
+  }
+  const custom = configuration.outputPattern ? new RegExp(configuration.outputPattern) : undefined;
+  for (const line of output.split(/\r?\n/)) {
+    const groups = custom?.exec(line)?.groups;
+    if (groups?.file && groups.message) {
+      add({ file: groups.file, line: number(groups.line), column: number(groups.column), severity: groups.severity, message: groups.message });
+      continue;
+    }
+    const match = line.match(/^(.+?):(\d+)(?::(\d+))?:\s*(?:(error|fatal|warning|warn|note|info)\s*:\s*)?(.+)$/i)
+      ?? line.match(/^\[(error|fatal|warning|warn|note|info)\]\s+(.+?):(\d+)(?::(\d+))?\s*:?\s*(.+)$/i);
+    if (!match) continue;
+    if (match[1] && /^(?:error|fatal|warning|warn|note|info)$/i.test(match[1])) {
+      add({ file: match[2], line: number(match[3]), column: number(match[4]), severity: match[1], message: match[5] });
+    } else {
+      add({ file: match[1], line: number(match[2]), column: number(match[3]), severity: match[4], message: match[5] });
+    }
   }
   return diagnostics;
+}
+
+function number(value: unknown): number | undefined {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' && value ? Number(value) : NaN;
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+interface ParsedDiagnostic { file: string; line?: number; column?: number; severity?: string | number; message: string }
+
+function parseJsonDiagnostics(output: string): ParsedDiagnostic[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(output.trim());
+  } catch {
+    const lines = output.split(/\r?\n/).filter(Boolean);
+    value = lines.flatMap((line) => {
+      try {
+        return [JSON.parse(line) as unknown];
+      } catch {
+        return [];
+      }
+    });
+    if (!(value as unknown[]).length) return [];
+  }
+  const pending: unknown[] = [value];
+  const result: ParsedDiagnostic[] = [];
+  while (pending.length) {
+    const item = pending.shift();
+    if (Array.isArray(item)) {
+      pending.push(...item);
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Record<string, unknown>;
+    for (const key of ['diagnostics', 'errors', 'messages']) {
+      if (Array.isArray(entry[key])) pending.push(entry[key]);
+    }
+    const location = entry.location && typeof entry.location === 'object' ? entry.location as Record<string, unknown> : undefined;
+    const range = entry.range && typeof entry.range === 'object' ? entry.range as Record<string, unknown> : undefined;
+    const startValue = entry.start ?? range?.start;
+    const start = startValue && typeof startValue === 'object' ? startValue as Record<string, unknown> : undefined;
+    const file = entry.file ?? entry.path ?? entry.filename ?? entry.uri ?? location?.file ?? location?.path ?? location?.uri;
+    const message = entry.message ?? entry.msg ?? entry.text;
+    if (typeof file !== 'string' || typeof message !== 'string') continue;
+    const oneBasedLine = number(entry.line ?? location?.line);
+    const zeroBasedRow = number(entry.row ?? start?.line);
+    const oneBasedColumn = number(entry.column ?? entry.col ?? location?.column);
+    const zeroBasedCharacter = number(entry.character ?? start?.character);
+    const severity = entry.severity ?? entry.level ?? entry.kind;
+    result.push({
+      file,
+      line: oneBasedLine ?? (zeroBasedRow === undefined ? undefined : zeroBasedRow + 1),
+      column: oneBasedColumn ?? (zeroBasedCharacter === undefined ? undefined : zeroBasedCharacter + 1),
+      severity: typeof severity === 'string' || typeof severity === 'number' ? severity : undefined,
+      message,
+    });
+  }
+  return result;
 }
