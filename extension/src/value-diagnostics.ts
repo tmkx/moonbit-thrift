@@ -153,6 +153,14 @@ export class ValueDiagnostics {
     private readonly dialect: ThriftDialect,
   ) {}
 
+  private enumMembership(value: Pick<ValueLiteral, 'kind' | 'text' | 'span'>, symbol?: CoreSymbol): CoreDiagnostic | undefined {
+    if (this.dialect !== 'fbthrift' || !symbol || !isEnum(symbol) || value.kind !== 'integer') return;
+    const number = integerValue(value.text);
+    if (number === undefined || symbol.children.some(({ enum_value }) => enum_value != null && BigInt(enum_value) === number)) return;
+    return { code: 'unknown-enum-value', message: `Enum '${symbol.name}' has no member with value ${number}.`,
+      span: value.span, severity: 'warning' };
+  }
+
   private entries(scope: ReferenceScope): ValueEntry[] {
     let entries = this.byScope.get(scope);
     if (!entries) {
@@ -300,6 +308,10 @@ export class ValueDiagnostics {
 
     const literal = entry.literal;
     if (!literal.elements || checkLiteral(literal, type, record)) return;
+    if (literal.context.initializer && !literal.context.path.length) {
+      const actual = await this.resolver.expectedType(scope, literal.context);
+      if (!actual || await compatibleTypes(this.resolver, expected, actual) !== true) return;
+    }
     const parts: (string | number)[] = [isRecord(record) ? 'record' : type.name];
     const elementType = type.name === 'slist' ? { name: 'string', args: [] } : type.args[0];
     const first = elementType && await this.resolver.resolveType(expected.scope, elementType);
@@ -387,10 +399,28 @@ export class ValueDiagnostics {
 
   async literal(scope: ReferenceScope, literal: ValueLiteral): Promise<SemanticDiagnostic[]> {
     if (literal.incomplete || hasSyntaxError(scope, literal.span)) return [];
+    const diagnostics: SemanticDiagnostic[] = [];
+    if (literal.context.initializer && !literal.context.path.length) {
+      const actual = await this.resolver.resolveType(scope, literal.context.root);
+      const span = scope.referenceStartingAt(literal.span.start)?.span ?? literal.span;
+      if (this.dialect === 'apache' || this.dialect === 'thriftgo') return [{
+        code: 'unsupported-typed-initializer', message: `The ${this.dialect} dialect does not support typed record initializers.`, span,
+      }];
+      if (!actual) return [];
+      if (!isRecord(actual.declaration?.symbol)) return [{
+        code: 'invalid-initializer-type',
+        message: `Initializer type '${literal.context.root.name}' must resolve to a struct, union, or exception.`, span,
+      }];
+      const outer = await this.resolver.expectedType(scope, literal.outer_context);
+      if (outer && await compatibleTypes(this.resolver, outer, actual) === false) diagnostics.push({
+        code: 'value-type-mismatch',
+        message: `Expected ${displayType(outer.type)}, got an initializer for '${literal.context.root.name}'.`, span,
+      });
+    }
     const expected = await this.resolver.expectedType(scope, literal.context);
     if (!expected) return [];
     const record = expected.declaration?.symbol;
-    const diagnostic = checkLiteral(literal, expected.type, record);
+    const diagnostic = checkLiteral(literal, expected.type, record) ?? this.enumMembership(literal, record);
     if (diagnostic) return [diagnostic];
     if (!record && expected.type.name === 'map' && literal.kind === 'map') {
       return this.dialect === 'fbthrift' ? this.collectionDuplicates(scope, literal, expected) : this.mapKeys(scope, literal);
@@ -402,9 +432,9 @@ export class ValueDiagnostics {
     const known = new Set(record.children.map((field) => field.name));
     const seen = new Set<string>();
     let firstMember: { name: string; span: Span } | undefined;
-    const diagnostics: SemanticDiagnostic[] = (literal.non_field_keys ?? []).map((span) => ({
+    for (const span of literal.non_field_keys ?? []) diagnostics.push({
       code: 'invalid-record-key', message: `Keys in ${record.name} literals must be field names.`, span,
-    }));
+    });
     for (const field of literal.fields) {
       const { name, span } = field;
       if (seen.has(name)) {
@@ -414,7 +444,8 @@ export class ValueDiagnostics {
       } else if (record.kind === 'union') {
         if (firstMember) {
           diagnostics.push({
-            code: 'union-multiple-members', message: `Union '${record.name}' can set only one member.`, span, severity: 'warning',
+            code: 'union-multiple-members', message: `Union '${record.name}' can set only one member.`, span,
+            severity: this.dialect === 'fbthrift' ? undefined : 'warning',
             relatedInformation: [{
               location: { uri: scope.document.uri, range: documentRange(scope.document, firstMember.span) },
               message: `Member '${firstMember.name}' is already set here.`,
@@ -459,6 +490,7 @@ export class ValueDiagnostics {
     }
     if (value.symbol.kind !== 'const' || !value.symbol.value_span || hasSyntaxError(value.scope, value.symbol.value_span)) return;
     const expected = await this.resolver.expectedType(scope, ref.value_context);
+    let membership: CoreDiagnostic | undefined;
     if (expected) {
       const actual = await this.resolver.declaredType(value.scope, value.symbol);
       const mismatch = actual && await this.differentRecords(expected, actual);
@@ -478,7 +510,9 @@ export class ValueDiagnostics {
         const entry = this.entryAt(value.scope, value.symbol.value_span);
         if (entry) {
           const source = 'literal' in entry ? entry.literal : { kind: 'reference', text: entry.reference.name, span: entry.span };
-          verifiedScalar = !!await this.scalar(value.scope, source);
+          const scalar = await this.scalar(value.scope, source);
+          verifiedScalar = !!scalar;
+          if (scalar) membership = this.enumMembership({ ...scalar, span: ref.span }, expected.declaration?.symbol);
         }
       }
       if (actual && (expected.type.args.length || verifiedScalar) && await compatibleTypes(this.resolver, expected, actual) === false) {
@@ -507,11 +541,14 @@ export class ValueDiagnostics {
           if (!remaining || this.cancellation.isCancellationRequested) return;
           remaining--;
           const entry = entries[i];
-          const path = entry.context.path;
+          // An explicit type establishes a new context for its descendants.
+          const context = 'literal' in entry ? entry.literal.outer_context ?? entry.context : entry.context;
+          if (context.initializer) continue;
+          const path = context.path;
           const target = atPath(destination, path);
           const expected = await this.resolver.expectedType(target.scope, target.context);
           if (!expected || !checkable(expected.declaration?.symbol)) continue;
-          const origins = [...producers.map((producer) => atPath(producer, path)), { scope, context: entry.context }];
+          const origins = [...producers.map((producer) => atPath(producer, path)), { scope, context }];
           const resolved = 'reference' in entry ? await this.resolver.resolve(scope, entry.reference) : undefined;
           if (typeof resolved === 'string') continue;
           if (resolved?.symbol.kind === 'const') {
@@ -549,5 +586,6 @@ export class ValueDiagnostics {
     };
     const problem = await visit(value, { scope, context: ref.value_context }, []);
     if (problem) return { ...problem, span: ref.span, message: `Constant '${ref.name}': ${problem.message}` };
+    return membership;
   }
 }

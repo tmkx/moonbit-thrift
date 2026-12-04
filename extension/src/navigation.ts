@@ -385,6 +385,7 @@ export class ReferenceResolver {
     private readonly directoriesFor: (uri: string) => Promise<readonly string[]>,
     private readonly cancellation: CancellationToken,
     private readonly onCandidate?: (uri: string) => void,
+    private readonly loadDocument = (uri: string) => store.load(uri),
   ) {}
 
   scope({ document, analysis }: DocumentAnalysis): ReferenceScope {
@@ -397,7 +398,7 @@ export class ReferenceResolver {
   async load(uri: string): Promise<ReferenceScope | undefined> {
     const scope = this.scopes.get(documentKey(uri));
     if (scope) return scope;
-    const loaded = await this.store.load(uri);
+    const loaded = await this.loadDocument(uri);
     return loaded ? this.scope(loaded) : undefined;
   }
 
@@ -414,6 +415,24 @@ export class ReferenceResolver {
 
   loadedScopes(): Iterable<ReferenceScope> {
     return this.scopes.values();
+  }
+
+  async reachableUris(roots: Iterable<string>): Promise<string[]> {
+    const uris = new Map<string, string>();
+    for (const uri of roots) uris.set(documentKey(uri), uri);
+    for (const uri of uris.values()) {
+      if (this.cancellation.isCancellationRequested) return [];
+      const scope = await this.load(uri);
+      if (!scope) continue;
+      for (const { path } of scope.analysis.includes) {
+        const target = await this.include(scope, path);
+        if (!target) continue;
+        const uri = target.document.uri;
+        const key = documentKey(uri);
+        if (!uris.has(key)) uris.set(key, uri);
+      }
+    }
+    return [...uris.values()];
   }
 
   isOpen(scope: ReferenceScope): boolean {
@@ -456,7 +475,7 @@ export class ReferenceResolver {
     let pending = scope.includes.get(path);
     if (!pending) {
       pending = this.includePathsFor(scope).then(async (directories) => {
-        const loaded = await this.store.resolveInclude(scope.document, path, directories, this.cancellation, this.onCandidate);
+        const loaded = await this.store.resolveInclude(scope.document, path, directories, this.cancellation, this.onCandidate, this.loadDocument);
         return loaded ? this.scope(loaded) : undefined;
       });
       scope.includes.set(path, pending);
@@ -581,7 +600,7 @@ export class ReferenceResolver {
   async expectedType(scope: ReferenceScope, context: ValueContext | null | undefined): Promise<ScopedType | undefined> {
     if (!context) return;
     let found = await this.resolveType(scope, context.root);
-    if (!found || (context.annotation && !isRecord(found.declaration?.symbol))) return;
+    if (!found || ((context.annotation || context.initializer) && !isRecord(found.declaration?.symbol))) return;
     for (const step of context.path) {
       const { name, args } = found.type;
       const record = found.declaration?.symbol;

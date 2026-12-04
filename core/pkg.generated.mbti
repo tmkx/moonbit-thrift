@@ -258,6 +258,7 @@ pub(all) struct ValueContext {
   root : ValueType
   path : Array[String]
   annotation : Bool?
+  initializer : Bool?
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
@@ -270,6 +271,7 @@ pub(all) struct ValueField {
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct ValueLiteral {
   context : ValueContext
+  outer_context : ValueContext?
   kind : String
   span : Span
   text : String

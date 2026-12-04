@@ -288,7 +288,8 @@ export class WorkspaceSymbols {
 
     const key = `${kind}:${name}`;
     const candidates: string[] = [];
-    for (const [uri, entry] of watched.index) if (entry.references.has(key)) candidates.push(uri);
+    // Include sources seed traversal into files that the workspace index cannot see.
+    for (const [uri, entry] of watched.index) if (entry.hasIncludes || entry.references.has(key)) candidates.push(uri);
     return candidates.sort();
   }
 

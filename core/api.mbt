@@ -105,6 +105,7 @@ pub(all) struct ValueContext {
   root : ValueType
   path : Array[String]
   annotation : Bool?
+  initializer : Bool?
 }
 
 ///|
@@ -135,6 +136,7 @@ pub(all) struct LiteralElement {
 #derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct ValueLiteral {
   context : ValueContext
+  outer_context : ValueContext?
   kind : String
   span : Span
   text : String

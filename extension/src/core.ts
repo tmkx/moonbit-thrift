@@ -70,10 +70,12 @@ export interface ValueContext {
   root: ValueType;
   path: ('item' | 'key' | 'value' | `field:${string}`)[];
   annotation?: boolean;
+  initializer?: boolean;
 }
 
 export interface ValueLiteral {
   context: ValueContext;
+  outer_context?: ValueContext | null;
   kind: 'integer' | 'double' | 'string' | 'list' | 'map';
   span: Span;
   text: string;
@@ -123,7 +125,7 @@ export interface HoverQuery {
 }
 
 export interface CompletionQuery {
-  kind: 'keyword' | ReferenceKind | 'include' | 'cpp-include' | 'map-key' | 'exception' | 'annotation' | 'interaction' | 'namespace';
+  kind: 'keyword' | 'void-streaming-continuation' | ReferenceKind | 'include' | 'cpp-include' | 'map-key' | 'exception' | 'annotation' | 'interaction' | 'namespace';
   keywords: string[];
   prefix: string;
   qualifier?: string | null;

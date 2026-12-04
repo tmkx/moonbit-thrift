@@ -9,7 +9,7 @@ import { compatibleTypes, isRecord, referenceEntries, type ReferenceResolver, ty
 import { isThriftFile } from './workspace';
 import type { WorkspaceSymbols } from './workspace-symbols';
 import { isDeprecatedResolved, type AnnotationFilter } from './metadata';
-import type { ThriftDialect } from './diagnostics';
+import { allowsStreamingContinuation, type ThriftDialect } from './diagnostics';
 
 const modernKeywords = new Set(['float', 'readonly', 'idempotent', 'stream', 'sink', 'performs', 'interaction', 'package']);
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
@@ -94,6 +94,7 @@ export async function complete(
   { allowAnnotation, dialect }: { allowAnnotation?: AnnotationFilter; dialect: ThriftDialect },
 ): Promise<CompletionItem[]> {
   const { document } = source;
+  if (!allowsStreamingContinuation(dialect, query.kind === 'void-streaming-continuation')) return [];
   if (query.kind === 'include' || query.kind === 'cpp-include') {
     return includePaths(document, offset, query, directories, cancellation, query.kind === 'include');
   }
@@ -101,7 +102,7 @@ export async function complete(
   const prefix = query.prefix.toLowerCase();
   const scope = resolver.scope(source);
   if (query.kind === 'map-key' && query.value_context) {
-    const { path, annotation } = query.value_context;
+    const { path, annotation, initializer } = query.value_context;
     const parent = await resolver.expectedType(scope, { ...query.value_context, path: path.slice(0, -1) });
     const record = parent?.declaration?.symbol;
     if (isRecord(record)) {
@@ -114,9 +115,9 @@ export async function complete(
         next = span.end;
       }
       const separator = text.slice(next).match(/^\s*([:=])/)?.[1];
-      const annotationKey = annotation && (path.length === 1 || separator === '=');
-      if (annotationKey && query.quote) return [];
-      const hasSeparator = separator === (annotationKey ? '=' : ':');
+      const assignment = (initializer && path.length === 1) || (annotation && (path.length === 1 || separator === '='));
+      if (assignment && query.quote) return [];
+      const hasSeparator = separator === (assignment ? '=' : ':');
       const keyRange = query.quote && closed && !hasSeparator
         ? documentRange(document, { start: query.span.start, end: query.span.end + 1 })
         : range;
@@ -130,7 +131,7 @@ export async function complete(
         kind: CompletionItemKind.Field,
         detail: field.detail,
         documentation: field.documentation || undefined,
-        textEdit: { range: keyRange, newText: annotationKey
+        textEdit: { range: keyRange, newText: assignment
           ? field.name + (hasSeparator ? '' : ' = ')
           : query.quote
             ? field.name + (closed && hasSeparator ? '' : query.quote) + (hasSeparator ? '' : ': ')

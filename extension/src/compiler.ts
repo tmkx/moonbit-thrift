@@ -17,16 +17,35 @@ function expand(value: string, file: string, workspace: string): string {
   return value.replaceAll('${file}', file).replaceAll('${workspaceFolder}', workspace);
 }
 
+function compilerInvocation(uri: string, configuration: CompilerConfiguration, workspaceFolder: string) {
+  const file = fileURLToPath(uri);
+  return {
+    cwd: configuration.cwd ? expand(configuration.cwd, file, workspaceFolder) : dirname(file),
+    executable: expand(configuration.path, file, workspaceFolder),
+    args: configuration.arguments.map((argument) => expand(argument, file, workspaceFolder)),
+  };
+}
+
+export function compilerIncludeDirectories(uri: string, configuration: CompilerConfiguration, workspaceFolder: string): string[] {
+  const { cwd, args } = compilerInvocation(uri, configuration, workspaceFolder);
+  const directories: string[] = [];
+  for (let index = 0; index < args.length && args[index] !== '--'; index++) {
+    const arg = args[index];
+    const path = arg === '-I' || arg === '--include-dir' ? args[++index]
+      : arg.startsWith('-I') ? arg.slice(2)
+      : arg.startsWith('--include-dir=') ? arg.slice('--include-dir='.length) : undefined;
+    if (path) directories.push(resolve(cwd, path));
+  }
+  return directories;
+}
+
 export async function compile(
   uri: string,
   configuration: CompilerConfiguration,
   workspaceFolder: string,
   cancellation?: CancellationToken,
 ): Promise<Map<string, Diagnostic[]>> {
-  const file = fileURLToPath(uri);
-  const cwd = configuration.cwd ? expand(configuration.cwd, file, workspaceFolder) : dirname(file);
-  const executable = expand(configuration.path, file, workspaceFolder);
-  const args = configuration.arguments.map((argument) => expand(argument, file, workspaceFolder));
+  const { cwd, executable, args } = compilerInvocation(uri, configuration, workspaceFolder);
   const { output, error } = await new Promise<{ output: string; error: ExecFileException | null }>((done) => {
     const child = execFile(executable, args, { cwd, timeout: configuration.timeout, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
       subscription?.dispose();

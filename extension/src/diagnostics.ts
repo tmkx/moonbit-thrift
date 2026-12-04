@@ -15,6 +15,10 @@ export interface SemanticDiagnostic extends CoreDiagnostic {
 
 export type ThriftDialect = 'compatible' | 'apache' | 'thriftgo' | 'fbthrift';
 
+export function allowsStreamingContinuation(dialect: ThriftDialect, afterVoid: boolean): boolean {
+  return dialect !== 'fbthrift' || !afterVoid;
+}
+
 interface ServiceDeclaration {
   scope: ReferenceScope;
   symbol: CoreSymbol;
@@ -162,6 +166,13 @@ async function dialectDiagnostics(
       if (!modern) continue;
       const streams = returns.filter((type) => type.name === 'stream');
       const sinks = returns.filter((type) => type.name === 'sink');
+      if (streaming.length && !allowsStreamingContinuation(dialect, returns[0]?.name === 'void')) {
+        const start = method.type_span?.start ?? method.selection.start;
+        diagnostics.push({
+          code: 'invalid-void-initial-response', message: 'An initial response for an RPC stream or sink cannot be void.',
+          span: { start, end: start + 'void'.length },
+        });
+      }
       const order = returns.map((type) => type.name);
       if (streams.length > 1 || sinks.length > 1 ||
           (streams.length && order.at(-1) !== 'stream') ||
@@ -507,7 +518,7 @@ export class IncludeDependencies {
   private readonly bySource = new Map<string, Set<string>>();
   private readonly byTarget = new Map<string, Dependency>();
 
-  constructor(private readonly schedule: (uri: string) => void) {}
+  constructor(private readonly schedule: (source: string, target: string) => void) {}
 
   watch(source: string, target: string): void {
     let targets = this.bySource.get(source);
@@ -518,7 +529,7 @@ export class IncludeDependencies {
     if (!dependency) {
       const listener: StatsListener = (current, previous) => {
         // A missing file can emit an initial zero-to-zero event; it did not change.
-        if (current.nlink || previous.nlink) this.changed(target);
+        if (current.nlink || previous.nlink) this.changed(target, true);
       };
       this.byTarget.set(target, dependency = { sources: new Set(), listener });
       // Watching the actual candidate also covers files outside the workspace and paths not yet created.
@@ -543,12 +554,12 @@ export class IncludeDependencies {
     if (!targets.size) this.bySource.delete(source);
   }
 
-  changed(uri: string): void {
+  changed(uri: string, includeSource = false): void {
     if (!uri.startsWith('file:')) return;
     const target = documentKey(uri);
     for (const dependent of this.byTarget.get(target)?.sources ?? []) {
       // Opening, editing, or closing a source already refreshes its own diagnostics.
-      if (dependent !== uri) this.schedule(dependent);
+      if (includeSource || dependent !== target) this.schedule(dependent, target);
     }
   }
 

@@ -218,11 +218,12 @@ export class DocumentStore {
     directories: readonly string[],
     cancellation: CancellationToken,
     onCandidate?: (uri: string) => void,
+    load = (uri: string) => this.load(uri),
   ): Promise<DocumentAnalysis | null> {
     if (cancellation.isCancellationRequested) return null;
     for (const uri of includeCandidateUris(source.uri, path, directories)) {
       onCandidate?.(uri);
-      const loaded = await this.load(uri);
+      const loaded = await load(uri);
       if (cancellation.isCancellationRequested) return null;
       if (loaded) {
         if (onCandidate) {

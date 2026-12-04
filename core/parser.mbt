@@ -469,43 +469,7 @@ fn Parser::structured_annotations(self : Parser) -> Unit {
     }
     let start = self.current().span.start
     if self.take("{") {
-      let key = value_child(context, "key")
-      let fields : Array[ValueField] = []
-      while !self.eof() &&
-            !self.at("}") &&
-            !self.at("@") &&
-            (!is_definition(self.current().text) || self.structured_key()) {
-        let before = self.cursor
-        let field = self.field_name()
-        let value = if self.expect("=") && field.text != "<missing>" {
-          fields.push({
-            name: field.text,
-            span: field.span,
-            assignment: Some(true),
-          })
-          value_child(context, "field:" + field.text)
-        } else {
-          None
-        }
-        self.const_value(0, structured=true, expected=value)
-        self.separator()
-        if self.cursor == before {
-          ignore(self.bump())
-        }
-      }
-      if key is Some(key) {
-        self.complete(MapKey(key, fields, start))
-      }
-      let closed = self.expect("}")
-      if closed || self.eof() {
-        self.value_literal(
-          context,
-          "map",
-          start,
-          fields=Some(fields),
-          incomplete=if closed { None } else { Some(true) },
-        )
-      }
+      self.assignment_value(0, start, context, structured=true)
     }
   }
 }

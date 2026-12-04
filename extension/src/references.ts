@@ -81,7 +81,7 @@ export class ReferenceSearch {
     const uris = candidates
       ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
       : await workspaceThriftFiles(folders, local, this.cancellation);
-    for (const uri of uris) {
+    for (const uri of await this.resolver.reachableUris(uris)) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);
       if (!scope) continue;
@@ -137,25 +137,26 @@ export class ReferenceSearch {
       return distance;
     };
 
-    const result: { location: Location; distance: number }[] = [];
+    const result: (Location & { distance: number })[] = [];
     const candidates = await indexed?.(target.symbol.name);
     const local = [...opened, target.scope.document.uri];
     const uris = candidates
       ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
       : await workspaceThriftFiles(folders, local, this.cancellation);
-    for (const uri of uris) {
+    for (const uri of await this.resolver.reachableUris(uris)) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);
       if (!scope) continue;
       for (const symbol of scope.analysis.symbols) {
         if (symbol.kind !== 'service' || symbol.name === '<missing>' || !symbol.type_span || symbol === target.symbol) continue;
         const distance = await distanceToBase(scope, symbol);
-        if (distance > 0) result.push({ location: { uri: scope.document.uri, range: documentRange(scope.document, symbol.selection) }, distance });
+        if (distance > 0) result.push({ uri: scope.document.uri, range: documentRange(scope.document, symbol.selection), distance });
       }
     }
-    return this.cancellation.isCancellationRequested ? [] : result.sort((a, b) => a.distance - b.distance ||
-      a.location.uri.localeCompare(b.location.uri) || a.location.range.start.line - b.location.range.start.line ||
-      a.location.range.start.character - b.location.range.start.character).map(({ location }) => location);
+    const unique = await this.distinctLocations(result);
+    return unique.sort((a, b) => a.distance - b.distance || a.uri.localeCompare(b.uri) ||
+      a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character)
+      .map(({ uri, range }) => ({ uri, range }));
   }
 
   ensureRename(target: Target, name?: string): void {
@@ -207,7 +208,7 @@ export class ReferenceSearch {
     const uris = newName === undefined && candidates
       ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
       : await workspaceThriftFiles(folders, local, this.cancellation);
-    return this.occurrencesIn(target, uris, includeDeclaration, newName);
+    return this.occurrencesIn(target, await this.resolver.reachableUris(uris), includeDeclaration, newName);
   }
 
   private async occurrencesIn(target: Target, uris: readonly string[], includeDeclaration: boolean, newName?: string): Promise<Occurrence[]> {
@@ -289,8 +290,8 @@ export class ReferenceSearch {
     return this.distinctLocations(result, newName !== undefined);
   }
 
-  private async distinctLocations(locations: Occurrence[], rename = false): Promise<Occurrence[]> {
-    const files = new Map<string, { scope: ReferenceScope; locations: Map<string, Occurrence> }[]>();
+  async distinctLocations<T extends Location>(locations: T[], rename = false): Promise<T[]> {
+    const files = new Map<string, { scope: ReferenceScope; locations: Map<string, T> }[]>();
     for (const location of locations) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(location.uri);

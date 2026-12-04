@@ -53,7 +53,7 @@ export class ServiceHierarchy {
       ? [...new Map([...local, ...indexed].map((uri) => [documentKey(uri), uri])).values()]
       : await workspaceThriftFiles(this.folders, local, this.cancellation);
     const result: TypeHierarchyItem[] = [];
-    for (const uri of uris) {
+    for (const uri of await this.resolver.reachableUris(uris)) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);
       if (!scope) continue;
@@ -65,6 +65,7 @@ export class ServiceHierarchy {
         if (typeof resolved !== 'string' && await this.resolver.sameDeclaration(resolved, target)) result.push(this.item(scope, symbol));
       }
     }
-    return result.sort((a, b) => a.name.localeCompare(b.name) || a.uri.localeCompare(b.uri));
+    const unique = await new ReferenceSearch(this.resolver, this.cancellation).distinctLocations(result);
+    return unique.sort((a, b) => a.name.localeCompare(b.name) || a.uri.localeCompare(b.uri));
   }
 }

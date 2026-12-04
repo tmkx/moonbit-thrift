@@ -40,7 +40,9 @@ fn value_type(type_ : TypeExpr) -> ValueType? {
 
 ///|
 fn value_context(type_ : TypeExpr) -> ValueContext? {
-  value_type(type_).map(fn(root) { { root, path: [], annotation: None, } })
+  value_type(type_).map(fn(root) {
+    { root, path: [], annotation: None, initializer: None, }
+  })
 }
 
 ///|
@@ -72,10 +74,12 @@ fn Parser::value_literal(
   literal_keys~ : Array[LiteralKey]? = None,
   elements~ : Array[LiteralElement]? = None,
   incomplete~ : Bool? = None,
+  outer_context~ : ValueContext? = None,
 ) -> Unit {
   if context is Some(context) {
     self.value_literals.push({
       context,
+      outer_context,
       kind,
       span: { start, end: self.last_end, },
       text,
@@ -115,6 +119,64 @@ fn Parser::value_initializer(self : Parser, type_ : TypeExpr) -> Span? {
     Some({ start, end: self.last_end, })
   } else {
     None
+  }
+}
+
+///|
+fn Parser::assignment_value(
+  self : Parser,
+  depth : Int32,
+  start : Int32,
+  context : ValueContext?,
+  structured~ : Bool,
+  outer_context~ : ValueContext? = None,
+) -> Unit {
+  let fields : Array[ValueField] = []
+  let elements : Array[LiteralElement] = []
+  while !self.eof() &&
+        !self.at("}") &&
+        !self.at("@") &&
+        (!is_definition(self.current().text) || self.structured_key()) {
+    let before = self.cursor
+    let field = self.field_name()
+    let value = if self.expect("=") && field.text != "<missing>" {
+      fields.push({
+        name: field.text,
+        span: field.span,
+        assignment: Some(true),
+      })
+      value_child(context, "field:" + field.text)
+    } else {
+      None
+    }
+    let value_start = self.current().span.start
+    let before_value = self.cursor
+    self.const_value(depth, structured~, expected=value)
+    if value is Some(_) && self.cursor > before_value {
+      elements.push({
+        key: Some(field.span),
+        value: { start: value_start, end: self.last_end, },
+      })
+    }
+    self.separator()
+    if self.cursor == before {
+      ignore(self.bump())
+    }
+  }
+  if value_child(context, "key") is Some(key) {
+    self.complete(MapKey(key, fields, start))
+  }
+  let closed = self.expect("}")
+  if closed || self.eof() {
+    self.value_literal(
+      context,
+      "map",
+      start,
+      fields=Some(fields),
+      elements=Some(elements),
+      incomplete=if closed { None } else { Some(true) },
+      outer_context~,
+    )
   }
 }
 
@@ -334,7 +396,27 @@ fn Parser::const_value(
     }
   } else if token.kind == Ident && !is_reserved(token.text) {
     let name = self.qualified()
-    if bind && !name.text.has_suffix(".") {
+    if !name.text.has_suffix(".") && self.take("{") {
+      self.references.push({
+        name: name.text,
+        kind: "type",
+        span: name.span,
+        imported: None,
+        value_context: None,
+        value_qualifier: None,
+        annotation: None,
+      })
+      let context = value_context(Named(name.text)).map(fn(context) {
+        { ..context, initializer: Some(true), }
+      })
+      self.assignment_value(
+        depth + 1,
+        start,
+        context,
+        structured~,
+        outer_context=expected,
+      )
+    } else if bind && !name.text.has_suffix(".") {
       self.references.push({
         name: name.text,
         kind: "value",

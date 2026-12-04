@@ -44,13 +44,17 @@ import { semanticTokenModifiers, semanticTokenTypes, semanticTokens, inlayHints 
 import { ServiceHierarchy } from './service-hierarchy';
 import { documentSelectionRanges, documentSymbols, WorkspaceSymbols } from './workspace-symbols';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
-import { compile, mergeCompilerDiagnostics, type CompilerConfiguration } from './compiler';
+import { compile, compilerIncludeDirectories, mergeCompilerDiagnostics, type CompilerConfiguration } from './compiler';
 
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
 const openFiles = new Map<string, string>();
 const workspaceSymbols = new WorkspaceSymbols();
-const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; cancellation: CancellationTokenSource }>();
+interface DiagnosticTask {
+  timer?: ReturnType<typeof setTimeout>;
+  cancellation: CancellationTokenSource;
+}
+const pending = new Map<string, DiagnosticTask>();
 const workspaceDiagnosticUris = new Set<string>();
 const languageDiagnostics = new Map<string, Diagnostic[]>();
 const compilerDiagnostics = new Map<string, Diagnostic[]>();
@@ -69,12 +73,18 @@ interface CompilerTask {
 interface CompilerInput {
   configuration: string;
   startedAt: number;
-  sourceStamp?: string;
+  stamps: Map<string, string | undefined>;
 }
 const compilerTasks = new Map<string, CompilerTask>();
+const compilerDependencies = new IncludeDependencies((source, target) => {
+  void invalidateCompilerDiskChange(target, source);
+});
 let workspaceDiagnosticsEnabled = false;
 let workspaceDiagnosticsRefresh: CancellationTokenSource | undefined;
-const dependencies = new IncludeDependencies(scheduleDiagnostics);
+const dependencies = new IncludeDependencies((uri) => {
+  scheduleDiagnostics(uri);
+  scheduleCodeLensRefresh();
+});
 const store = new DocumentStore((uri) => documents.get(uri) ?? documents.get(openFiles.get(documentKey(uri)) ?? uri));
 const navigation = new Navigation(store, configuredDirectories);
 let workspaceFolders: string[] = [];
@@ -85,6 +95,8 @@ let initialCompiler: CompilerConfiguration | undefined;
 let supportsConfiguration = false;
 let supportsConfigurationChanges = false;
 let supportsCodeLensRefresh = false;
+const serviceCodeLensDocuments = new Set<string>();
+let codeLensRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 let supportsDefinitionLinks = false;
 let supportsTypeDefinitionLinks = false;
 let supportsDiagnosticRelatedInformation = false;
@@ -207,6 +219,7 @@ connection.onInitialized(() => {
     workspaceFolders = [...new Set([...workspaceFolders.filter((uri) => !removedUris.has(uri)), ...added.map((folder) => folder.uri)])];
     if (workspaceFileEvents) workspaceSymbols.watch(workspaceFolders);
     void reconcileWorkspaceDiagnostics();
+    scheduleCodeLensRefresh();
   });
 });
 
@@ -219,22 +232,59 @@ function clearPending(uri: string): void {
   pending.delete(uri);
 }
 
-function scheduleDiagnostics(uri: string): void {
+function startDiagnosticTask(uri: string): DiagnosticTask {
   clearPending(uri);
-  const cancellation = new CancellationTokenSource();
-  const timer = setTimeout(async () => {
-    const document = documents.get(uri) ?? (workspaceDiagnosticUris.has(uri) ? (await store.loadDisk(uri))?.document : undefined);
+  const task: DiagnosticTask = { cancellation: new CancellationTokenSource() };
+  pending.set(uri, task);
+  return task;
+}
+
+async function runDiagnosticTask(uri: string, task: DiagnosticTask, parent?: CancellationToken): Promise<number> {
+  const { cancellation } = task;
+  const subscription = parent?.onCancellationRequested(() => cancellation.cancel());
+  try {
+    if (parent?.isCancellationRequested || cancellation.token.isCancellationRequested) return 0;
+    const opened = documents.get(uri);
+    const document = opened ?? (workspaceDiagnosticUris.has(uri) ? (await store.loadDisk(uri))?.document : undefined);
+    if (cancellation.token.isCancellationRequested || pending.get(uri) !== task) return 0;
     if (!document) {
-      clearPending(uri);
-      return;
+      clearWorkspaceDiagnostics(uri);
+      return 0;
     }
-    void publishDiagnostics(document, cancellation.token).finally(() => {
-      if (pending.get(uri)?.cancellation !== cancellation) return;
-      pending.delete(uri);
-      cancellation.dispose();
+    return await publishDiagnostics(document, !!opened, cancellation.token);
+  } finally {
+    subscription?.dispose();
+    if (pending.get(uri) === task) pending.delete(uri);
+    cancellation.dispose();
+  }
+}
+
+function scheduleDiagnostics(uri: string): void {
+  const task = startDiagnosticTask(uri);
+  task.timer = setTimeout(() => void runDiagnosticTask(uri, task), 120);
+}
+
+function scheduleCodeLensRefresh(force = false): void {
+  if (!supportsCodeLensRefresh || (!force && !serviceCodeLensDocuments.size)) return;
+  clearTimeout(codeLensRefreshTimer);
+  codeLensRefreshTimer = setTimeout(() => {
+    codeLensRefreshTimer = undefined;
+    void connection.sendRequest(CodeLensRefreshRequest.type).catch((error) => {
+      connection.console.warn(`Failed to refresh CodeLens: ${String(error)}`);
     });
   }, 120);
-  pending.set(uri, { timer, cancellation });
+}
+
+function clearWorkspaceDiagnostics(uri: string): void {
+  if (!workspaceDiagnosticUris.delete(uri)) return;
+  clearPending(uri);
+  dependencies.keep(uri, new Set());
+  if (documents.get(uri)) {
+    scheduleDiagnostics(uri);
+  } else {
+    languageDiagnostics.delete(uri);
+    void connection.sendDiagnostics({ uri, diagnostics: compilerDiagnostics.get(documentKey(uri)) ?? [] });
+  }
 }
 
 function refreshDiagnostics(): void {
@@ -255,9 +305,7 @@ async function reconcileWorkspaceDiagnostics(): Promise<void> {
   const found = new Set(files.filter(isWorkspaceThriftUri));
   for (const uri of workspaceDiagnosticUris) {
     if (found.has(uri)) continue;
-    workspaceDiagnosticUris.delete(uri);
-    clearPending(uri);
-    void connection.sendDiagnostics({ uri, diagnostics: [] });
+    clearWorkspaceDiagnostics(uri);
   }
   for (const uri of found) workspaceDiagnosticUris.add(uri);
   refreshDiagnostics();
@@ -276,20 +324,26 @@ connection.onDidChangeConfiguration(({ settings }) => {
   if (supportsConfiguration) void reconcileCompilerConfigurations();
   else if (compilerConfigurationKey(previousCompiler) !== compilerConfigurationKey(initialCompiler)) clearCompilerDiagnostics();
   refreshDiagnostics();
-  if (supportsCodeLensRefresh) void connection.sendRequest(CodeLensRefreshRequest.type).catch((error) => {
-    connection.console.warn(`Failed to refresh CodeLens: ${String(error)}`);
-  });
+  scheduleCodeLensRefresh(true);
 });
 
-async function publishDiagnostics(document: TextDocument, cancellation: CancellationToken): Promise<number> {
+async function publishDiagnostics(document: TextDocument, opened: boolean, cancellation: CancellationToken): Promise<number> {
   const version = document.version;
-  const opened = documents.get(document.uri);
   const current = () => !cancellation.isCancellationRequested && (opened
     ? store.isCurrent(document, version, cancellation)
     : !documents.get(document.uri));
+  const currentSnapshot = async () => {
+    if (!current()) return false;
+    if (opened) return true;
+    const disk = await store.loadDisk(document.uri);
+    if (!current()) return false;
+    if (disk?.document.getText() === document.getText()) return true;
+    scheduleDiagnostics(document.uri);
+    return false;
+  };
   const candidates = new Set<string>();
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, (uri) => {
-    if (!current()) return 0;
+    if (!current()) return;
     candidates.add(uri);
     dependencies.watch(document.uri, uri);
   });
@@ -301,7 +355,7 @@ async function publishDiagnostics(document: TextDocument, cancellation: Cancella
     if (!current()) return 0;
     const analysis = store.analyze(document, dialect === 'apache');
     const semantic = await validateReferences({ document, analysis }, resolver, cancellation, dialect);
-    if (!current()) return 0;
+    if (!await currentSnapshot() || !current()) return 0;
     dependencies.keep(document.uri, candidates);
     const diagnostics = [...analysis.diagnostics, ...semantic].map((diagnostic: SemanticDiagnostic): Diagnostic => ({
         range: documentRange(document, diagnostic.span),
@@ -316,7 +370,7 @@ async function publishDiagnostics(document: TextDocument, cancellation: Cancella
       diagnostics: [...diagnostics, ...(compilerDiagnostics.get(documentKey(document.uri)) ?? [])] });
     return analysis.diagnostics.length + semantic.length;
   } catch (error) {
-    if (!current()) return 0;
+    if (!await currentSnapshot() || !current()) return 0;
     dependencies.keep(document.uri, candidates);
     connection.console.error(`Failed to analyze ${document.uri}: ${String(error)}`);
     const diagnostics: Diagnostic[] = [{
@@ -372,6 +426,7 @@ documents.onDidChangeContent(({ document }) => {
   }
   scheduleDiagnostics(document.uri);
   refreshIncludeDependents(document.uri);
+  scheduleCodeLensRefresh();
 });
 documents.onDidClose(({ document }) => {
   const key = documentKey(document.uri);
@@ -381,6 +436,8 @@ documents.onDidClose(({ document }) => {
   dependencies.keep(document.uri, new Set());
   refreshIncludeDependents(document.uri);
   workspaceSymbols.changed([{ uri: document.uri, type: FileChangeType.Changed }]);
+  serviceCodeLensDocuments.delete(document.uri);
+  scheduleCodeLensRefresh();
   if (workspaceDiagnosticUris.has(document.uri)) scheduleDiagnostics(document.uri);
   else {
     languageDiagnostics.delete(document.uri);
@@ -389,6 +446,7 @@ documents.onDidClose(({ document }) => {
 });
 
 documents.onDidSave(({ document }) => {
+  if (document.uri.startsWith('file:')) void invalidateCompilerDiskChange(documentKey(document.uri));
   void runCompiler(document.uri);
 });
 
@@ -442,9 +500,26 @@ async function runCompiler(resource: string, parent?: CancellationToken): Promis
     const path = fileURLToPath(uri);
     const folder = workspaceFolders.find((folder) => isWorkspacePath(path, [folder]));
     const workspace = folder ? fileURLToPath(folder) : fileURLToPath(new URL('.', uri));
-    const sourceStamp = (await compilerDiskState(uri))?.stamp;
+    const input = task.input = { configuration: task.configuration, stamps: new Map<string, string | undefined>(), startedAt: Date.now() };
+    const directories = [
+      ...compilerIncludeDirectories(uri, configuration, workspace),
+      ...includeDirectories(uri, workspaceFolders, supportsConfiguration ? configuredPaths(settings) : initialIncludePaths),
+    ];
+    const remember = (target: string, stamp?: string) => {
+      if (!current() || input.stamps.has(target)) return;
+      input.stamps.set(target, stamp);
+      compilerDependencies.watch(uri, target);
+    };
+    const resolver = new ReferenceResolver(store, async () => directories, cancellation.token, undefined, async (target) => {
+      const state = await compilerDiskState(target);
+      remember(target, state?.stamp);
+      const loaded = await store.loadDisk(target);
+      if (loaded) remember(await resolver.physicalKey(target), state?.stamp);
+      return loaded;
+    });
+    await resolver.reachableUris([uri]);
     if (!current()) return { files, configured: true, cancelled: true };
-    const input = task.input = { configuration: task.configuration, sourceStamp, startedAt: Date.now() };
+    input.startedAt = Date.now();
     files = 1;
     const result = await compile(uri, configuration, workspace, cancellation.token);
     if (!current()) return { files, configured: true, cancelled: true };
@@ -460,9 +535,12 @@ async function runCompiler(resource: string, parent?: CancellationToken): Promis
       if (document && !await matchesCompilerInput(document, target)) continue;
       mergeCompilerDiagnostics(entries, target, diagnostics);
     }
-    if ((await compilerDiskState(uri))?.stamp !== sourceStamp) {
-      if (current()) clearCompilerResult(uri);
-      return { files, configured: true, cancelled: true };
+    for (const [target, stamp] of input.stamps) {
+      if (!current()) return { files, configured: true, cancelled: true };
+      if ((await compilerDiskState(target))?.stamp !== stamp) {
+        if (current()) clearCompilerResult(uri);
+        return { files, configured: true, cancelled: true };
+      }
     }
     if (!current()) return { files, configured: true, cancelled: true };
     for (const target of entries.keys()) if (compilerTargetInvalidated(task, target)) entries.delete(target);
@@ -478,7 +556,10 @@ async function runCompiler(resource: string, parent?: CancellationToken): Promis
     connection.console.warn(`Failed to run the configured Thrift compiler: ${failed}`);
     return { files, configured: true, failed };
   } finally {
-    if (compilerTasks.get(uri) === task) compilerTasks.delete(uri);
+    if (compilerTasks.get(uri) === task) {
+      compilerTasks.delete(uri);
+      keepCompilerDependencies(uri);
+    }
     parentSubscription?.dispose();
     cancellation.dispose();
   }
@@ -490,12 +571,20 @@ function compilerTargetInvalidated(task: CompilerTask, uri: string): boolean {
   return false;
 }
 
+function keepCompilerDependencies(uri: string): void {
+  compilerDependencies.keep(uri, new Set([
+    ...(compilerRunInputs.get(uri)?.stamps.keys() ?? []),
+    ...(compilerTasks.get(uri)?.input?.stamps.keys() ?? []),
+  ]));
+}
+
 function cancelCompilerTask(uri: string): void {
   const task = compilerTasks.get(uri);
   task?.cancellation.cancel();
   task?.cancellation.dispose();
   task?.parentSubscription?.dispose();
   compilerTasks.delete(uri);
+  keepCompilerDependencies(uri);
 }
 
 function clearCompilerRun(uri: string): void {
@@ -506,6 +595,7 @@ function clearCompilerRun(uri: string): void {
 function clearCompilerResult(uri: string): void {
   const previous = compilerRuns.get(uri);
   compilerRunInputs.delete(uri);
+  keepCompilerDependencies(uri);
   if (!previous) return;
   compilerRuns.delete(uri);
   refreshCompilerDiagnostics(new Set(previous.keys()));
@@ -518,34 +608,39 @@ function clearCompilerTarget(uri: string): void {
   if (changed) refreshCompilerDiagnostics(new Set([uri]));
 }
 
-async function invalidateCompilerDiskChange(uri: string): Promise<void> {
+async function invalidateCompilerDiskChange(uri: string, onlySource?: string): Promise<void> {
   if (!compilerTasks.size && !compilerRuns.size) return;
+  const sources = onlySource ? [onlySource] : new Set([...compilerTasks.keys(), ...compilerRuns.keys()]);
+  const snapshots = [...sources].map((source) => {
+    const task = compilerTasks.get(source);
+    return { source, task, taskInput: task?.input, previous: compilerRunInputs.get(source) };
+  });
   const state = await compilerDiskState(uri);
-  const changed = (source: string, input: CompilerInput) => source === uri
-    ? input.sourceStamp !== state?.stamp : !state || state.changedAt >= input.startedAt + 1;
-  for (const [source, task] of compilerTasks) {
-    if (!task.input || !changed(source, task.input)) continue;
-    if (source === uri) cancelCompilerTask(source);
-    else task.invalidatedTargets.add(uri);
-  }
-  const affected = new Set<string>();
-  for (const [source, entries] of compilerRuns) {
+  for (const { source, task, taskInput, previous } of snapshots) {
+    if (task && taskInput && compilerTasks.get(source) === task) {
+      if (taskInput.stamps.has(uri)) {
+        if (taskInput.stamps.get(uri) !== state?.stamp) cancelCompilerTask(source);
+      } else if (!state || state.changedAt >= taskInput.startedAt + 1) {
+        task.invalidatedTargets.add(uri);
+      }
+    }
     const input = compilerRunInputs.get(source);
-    if (!input || !changed(source, input)) continue;
-    if (source === uri) {
-      for (const target of entries.keys()) affected.add(target);
-      compilerRuns.delete(source);
-      compilerRunInputs.delete(source);
-    } else if (entries.delete(uri)) affected.add(uri);
+    if (!input || (input !== previous && input !== taskInput)) continue;
+    if (input.stamps.has(uri)) {
+      if (input.stamps.get(uri) !== state?.stamp) clearCompilerResult(source);
+    } else if ((!state || state.changedAt >= input.startedAt + 1) && compilerRuns.get(source)?.delete(uri)) {
+      refreshCompilerDiagnostics(new Set([uri]));
+    }
   }
-  refreshCompilerDiagnostics(affected);
 }
 
 function clearRemovedCompilerPaths(uri: string): void {
   const prefix = uri.endsWith('/') ? uri : `${uri}/`;
   const removed = (candidate: string) => candidate === uri || candidate.startsWith(prefix);
+  const removedInput = (source: string, input?: CompilerInput) => removed(source) ||
+    !!input && [...input.stamps].some(([target, stamp]) => stamp !== undefined && removed(target));
   for (const [source, task] of compilerTasks) {
-    if (removed(source)) cancelCompilerTask(source);
+    if (removedInput(source, task.input)) cancelCompilerTask(source);
     else {
       task.invalidatedTargets.add(uri);
       task.removedPrefixes.add(prefix);
@@ -553,9 +648,10 @@ function clearRemovedCompilerPaths(uri: string): void {
   }
   const affected = new Set<string>();
   for (const [source, diagnostics] of compilerRuns) {
-    if (removed(source)) {
+    if (removedInput(source, compilerRunInputs.get(source))) {
       compilerRuns.delete(source);
       compilerRunInputs.delete(source);
+      keepCompilerDependencies(source);
       for (const target of diagnostics.keys()) affected.add(target);
       continue;
     }
@@ -595,6 +691,7 @@ function clearCompilerDiagnostics(): void {
   for (const run of compilerRuns.values()) for (const uri of run.keys()) uris.add(uri);
   compilerRuns.clear();
   compilerRunInputs.clear();
+  compilerDependencies.clear();
   compilerDiagnostics.clear();
   refreshCompilerDiagnostics(uris);
 }
@@ -623,13 +720,14 @@ connection.onDidChangeWatchedFiles(({ changes }) => {
   for (const change of changes) {
     if (change.type === FileChangeType.Deleted && change.uri.startsWith('file:')) clearRemovedCompilerPaths(documentKey(change.uri));
     if (!change.uri.startsWith('file:') || !isThriftFile(fileURLToPath(change.uri))) {
-      changedDirectory = true;
+      changedDirectory ||= change.type !== FileChangeType.Changed;
       continue;
     }
-    if (change.type === FileChangeType.Changed) void invalidateCompilerDiskChange(documentKey(change.uri));
-    if (change.type === FileChangeType.Deleted && workspaceDiagnosticUris.delete(change.uri)) {
-      clearPending(change.uri);
-      void connection.sendDiagnostics({ uri: change.uri, diagnostics: [] });
+    refreshIncludeDependents(change.uri);
+    scheduleCodeLensRefresh();
+    if (change.type !== FileChangeType.Deleted) void invalidateCompilerDiskChange(documentKey(change.uri));
+    if (change.type === FileChangeType.Deleted && workspaceDiagnosticUris.has(change.uri)) {
+      clearWorkspaceDiagnostics(change.uri);
     } else if (workspaceDiagnosticsEnabled && change.type === FileChangeType.Created && isWorkspaceThriftUri(change.uri)) {
       workspaceDiagnosticUris.add(change.uri);
       scheduleDiagnostics(change.uri);
@@ -637,6 +735,7 @@ connection.onDidChangeWatchedFiles(({ changes }) => {
       scheduleDiagnostics(change.uri);
     }
   }
+  if (changedDirectory) scheduleCodeLensRefresh();
   if (workspaceDiagnosticsEnabled && changedDirectory) void reconcileWorkspaceDiagnostics();
 });
 
@@ -647,17 +746,14 @@ connection.onRequest('moonbitThrift/validateWorkspace', async (_params, cancella
   const found = new Set(files);
   for (const uri of workspaceDiagnosticUris) {
     if (found.has(uri)) continue;
-    workspaceDiagnosticUris.delete(uri);
-    void connection.sendDiagnostics({ uri, diagnostics: [] });
+    clearWorkspaceDiagnostics(uri);
   }
+  for (const uri of found) workspaceDiagnosticUris.add(uri);
   let diagnostics = 0;
   for (let index = 0; index < files.length && !cancellation.isCancellationRequested; index += 8) {
     const batch = files.slice(index, index + 8);
-    for (const uri of batch) workspaceDiagnosticUris.add(uri);
-    diagnostics += (await Promise.all(batch.map(async (uri) => {
-      const loaded = await store.load(uri);
-      return loaded ? publishDiagnostics(loaded.document, cancellation) : 0;
-    }))).reduce((sum, count) => sum + count, 0);
+    diagnostics += (await Promise.all(batch.map((uri) => workspaceDiagnosticUris.has(uri)
+      ? runDiagnosticTask(uri, startDiagnosticTask(uri), cancellation) : 0))).reduce((sum, count) => sum + count, 0);
   }
   return { files: files.length, diagnostics };
 });
@@ -960,7 +1056,7 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
   const source = { document, analysis: store.analyze(document) };
   const dialect = query.kind === 'type' || query.kind === 'annotation' || query.kind === 'value' ||
-      query.kind === 'map-key' || query.kind === 'keyword' || query.kind === 'interaction'
+      query.kind === 'map-key' || query.kind === 'keyword' || query.kind === 'void-streaming-continuation' || query.kind === 'interaction'
     ? await dialectFor(document.uri) : initialDialect;
   if (query.kind === 'interaction' && !supportsModernThrift(dialect)) return [];
   const allowAnnotation = query.kind === 'annotation'
@@ -1020,11 +1116,15 @@ connection.languages.typeHierarchy.onSubtypes(({ item }, cancellation) => servic
 connection.onCodeLens(async ({ textDocument }) => {
   const document = documents.get(textDocument.uri);
   if (!document) return [];
+  const version = document.version;
   const enabled = supportsConfiguration
     ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift.codeLens.serviceImplementations' }) !== false
     : initialServiceCodeLens;
-  if (!enabled) return [];
-  return store.analyze(document).symbols.filter(({ kind }) => kind === 'service').map((symbol): CodeLens => ({
+  if (documents.get(document.uri) !== document || document.version !== version) return [];
+  const services = enabled ? store.analyze(document).symbols.filter(({ kind }) => kind === 'service') : [];
+  if (services.length) serviceCodeLensDocuments.add(document.uri);
+  else serviceCodeLensDocuments.delete(document.uri);
+  return services.map((symbol): CodeLens => ({
     range: documentRange(document, symbol.selection),
     data: { uri: document.uri, position: document.positionAt(symbol.selection.start), version: document.version },
   }));
@@ -1170,6 +1270,7 @@ connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
 });
 
 connection.onShutdown(() => {
+  clearTimeout(codeLensRefreshTimer);
   for (const uri of pending.keys()) clearPending(uri);
   dependencies.clear();
   workspaceSymbols.clear();

@@ -3,10 +3,11 @@ import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
 import { isDeclarationName, type CoreSymbol, type Span } from './core';
 import { documentEol, documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
-import { fieldKeyReplacement, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
+import { compatibleTypes, fieldKeyReplacement, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import { canIdentifyUnusedIncludes, redundantIncludeEdit } from './includes';
 import { annotationScopeFilter } from './metadata';
 import type { ThriftDialect } from './diagnostics';
+import { ValueDiagnostics } from './value-diagnostics';
 import { workspaceThriftFiles } from './workspace';
 
 function edit({ document }: DocumentAnalysis, span: Span, newText: string): TextEdit {
@@ -66,6 +67,7 @@ export async function quickFixes(
   const actions: CodeAction[] = [];
   const scope = resolver.scope(source);
   const { analysis, document } = scope;
+  const values = new ValueDiagnostics(resolver, cancellation, dialect);
   const rpcThrows = analysis.symbols
     .filter(({ kind }) => kind === 'service' || kind === 'interaction')
     .flatMap(({ children }) => children.flatMap((method) => method.children))
@@ -124,7 +126,10 @@ export async function quickFixes(
       const literal = analysis.value_literals.find(({ fields }) => fields?.some(({ span }) => span.start === start && span.end === end));
       const field = literal?.fields?.find(({ span }) => span.start === start && span.end === end);
       const record = literal && await resolver.recordFor(scope, literal.context);
-      const replacement = field && record && closestName(field.name, record.symbol.children.map(({ name }) => name));
+      const occupied = new Set(literal?.fields?.filter((key) => key !== field).map(({ name }) => name));
+      if (record?.symbol.kind === 'union' && record.symbol.children.some(({ name }) => occupied.has(name))) continue;
+      const replacement = field && record && closestName(field.name,
+        record.symbol.children.map(({ name }) => name).filter((name) => !occupied.has(name)));
       if (field && replacement) {
         const { span, text } = fieldKeyReplacement(document, field, replacement);
         actions.push({
@@ -144,9 +149,15 @@ export async function quickFixes(
       symbol.children.some((child) => child.kind === 'performs' && child.type_span?.start === start));
     const declaration = ref.kind === 'service' ? 'service' : isPerforms ? 'interaction' : isThrow ? 'exception' : 'struct';
     const allowAnnotation = ref.annotation && annotationScopeFilter(source, ref.span, resolver, cancellation, dialect);
+    const expected = ref.kind === 'value' && await resolver.expectedType(scope, ref.value_context);
     const canUse = async (target: ReferenceScope, symbol: CoreSymbol): Promise<boolean> => {
       if (isThrow && await resolver.isExceptionType(target, symbol) !== true) return false;
       if (isPerforms && symbol.kind !== 'interaction') return false;
+      if (expected) {
+        const actual = symbol.kind === 'const' ? await resolver.declaredType(target, symbol) : undefined;
+        if (actual && await compatibleTypes(resolver, expected, actual) === false) return false;
+        if (await values.reference(scope, ref, { scope: target, symbol, span: ref.span })) return false;
+      }
       if (!ref.annotation) return true;
       const declaration = await resolver.underlyingDeclaration({ scope: target, symbol, span: ref.span });
       return typeof declaration !== 'string' && isRecord(declaration.symbol) &&

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { watch } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1011,6 +1011,9 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
     'struct Use { 1: Confg local; 2: meta.Confg imported }',
     'const i32 CURRENT = LIMT',
     'const Config BAD = {"retrCount": "x", namespce: "name"}',
+    'const Config OCCUPIED = {"retryCount": "x", "retryCont": "y"}',
+    'union Choice { 1: i32 count, 2: string name }',
+    'const Choice CHOICE = {"count": 1, "nam": "x"}',
   ].join('\n');
   const root = await fixture(t, { 'api.thrift': source, 'meta.thrift': 'struct Config {}' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
@@ -1035,6 +1038,8 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
   assert.equal(TextDocument.applyEdits(document, field.edit.changes[uri]), source.replace('retrCount', 'retryCount'));
   const [keyword] = await actions('namespce', 'unknown-record-field');
   assert.equal(TextDocument.applyEdits(document, keyword.edit.changes[uri]), source.replace('namespce', '"namespace"'));
+  assert.deepEqual(await actions('"retryCont"', 'unknown-record-field'), []);
+  assert.deepEqual(await actions('"nam"', 'unknown-record-field'), []);
 });
 
 test('LSP resolves uppercase Thrift extensions without changing the include prefix', { timeout: 15000 }, async (t) => {
@@ -1120,6 +1125,7 @@ test('LSP imports constants and fixes exact qualified value references', { timeo
     'common.thrift': 'const i32 CURRENT_LIMIT = 3\nstruct Record { 1: i32 field }',
     'one/values.thrift': 'const i32 DEFAULT_LIMIT = 10\nstruct DEFAULT_TYPE {}',
     'two/values.thrift': 'const i32 DEFAULT_LIMIT = 20',
+    'incompatible.thrift': 'const string DEFAULT_LIMIT = "slow"\nconst string CURRENT_LIMIT = "slow"',
     'states.thrift': 'enum State { READY }',
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
@@ -1303,35 +1309,41 @@ test('LSP indexes type, service, value, field, and include reference candidates 
   const buffer = `${include}@schema.Payload{} struct Buffer {}`;
   const candidate = `${include}struct New { 1: schema.Payload body }`;
   const root = await fixture(t, {
-    'types/schema.thrift': shared, 'api.thrift': api, 'enums.thrift': alias, 'buffer.thrift': 'struct Buffer {}',
-    'other/schema.thrift': shared,
-    'other/api.thrift': 'include "schema.thrift"\nstruct Use { 1: schema.Payload body }\nservice Child extends schema.Base {}',
+    'workspace/types/schema.thrift': shared, 'workspace/api.thrift': api, 'workspace/enums.thrift': alias, 'workspace/buffer.thrift': 'struct Buffer {}',
+    'workspace/other/schema.thrift': shared,
+    'workspace/other/api.thrift': 'include "schema.thrift"\nstruct Use { 1: schema.Payload body }\nservice Child extends schema.Base {}',
+    'workspace/gateway.thrift': 'include "../outside/entry.thrift"',
+    'outside/entry.thrift': 'include "worker.thrift"',
+    'outside/worker.thrift': 'include "entry.thrift"\ninclude "../workspace/types/schema.thrift"\nstruct Worker { 1: schema.Payload body }',
   });
-  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const workspace = join(root, 'workspace');
+  const uri = (path) => pathToFileURL(join(workspace, path)).href;
+  const worker = uri('../outside/worker.thrift');
   const target = uri('types/schema.thrift');
-  const { connection } = await startServer(t, { rootUri: pathToFileURL(root).href, initializationOptions: { workspaceFileEvents: true } });
+  const { connection } = await startServer(t, { rootUri: pathToFileURL(workspace).href, initializationOptions: { workspaceFileEvents: true } });
   await open(connection, target, shared);
   const point = (name) => ({ textDocument: { uri: target }, position: position(shared, name) });
   const references = async (name) => (await connection.sendRequest('textDocument/references', {
     ...point(name), context: { includeDeclaration: false },
   })).map((item) => item.uri).sort();
-  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('api.thrift')]);
+  assert.deepEqual(await references('Payload'), [worker, uri('api.thrift'), uri('api.thrift')]);
   assert.deepEqual(await references('Base'), [uri('api.thrift')]);
   assert.deepEqual(await references('State'), [uri('enums.thrift')]);
   assert.deepEqual(await references('LIMIT'), [uri('api.thrift')]);
   assert.deepEqual(await references('count'), [uri('api.thrift')]);
 
   await open(connection, uri('buffer.thrift'), buffer);
-  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('api.thrift'), uri('buffer.thrift')]);
-  await writeFile(join(root, 'new.thrift'), candidate);
+  assert.deepEqual(await references('Payload'), [worker, uri('api.thrift'), uri('api.thrift'), uri('buffer.thrift')]);
+  await writeFile(join(workspace, 'new.thrift'), candidate);
   const renamed = await connection.sendRequest('textDocument/rename', { ...point('Payload'), newName: 'Request' });
   assert.deepEqual(renamed.changes[uri('new.thrift')].map((edit) => edit.newText), ['Request']);
-  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('api.thrift'), uri('buffer.thrift')]);
+  assert.deepEqual(renamed.changes[worker].map((edit) => edit.newText), ['Request']);
+  assert.deepEqual(await references('Payload'), [worker, uri('api.thrift'), uri('api.thrift'), uri('buffer.thrift')]);
   await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri('new.thrift'), type: 1 }] });
-  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('api.thrift'), uri('buffer.thrift'), uri('new.thrift')]);
-  await writeFile(join(root, 'api.thrift'), api.replace('schema /* gap */ . Payload', 'i32'));
+  assert.deepEqual(await references('Payload'), [worker, uri('api.thrift'), uri('api.thrift'), uri('buffer.thrift'), uri('new.thrift')]);
+  await writeFile(join(workspace, 'api.thrift'), api.replace('schema /* gap */ . Payload', 'i32'));
   await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri('api.thrift'), type: 2 }] });
-  assert.deepEqual(await references('Payload'), [uri('api.thrift'), uri('buffer.thrift'), uri('new.thrift')]);
+  assert.deepEqual(await references('Payload'), [worker, uri('api.thrift'), uri('buffer.thrift'), uri('new.thrift')]);
 });
 
 test('LSP finds and renames only references bound to the selected declaration', { timeout: 15000 }, async (t) => {
@@ -2092,10 +2104,15 @@ test('LSP finds direct and indirect service implementations by resolved inherita
   ].join('\n');
   const nested = 'include "api.thrift"\nservice Nested extends api.Direct {}';
   const root = await fixture(t, { 'api.thrift': api, 'shared/base.thrift': base, 'other/different.thrift': 'service Base {}', 'nested.thrift': nested });
+  await symlink('api.thrift', join(root, 'alias.thrift'));
   const toUri = (path) => pathToFileURL(join(root, path)).href;
   const uri = toUri('api.thrift');
   const baseUri = toUri('shared/base.thrift');
-  const { connection, capabilities } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  const { connection, capabilities } = await startServer(t, {
+    rootUri: pathToFileURL(root).href, capabilities: { workspace: { codeLens: { refreshSupport: true } } },
+  });
+  const refreshes = new EventEmitter();
+  connection.onRequest('workspace/codeLens/refresh', () => { refreshes.emit('refresh'); });
   assert.equal(capabilities.implementationProvider, true);
   assert.equal(capabilities.typeHierarchyProvider, true);
   await open(connection, baseUri, base);
@@ -2130,15 +2147,23 @@ test('LSP finds direct and indirect service implementations by resolved inherita
   assert.equal(resolvedLens.command.title, '3 implementations');
   assert.equal(resolvedLens.command.command, 'moonbitThrift.showServiceImplementations');
   assert.deepEqual(resolvedLens.command.arguments[2], expected);
+  const diskRefresh = once(refreshes, 'refresh', { signal: AbortSignal.timeout(5000) });
+  await writeFile(join(root, 'nested.thrift'), nested.replace('api.Direct', 'api.Unrelated'));
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: toUri('nested.thrift'), type: 2 }] });
+  await diskRefresh;
+  assert.equal((await connection.sendRequest('codeLens/resolve', resolvedLens)).command.title, '2 implementations');
+
+  const refresh = once(refreshes, 'refresh', { signal: AbortSignal.timeout(5000) });
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri, version: 2 }, contentChanges: [{ text: api.replace(' extends base.Base', '') }],
+  });
+  await refresh;
+  assert.equal((await connection.sendRequest('codeLens/resolve', resolvedLens)).command, undefined);
+  assert.deepEqual(await implementations(baseUri, base, 'Base'), []);
   await connection.sendNotification('workspace/didChangeConfiguration', {
     settings: { moonbitThrift: { codeLens: { serviceImplementations: false } } },
   });
   assert.deepEqual(await connection.sendRequest('textDocument/codeLens', { textDocument: { uri: baseUri } }), []);
-
-  await connection.sendNotification('textDocument/didChange', {
-    textDocument: { uri, version: 2 }, contentChanges: [{ text: api.replace(' extends base.Base', '') }],
-  });
-  assert.deepEqual(await implementations(baseUri, base, 'Base'), []);
   await connection.sendNotification('textDocument/didChange', {
     textDocument: { uri, version: 3 }, contentChanges: [{ text: '// Insert a header\n' + api }],
   });
@@ -3041,13 +3066,21 @@ test('LSP applies strict fbthrift diagnostics without changing the compatible de
     '  stream<i32>, sink<i32> wrongOrder()',
     '  sink<i32> missingFinal()',
     '  i32, sink<i32, i32>, stream<i32> bidirectional()',
+    '  i32, sink<i32>, stream<i32> validBidirectional()',
+    '  void, stream<i32> invalidInitialResponse()',
     '  void call(1: i32 value) throws (1: optional Failure issue)',
     '}',
+    'enum State { READY = 1 }',
+    'const State UNKNOWN = 17',
+    'const State KNOWN = 1',
+    'union Choice { 1: i32 number, 2: string label }',
+    'const Choice MULTIPLE = {"number": 1, "label": "two"}',
   ].join('\n');
   const compatibleUri = 'untitled:dialect-compatible';
   const compatible = await startServer(t);
   await open(compatible.connection, compatibleUri, source);
-  assert.deepEqual((await compatible.diagnostics((item) => item.uri === compatibleUri)).diagnostics, []);
+  assert.deepEqual((await compatible.diagnostics((item) => item.uri === compatibleUri)).diagnostics
+    .map(({ code, severity }) => [code, severity]), [['union-multiple-members', 2]]);
 
   const uri = 'untitled:dialect-fbthrift';
   const strict = await startServer(t, { capabilities: { workspace: { configuration: true } } },
@@ -3057,7 +3090,8 @@ test('LSP applies strict fbthrift diagnostics without changing the compatible de
   const found = (await strict.diagnostics((item) => item.uri === uri)).diagnostics;
   const codes = found.map(({ code }) => code);
   for (const code of ['invalid-field-id', 'reserved-field-id', 'missing-field-id', 'exception-return-type',
-    'nested-interaction-return', 'performs-in-interaction', 'invalid-streaming-order', 'invalid-sink-final-response', 'throws-field-qualifier']) {
+    'nested-interaction-return', 'performs-in-interaction', 'invalid-streaming-order', 'invalid-sink-final-response',
+    'invalid-void-initial-response', 'throws-field-qualifier']) {
     assert.ok(codes.includes(code), `Missing ${code}: ${codes.join(', ')}`);
   }
   const fixesFor = (code) => {
@@ -3067,12 +3101,71 @@ test('LSP applies strict fbthrift diagnostics without changing the compatible de
     });
   };
   const document = TextDocument.create(uri, 'thrift', 1, strictSource);
+  assert.deepEqual(found.filter(({ code }) => ['unknown-enum-value', 'union-multiple-members'].includes(code))
+    .map(({ code, severity, range }) => [code, severity, document.getText(range)]), [
+    ['unknown-enum-value', 2, '17'], ['union-multiple-members', 1, '"label"'],
+  ]);
+  assert.deepEqual(await completion(strict.connection, uri, strictSource, 'void, stream', 'void, str'.length), []);
+  const compatibleStream = await completion(compatible.connection, compatibleUri, source, 'void, stream', 'void, str'.length);
+  assert.deepEqual(compatibleStream.map(({ label }) => label), ['stream']);
+  const afterResponse = await completion(strict.connection, uri, strictSource, 'i32, sink<i32>, stream', 'i32, sink<i32>, str'.length);
+  assert.deepEqual(afterResponse.map(({ label }) => label), ['stream']);
   const [qualifier] = await fixesFor('throws-field-qualifier');
   assert.equal(qualifier.title, 'Remove field qualifier');
   assert.ok(TextDocument.applyEdits(document, qualifier.edit.changes[uri]).includes('throws (1: Failure issue)'));
   const [exception] = await fixesFor('unresolved-type');
   assert.equal(exception.title, "Create exception 'Missing'");
   assert.ok(TextDocument.applyEdits(document, exception.edit.changes[uri]).includes('exception Missing {}'));
+});
+
+test('fbthrift binds typed record initializers and their nested field values', { timeout: 15000 }, async (t) => {
+  const types = [
+    'package "example.dev/types"',
+    'enum State { READY = 1 }',
+    'struct Config { 1: string name; 2: State state }',
+    'typedef Config Settings',
+  ].join('\n');
+  const source = [
+    'package "example.dev/api"',
+    'include "types.thrift"',
+    'struct Other {}',
+    'const list<types.Config> VALID = [types.Settings{name = "sample", state = types.State.READY}]',
+    'const list<types.Config> COPY = VALID',
+    'const Other WRONG = types.Config{name = "sample"}',
+    'const types.State INVALID = types.State{}',
+    'const list<types.Config> BAD = [types.Config{name = 2, state = 17}]',
+  ].join('\n');
+  const root = await fixture(t, { 'api.thrift': source, 'types.thrift': types });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const typesUri = pathToFileURL(join(root, 'types.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, {
+    rootUri: pathToFileURL(root).href, initializationOptions: { dialect: 'fbthrift' },
+  });
+  await open(connection, uri, source);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const { diagnostics: found } = await diagnostics((item) => item.uri === uri && item.version === 1);
+  assert.deepEqual(found.map(({ code, severity, range }) => [code, severity, document.getText(range)]), [
+    ['value-type-mismatch', 1, 'types.Config'],
+    ['invalid-initializer-type', 1, 'types.State'],
+    ['value-type-mismatch', 1, '2'],
+    ['unknown-enum-value', 2, '17'],
+  ]);
+  const [prefix] = await definition(connection, uri, source, 'types.Settings{');
+  const [alias] = await definition(connection, uri, source, 'types.Settings{', 'types.'.length);
+  const [field] = await definition(connection, uri, source, 'name = "sample"');
+  assert.deepEqual([prefix.targetUri, prefix.targetSelectionRange.start], [typesUri, { line: 0, character: 0 }]);
+  assert.deepEqual([alias.targetUri, alias.targetSelectionRange.start], [typesUri, position(types, 'Settings')]);
+  assert.deepEqual([field.targetUri, field.targetSelectionRange.start], [typesUri, position(types, 'name')]);
+  const [fieldCompletion] = await completion(connection, uri, source, 'Settings{name', 'Settings{na'.length);
+  assert.equal(fieldCompletion.textEdit.newText, 'name');
+  const values = await completion(connection, uri, source, 'state = types.State.READY', 'state = types.State.RE'.length);
+  assert.deepEqual(values.map(({ label }) => label), ['types.State.READY']);
+  const edit = await connection.sendRequest('textDocument/rename', {
+    textDocument: { uri }, position: position(source, 'name = "sample"'), newName: 'label',
+  });
+  assert.equal(edit.changes[typesUri].length, 1);
+  assert.equal(edit.changes[uri].length, 3);
+  assert.equal(TextDocument.applyEdits(document, edit.changes[uri]), source.replaceAll('name =', 'label ='));
 });
 
 test('LSP validates canonical annotation scopes and propagates deprecated metadata', { timeout: 15000 }, async (t) => {
@@ -3172,6 +3265,37 @@ test('LSP refreshes unopened diagnostics for folder changes and newly created di
   await writeFile(join(directory, 'bad.thrift'), 'struct Added { 1: Missing value }');
   await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: pathToFileURL(directory).href, type: 1 }] });
   assert.deepEqual((await diagnostics((item) => item.uri === added)).diagnostics.map(({ code }) => code), ['unresolved-type']);
+});
+
+test('LSP discards a workspace diagnostic task superseded by a disk change', { timeout: 15000 }, async (t) => {
+  const root = await fixture(t, { 'model.thrift': 'struct Model { 1: Missing value }' });
+  const file = join(root, 'model.thrift');
+  const uri = pathToFileURL(file).href;
+  const blocked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let first = true;
+  const { connection, published, nextDiagnostics } = await startServer(t, {
+    rootUri: pathToFileURL(root).href, capabilities: { workspace: { configuration: true } },
+  }, async ({ items }) => {
+    if (first && items.some(({ scopeUri }) => scopeUri === uri)) {
+      first = false;
+      blocked.resolve();
+      await release.promise;
+    }
+    return items.map(() => ({}));
+  });
+  const validation = connection.sendRequest('moonbitThrift/validateWorkspace', {});
+  try {
+    await blocked.promise;
+    await writeFile(file, 'struct Model {}');
+    const clean = nextDiagnostics((item) => item.uri === uri && !item.diagnostics.length);
+    await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri, type: 2 }] });
+    await clean;
+  } finally {
+    release.resolve();
+  }
+  assert.deepEqual(await validation, { files: 1, diagnostics: 0 });
+  assert.deepEqual(published.filter((item) => item.uri === uri).map((item) => item.diagnostics), [[]]);
 });
 
 test('LSP maps configured compiler output and generated symbols back to Thrift', { timeout: 15000 }, async (t) => {
@@ -3342,6 +3466,59 @@ test('compiler workspace deduplicates disk diagnostics and reports unlocated fai
   await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: first, type: 2 }] });
   assert.equal((await running).cancelled, true);
   assert.ok(!published.some((item) => item.uri === first && item.diagnostics.some(({ message }) => message === 'old saved version')));
+});
+
+test('compiler results track transitive includes on disk outside the workspace', { timeout: 15000 }, async (t) => {
+  const dependency = 'struct Value {}';
+  const root = await fixture(t, {
+    'workspace/root.thrift': 'include "middle.thrift"\nstruct Root {}',
+    'outside/middle.thrift': 'include "dependency.thrift"',
+    'outside/dependency.thrift': dependency,
+    'compiler.mjs': [
+      'import { writeFileSync, existsSync } from "node:fs";',
+      'const [file, flags, started, release] = process.argv.slice(2);',
+      'if (started) {',
+      '  writeFileSync(started, "");',
+      '  while (!existsSync(release)) await new Promise(resolve => setTimeout(resolve, 20));',
+      '}',
+      'process.stderr.write(file + ":2:1: warning: compiler snapshot\\n");',
+    ].join('\n'),
+  });
+  const source = pathToFileURL(join(root, 'workspace/root.thrift')).href;
+  const dependencyPath = join(root, 'outside/dependency.thrift');
+  const dependencyUri = pathToFileURL(dependencyPath).href;
+  let compiler = { path: process.execPath, arguments: [join(root, 'compiler.mjs'), '${file}', '--include-dir=' + join(root, 'outside')] };
+  const { connection, published, nextDiagnostics } = await startServer(t, {
+    rootUri: pathToFileURL(join(root, 'workspace')).href, capabilities: { workspace: { configuration: true } },
+  }, ({ items }) => items.map(() => ({ compiler })));
+  const run = () => connection.sendRequest('moonbitThrift/runCompiler', { uri: source });
+  const hasCompilerDiagnostic = (item) => item.uri === source && item.diagnostics.some(({ source }) => source === 'thrift-compiler');
+  const warned = nextDiagnostics(hasCompilerDiagnostic);
+  assert.equal((await run()).diagnostics, 1);
+  await warned;
+
+  await open(connection, dependencyUri, dependency);
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri: dependencyUri, version: 2 }, contentChanges: [{ text: 'struct Unsaved {}' }],
+  });
+  assert.equal((await run()).diagnostics, 1);
+  const cleared = nextDiagnostics((item) => item.uri === source && !hasCompilerDiagnostic(item));
+  await writeFile(dependencyPath, 'struct Saved {}');
+  await cleared;
+
+  const release = join(root, 'release');
+  compiler = { ...compiler, arguments: [...compiler.arguments, join(root, 'started'), release] };
+  const watcher = watch(root, { persistent: false });
+  t.after(() => watcher.close());
+  const started = once(watcher, 'change');
+  const running = run();
+  assert.equal((await started)[1], 'started');
+  const firstNewReport = published.length;
+  await writeFile(dependencyPath, 'struct NewerSaved {}');
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: dependencyUri, type: 2 }] });
+  await writeFile(release, '');
+  assert.equal((await running).cancelled, true);
+  assert.ok(!published.slice(firstNewReport).some(hasCompilerDiagnostic));
 });
 
 test('compiler diagnostics follow directory deletion across independent runs', { timeout: 15000 }, async (t) => {

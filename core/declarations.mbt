@@ -270,7 +270,10 @@ fn Parser::return_clause(self : Parser) -> (TypeExpr, Array[SyntaxNode]) {
   while self.take(",") {
     if !types.any(fn(type_) { type_ is Stream(_) || type_ is Sink(_, Some(_)) }) {
       self.complete(
-        StreamingContinuation(types.any(fn(type_) { type_ is Sink(_, _) })),
+        StreamingContinuation(
+          types[0] == Named("void"),
+          types.any(fn(type_) { type_ is Sink(_, _) }),
+        ),
       )
     } else {
       self.complete(Blocked)
