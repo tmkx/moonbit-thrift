@@ -20,6 +20,7 @@ import {
   TextDocuments,
   TextDocumentSyncKind,
   type FoldingRange,
+  type CodeAction,
   type CodeLens,
   type CancellationToken,
   type Position,
@@ -1520,22 +1521,26 @@ connection.onRenameRequest(async ({ textDocument, position, newName }, cancellat
 connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
   const document = documents.get(textDocument.uri);
   if (!document || cancellation.isCancellationRequested) return [];
+  const requested = (kind: CodeActionKind) => context.only?.some((filter) => !filter || kind === filter || kind.startsWith(`${filter}.`));
+  const organize = requested(CodeActionKind.SourceOrganizeImports);
+  const selected = !context.only || requested(CodeActionKind.QuickFix) ? context.diagnostics.filter(isFixableDiagnostic) : [];
+  if (!organize && !selected.length) return [];
   const version = document.version;
   const snapshots = documentSnapshots();
-  let dialect = initialDialect;
-  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, undefined, (uri) => loadForDialect(uri, dialect));
-  if (context.only?.some((kind) => CodeActionKind.SourceOrganizeImports.startsWith(kind) || kind.startsWith(CodeActionKind.SourceOrganizeImports))) {
+  const result: CodeAction[] = [];
+  if (organize) {
+    const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, undefined, (uri) => loadForDialect(uri, initialDialect));
     const edits = await organizeIncludes({ document, analysis: store.analyze(document) }, resolver, cancellation);
-    return edits.length && store.isCurrent(document, version, cancellation) ? [{
+    if (!store.isCurrent(document, version, cancellation)) return [];
+    if (edits.length) result.push({
       title: 'Organize Thrift includes', kind: CodeActionKind.SourceOrganizeImports,
       edit: workspaceEdit(new Map([[document.uri, edits]]), snapshots),
-    }] : [];
+    });
   }
-  if (context.only && !context.only.includes(CodeActionKind.QuickFix)) return [];
-  const selected = context.diagnostics.filter(isFixableDiagnostic);
-  if (!selected.length) return [];
-  dialect = await dialectFor(document.uri);
+  if (!selected.length) return result;
+  const dialect = await dialectFor(document.uri);
   if (!store.isCurrent(document, version, cancellation)) return [];
+  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, undefined, (uri) => loadForDialect(uri, dialect));
   const source = { document, analysis: store.analyze(document, dialect) };
   const diagnostics = [...source.analysis.diagnostics, ...await validateReferences(source, resolver, cancellation, dialect)];
   if (!store.isCurrent(document, version, cancellation)) return [];
@@ -1545,16 +1550,16 @@ connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
     return diagnostics.some(({ code, message, span }) =>
       code === diagnostic.code && message === diagnostic.message && span.start === start && span.end === end);
   });
-  if (!current.length) return [];
+  if (!current.length) return result;
   const actions = await quickFixes(source, current, workspaceFolders, documents.keys(), resolver, cancellation, dialect);
-  const result = [];
   for (const action of actions) {
-    if (!action.edit?.changes || await resolver.diskEditsAreCurrent(Object.keys(action.edit.changes))) result.push(action);
+    const changes = action.edit?.changes;
+    if (!changes) result.push(action);
+    else if (await resolver.diskEditsAreCurrent(Object.keys(changes))) {
+      result.push({ ...action, edit: workspaceEdit(new Map(Object.entries(changes)), snapshots) });
+    }
   }
-  if (!snapshotsAreCurrent(snapshots, cancellation)) return [];
-  return result.map((action) => action.edit?.changes
-    ? { ...action, edit: workspaceEdit(new Map(Object.entries(action.edit.changes)), snapshots) }
-    : action);
+  return snapshotsAreCurrent(snapshots, cancellation) ? result : [];
 });
 
 connection.onShutdown(() => {

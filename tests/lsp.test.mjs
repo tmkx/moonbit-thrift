@@ -1764,14 +1764,16 @@ test('LSP expands selection through qualified names, values and declarations', a
     'const Box DATA = {"states": [types /* keep */ . State.READY]}',
     'service Api { void run(1: Box input) }',
     'struct Types { 1: list<map<string, i32>> nested, 2: string text = "fake <i32>" }',
+    'struct {}',
   ].join('\r\n');
   const uri = 'untitled:selection';
   const { connection } = await startServer(t);
   await open(connection, uri, source);
   const document = TextDocument.create(uri, 'thrift', 1, source);
-  const points = ['READY', 'states }', '"states"', 'input)', 'i32>>'].map((needle) => {
+  const points = ['READY', 'states }', '"states"', 'input)', 'i32>>', 'struct {}'].map((needle) => {
     const point = position(source, needle);
     if (needle === '"states"') point.character++;
+    if (needle === 'struct {}') point.character += 'struct '.length;
     return point;
   });
   const selections = await connection.sendRequest('textDocument/selectionRange', { textDocument: { uri }, positions: points });
@@ -1794,6 +1796,7 @@ test('LSP expands selection through qualified names, values and declarations', a
     ['states', '"states"', '{"states": [types /* keep */ . State.READY]}', 'const Box DATA = {"states": [types /* keep */ . State.READY]}', source],
     ['input', '1: Box input', '(1: Box input)', 'void run(1: Box input)', '{ void run(1: Box input) }', 'service Api { void run(1: Box input) }', source],
     ['i32', 'map<string, i32>', 'list<map<string, i32>>', '1: list<map<string, i32>> nested,', '{ 1: list<map<string, i32>> nested, 2: string text = "fake <i32>" }', 'struct Types { 1: list<map<string, i32>> nested, 2: string text = "fake <i32>" }', source],
+    ['{}', 'struct {}', source],
   ]);
 });
 
@@ -3566,11 +3569,14 @@ test('LSP offers standard organize imports and configurable parameter wrapping',
   await open(connection, uri, source);
   const found = (await diagnostics((item) => item.uri === uri)).diagnostics;
   assert.ok(found.some(({ code }) => code === 'unused-include'));
-  const actions = await connection.sendRequest('textDocument/codeAction', {
+  const codeActions = (only) => connection.sendRequest('textDocument/codeAction', {
     textDocument: { uri }, range: { start: { line: 0, character: 0 }, end: { line: 3, character: 0 } },
-    context: { diagnostics: found, only: ['source.organizeImports'] },
+    context: { diagnostics: found, only },
   });
+  const actions = await codeActions(['source.organizeImports']);
   assert.equal(actions.length, 1);
+  assert.deepEqual((await codeActions(['source', 'quickfix'])).map(({ kind }) => kind).sort(), ['quickfix', 'source.organizeImports']);
+  assert.deepEqual(await codeActions(['source.organizeImports.custom']), []);
   const organized = TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, source), actions[0].edit.changes[uri]);
   assert.ok(!organized.includes('unused.thrift'));
   const edits = await connection.sendRequest('textDocument/formatting', { textDocument: { uri }, options: { insertSpaces: true, tabSize: 2 } });

@@ -139,6 +139,11 @@ test('TextMate highlights const and typedef declarations without consuming their
     'typedef thread.Resp Response',
     'const double SCALE = 1e3',
     'const map<i32, thread.Req> REQUESTS = {0x2A: VALUE, 0o17: VALUE}',
+    'const string MULTILINE = "first' + '\\',
+    'struct InsideDouble {}"',
+    "const string SINGLE = 'first" + '\\',
+    "struct InsideSingle {}'",
+    'const string UNTERMINATED = "two backslashes' + '\\\\',
     'typedef i32',
     'struct Following {}',
   ].join('\n');
@@ -150,6 +155,8 @@ test('TextMate highlights const and typedef declarations without consuming their
   assert.ok(scopesAt(source, '0x2A').includes('constant.numeric.thrift'));
   assert.ok(scopesAt(source, '0o17').includes('constant.numeric.thrift'));
   assert.ok(!scopesAt(source, 'VALUE').includes('variable.other.constant.thrift'));
+  assert.ok(scopesAt(source, 'InsideDouble').includes('string.quoted.double.thrift'));
+  assert.ok(scopesAt(source, 'InsideSingle').includes('string.quoted.single.thrift'));
   assert.ok(scopesAt(source, 'Following').includes('entity.name.type.thrift'));
   assert.ok(!scopesAt(source, 'Following').includes('meta.typedef.thrift'));
 });

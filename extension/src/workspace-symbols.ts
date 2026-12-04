@@ -79,7 +79,7 @@ export function documentSelectionRanges({ document, analysis }: DocumentAnalysis
   }
   return positions.map((position) => {
     const offset = document.offsetAt(position);
-    const candidates = spans.filter(({ start, end }) => start <= offset && offset <= end)
+    const candidates = spans.filter(({ start, end }) => start < end && start <= offset && offset <= end)
       .sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start);
     let result: SelectionRange | undefined;
     let outer: Span | undefined;

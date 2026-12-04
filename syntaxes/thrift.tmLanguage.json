@@ -29,12 +29,12 @@
     "strings": {
       "patterns": [
         {
-          "name": "string.quoted.double.thrift", "begin": "\"", "end": "\"|$",
-          "patterns": [{ "match": "\\\\.", "name": "constant.character.escape.thrift" }]
+          "name": "string.quoted.double.thrift", "begin": "\"", "end": "\"|(?=\\n)",
+          "patterns": [{ "match": "\\\\(?:.|\\n)", "name": "constant.character.escape.thrift" }]
         },
         {
-          "name": "string.quoted.single.thrift", "begin": "'", "end": "'|$",
-          "patterns": [{ "match": "\\\\.", "name": "constant.character.escape.thrift" }]
+          "name": "string.quoted.single.thrift", "begin": "'", "end": "'|(?=\\n)",
+          "patterns": [{ "match": "\\\\(?:.|\\n)", "name": "constant.character.escape.thrift" }]
         }
       ]
     },
