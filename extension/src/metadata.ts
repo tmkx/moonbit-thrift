@@ -27,8 +27,23 @@ export const annotationTargetScopes: Partial<Record<CoreSymbol['kind'], Annotati
   enum: 'Enum', 'enum-member': 'EnumValue', const: 'Const',
 };
 
-export function annotationsOn(scope: ReferenceScope, symbol: CoreSymbol): CoreReference[] {
-  return scope.analysis.references.filter((reference) => reference.annotation && annotationTarget(scope.analysis, reference.span) === symbol);
+const annotationsByTarget = new WeakMap<DocumentAnalysis['analysis'], Map<CoreSymbol, CoreReference[]>>();
+
+export function annotationsOn({ analysis }: ReferenceScope, symbol: CoreSymbol): readonly CoreReference[] {
+  let index = annotationsByTarget.get(analysis);
+  if (!index) {
+    index = new Map();
+    for (const reference of analysis.references) {
+      if (!reference.annotation) continue;
+      const target = annotationTarget(analysis, reference.span);
+      if (!target) continue;
+      const group = index.get(target);
+      if (group) group.push(reference);
+      else index.set(target, [reference]);
+    }
+    annotationsByTarget.set(analysis, index);
+  }
+  return index.get(symbol) ?? [];
 }
 
 export function isCanonicalAnnotationPackage(scope: ReferenceScope): boolean {
@@ -93,8 +108,7 @@ export async function isDeprecatedResolved(
 ): Promise<boolean> {
   if (symbol.deprecated) return true;
   const scope = resolver.scope(source);
-  for (const reference of source.analysis.references) {
-    if (!reference.annotation || annotationTarget(source.analysis, reference.span) !== symbol) continue;
+  for (const reference of annotationsOn(scope, symbol)) {
     const resolved = await resolver.resolve(scope, reference);
     if (typeof resolved === 'string') continue;
     const declaration = await resolver.underlyingDeclaration(resolved);

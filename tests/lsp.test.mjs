@@ -257,8 +257,10 @@ test('LSP returns semantic classifications and inferred numeric hints', { timeou
     '}',
     'const types.model.State DEFAULT = types.model /* another comment */ .State.READY',
     'const i32 SHADOWED = Local.FIRST',
+    'const types.model.User RECORD = {"name": "Alice", "active": "yes"}',
+    'const map<string, string> MAP = {"name": "Ordinary map key"}',
   ].join('\n');
-  const types = 'struct User {}\nenum State { READY }';
+  const types = 'struct User { 1: string name (deprecated), 2: string active }\nenum State { READY } (deprecated)';
   const root = await fixture(t, { 'api.thrift': source, 'types.model.thrift': types, 'Local.thrift': 'const i32 FIRST = 10\nstruct Tag {}' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, capabilities } = await startServer(t);
@@ -283,7 +285,13 @@ test('LSP returns semantic classifications and inferred numeric hints', { timeou
   assert.ok(decoded.some(({ text, type }) => text === 'types' && type === 'namespace'));
   assert.ok(decoded.some(({ text, type }) => text === 'User' && type === 'type'));
   assert.ok(decoded.some(({ text, type, modifiers: values }) => text === 'DEFAULT' && type === 'variable' && values.includes('readonly')));
-  assert.ok(decoded.some(({ text, type }) => text === 'READY' && type === 'enumMember'));
+  const enumValueLine = position(source, 'DEFAULT').line;
+  assert.deepEqual(decoded.filter(({ line }) => line === enumValueLine).slice(-4).map(({ text, type, modifiers }) => [text, type, modifiers]), [
+    ['types', 'namespace', []], ['model', 'namespace', []], ['State', 'enum', ['deprecated']], ['READY', 'enumMember', ['readonly']],
+  ]);
+  assert.deepEqual(decoded.filter(({ line, type }) => line === position(source, 'RECORD').line && type === 'property').map(({ text, modifiers }) =>
+    [text, modifiers]), [['name', ['deprecated']], ['active', []]]);
+  assert.ok(!decoded.some(({ line, type }) => line === position(source, 'MAP =').line && type === 'property'));
   assert.deepEqual(decoded.filter(({ line, text }) => line === position(source, 'SHADOWED').line && (text === 'Local' || text === 'FIRST'))
     .map(({ text, type }) => [text, type]), [['Local', 'enum'], ['FIRST', 'enumMember']]);
   assert.ok(decoded.every(({ text }) => !['comment', 'words', 'another'].includes(text)));
@@ -711,11 +719,12 @@ test('LSP checks declared container types even for empty referenced values', { t
 
 test('LSP checks, completes, and navigates record keys without treating map keys as fields', { timeout: 15000 }, async (t) => {
   const types = [
+    'include "scope.thrift"',
     'enum Mode { READY = 1 }',
     'struct Config {',
     '  // Retry count.',
     '  1: i32 retries;',
-    '  2: Mode mode;',
+    '  @scope.Deprecated 2: Mode mode;',
     '  3: required string name',
     '}',
     'typedef Config Alias',
@@ -732,7 +741,11 @@ test('LSP checks, completes, and navigates record keys without treating map keys
     'const map<string, i32> MAP = {MAP_KEY: 1}',
   ];
   const text = lines.join('\n');
-  const root = await fixture(t, { 'api.thrift': text, 'shared/types.thrift': types });
+  const root = await fixture(t, {
+    'api.thrift': text,
+    'shared/types.thrift': types,
+    'shared/scope.thrift': 'package "facebook.com/thrift/annotation"\nstruct Deprecated {}',
+  });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const typesUri = pathToFileURL(join(root, 'shared/types.thrift')).href;
   const { connection, diagnostics } = await startServer(t);
@@ -762,8 +775,8 @@ test('LSP checks, completes, and navigates record keys without treating map keys
   assert.deepEqual(await definition(connection, uri, text, mapKey, mapKey.lastIndexOf('retries')), []);
   assertTarget(await definition(connection, uri, text, '{MAP_KEY: 1}', 1), uri, text, 'MAP_KEY');
   const field = await completion(connection, uri, text, '"mode": READY', '"mo'.length);
-  assert.deepEqual(field.map(({ label, kind, detail, textEdit: { newText, range } }) => [label, kind, detail, newText, lines[range.start.line].slice(range.start.character, range.end.character)]), [
-    ['mode', 5, 'Mode', 'mode', 'mode'],
+  assert.deepEqual(field.map(({ label, kind, detail, tags, textEdit: { newText, range } }) => [label, kind, detail, tags, newText, lines[range.start.line].slice(range.start.character, range.end.character)]), [
+    ['mode', 5, 'Mode', [1], 'mode', 'mode'],
   ]);
   const remaining = await completion(connection, uri, text, '"mode": READY', 1);
   assert.ok(remaining.some((item) => item.label === 'name'));
@@ -1727,6 +1740,8 @@ test('LSP folds syntax blocks and comments without interpreting quoted delimiter
     '}',
     'typedef map<', '  string,', '  list<', '    i32', '  >', '> Index',
     'struct Editing {', '  1: string> strayCloser', '  2: list<', '    i32', '  > items', '}',
+    'struct Comments {', '  1: i32 old // trailing', '  /// First', '  # Second', '',
+    '  // Third', '  // Fourth', '  2: i32 next', '  # Standalone', '}',
   ].join('\r\n');
   const uri = 'untitled:folding';
   const { connection } = await startServer(t);
@@ -1735,11 +1750,14 @@ test('LSP folds syntax blocks and comments without interpreting quoted delimiter
   assert.deepEqual(folds.map(({ startLine, endLine, kind }) => [startLine, endLine, kind]), [
     [0, 2, 'comment'], [3, 5, undefined], [7, 17, undefined], [8, 10, undefined], [11, 13, undefined], [14, 16, undefined],
     [18, 23, undefined], [20, 22, undefined],
-    [24, 29, undefined], [26, 28, undefined],
+    [24, 29, undefined], [26, 28, undefined], [30, 39, undefined], [32, 33, 'comment'], [35, 36, 'comment'],
   ]);
   assert.equal(folds[3].startCharacter, '  void read'.length);
   assert.equal(folds[3].endCharacter, '  )'.length);
   assert.equal(folds[6].startCharacter, 'typedef map'.length);
+  const group = folds.find(({ startLine }) => startLine === 32);
+  assert.equal(group.startCharacter, 2);
+  assert.equal(group.endCharacter, '  # Second'.length);
 });
 
 test('LSP line-only folds leave following code and enclosing delimiters visible on a shared line', { timeout: 15000 }, async (t) => {

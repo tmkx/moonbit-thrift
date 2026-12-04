@@ -117,8 +117,9 @@ export async function complete(
   if (query.kind === 'map-key' && query.value_context) {
     const { path, annotation, initializer } = query.value_context;
     const parent = await resolver.expectedType(scope, { ...query.value_context, path: path.slice(0, -1) });
-    const record = parent?.declaration?.symbol;
-    if (isRecord(record)) {
+    const declaration = parent?.declaration;
+    if (declaration && isRecord(declaration.symbol)) {
+      const record = declaration.symbol;
       const text = document.getText();
       const rawPrefix = text.slice(query.span.start, offset);
       const closed = !!query.quote && text[query.span.end] === query.quote;
@@ -141,18 +142,20 @@ export async function complete(
         if (field.span.end <= query.span.start || field.span.start >= query.span.end) used.add(field.name);
       }
       if (record.kind === 'union' && record.children.some(({ name }) => used.has(name))) return [];
-      return record.children.filter((field) => field.name !== '<missing>' && !used.has(field.name) && field.name.toLowerCase().startsWith(prefix)).map((field) => ({
+      const fields = record.children.filter((field) => field.name !== '<missing>' && !used.has(field.name) && field.name.toLowerCase().startsWith(prefix));
+      return Promise.all(fields.map(async (field) => ({
         label: field.name,
         kind: CompletionItemKind.Field,
         detail: field.detail,
         documentation: field.documentation || undefined,
+        tags: await isDeprecatedResolved(declaration.scope, field, resolver) ? [CompletionItemTag.Deprecated] : undefined,
         filterText: query.quote ? rawPrefix + field.name.slice(query.prefix.length) : undefined,
         textEdit: { range: keyRange, newText: assignment
           ? field.name + (hasSeparator ? '' : ' = ')
           : query.quote
             ? field.name + (closed && hasSeparator ? '' : query.quote) + (hasSeparator ? '' : ': ')
             : JSON.stringify(field.name) + (hasSeparator ? '' : ': ') },
-      }));
+      })));
     }
   }
   const queryKind = query.kind === 'map-key' ? 'value'

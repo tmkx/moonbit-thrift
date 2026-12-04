@@ -10,7 +10,7 @@ import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CoreSymbol, Span } from './core';
 import { documentRange, type DocumentAnalysis } from './documents';
 import { referencedInclude } from './includes';
-import { enumMemberSpan, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ResolvedReference } from './navigation';
+import { enumMemberSpan, enumOwner, enumQualifier, fieldKeyNameSpan, type ReferenceResolver } from './navigation';
 import { isDeprecatedResolved } from './metadata';
 
 export const semanticTokenTypes = ['type', 'enum', 'interface', 'parameter', 'variable', 'property', 'enumMember', 'method', 'namespace'] as const;
@@ -33,10 +33,6 @@ function symbolToken(symbol: CoreSymbol): { type: TokenType; modifiers?: TokenMo
     case 'enum-member': return { type: 'enumMember', modifiers: ['readonly'] };
     case 'namespace': return { type: 'namespace' };
   }
-}
-
-function resolvedToken(target: ResolvedReference): TokenType | undefined {
-  return symbolToken(target.symbol)?.type;
 }
 
 function identifiers(document: TextDocument, span: Span): Span[] {
@@ -67,17 +63,23 @@ export async function semanticTokens(
     }
     return low < comments.length && comments[low].span.start < span.end;
   };
-  const add = (span: Span | undefined, type: TokenType, modifiers: TokenModifier[] = []) => {
-    if (!span) return;
+  const add = (span: Span, type: TokenType, modifiers: TokenModifier[] = []) => {
     for (const identifier of identifiers(document, span)) {
       if (inComment(identifier)) continue;
       tokens.set(`${identifier.start}:${identifier.end}`, { span: identifier, type, modifiers });
     }
   };
+  const addSymbol = async (scope: DocumentAnalysis, symbol: CoreSymbol, span: Span, declaration = false): Promise<void> => {
+    const token = symbolToken(symbol);
+    if (!token) return;
+    const modifiers: TokenModifier[] = declaration ? ['declaration'] : [];
+    if (token.modifiers) modifiers.push(...token.modifiers);
+    if (!modifiers.includes('deprecated') && await isDeprecatedResolved(scope, symbol, resolver)) modifiers.push('deprecated');
+    add(span, token.type, modifiers);
+  };
   const declarations = async (symbols: CoreSymbol[]): Promise<void> => {
     for (const symbol of symbols) {
-      const token = symbolToken(symbol);
-      if (token) add(symbol.selection, token.type, ['declaration', ...(token.modifiers ?? []), ...(await isDeprecatedResolved(source, symbol, resolver) ? ['deprecated' as const] : [])]);
+      await addSymbol(source, symbol, symbol.selection, true);
       await declarations(symbol.children);
     }
   };
@@ -87,25 +89,27 @@ export async function semanticTokens(
     if (cancellation.isCancellationRequested) return { data: [] };
     const resolved = await resolver.resolve(scope, ref);
     if (typeof resolved !== 'string') {
-      const type = resolvedToken(resolved);
-      if (type) {
-        if (resolved.symbol.kind === 'enum-member') {
-          add(enumMemberSpan(ref, resolved.symbol), type, ['readonly', ...(await isDeprecatedResolved(resolved.scope, resolved.symbol, resolver) ? ['deprecated' as const] : [])]);
-          if (ref.value_qualifier) add(ref.value_qualifier, 'enum');
-        } else {
-          add(resolved.span, type, [...(resolved.symbol.kind === 'const' ? ['readonly' as const] : []),
-            ...(await isDeprecatedResolved(resolved.scope, resolved.symbol, resolver) ? ['deprecated' as const] : [])]);
+      const { scope: target, symbol, span } = resolved;
+      if (symbol.kind === 'enum-member') {
+        await addSymbol(target, symbol, enumMemberSpan(ref, symbol));
+        if (ref.value_qualifier) {
+          const qualifier = enumQualifier(ref, resolved, enumOwner(resolved));
+          if (qualifier) await addSymbol(qualifier.scope, qualifier.symbol, qualifier.span);
         }
+      } else {
+        await addSymbol(target, symbol, span);
       }
     }
     if (ref.imported && referencedInclude(ref, resolved)) add(ref.imported.prefix_span, 'namespace');
   }
   for (const literal of analysis.value_literals) {
+    if (cancellation.isCancellationRequested) return { data: [] };
     if (!literal.fields) continue;
     const record = await resolver.recordFor(scope, literal.context);
-    if (!record || !isRecord(record.symbol)) continue;
+    if (!record) continue;
     for (const field of literal.fields) {
-      if (record.symbol.children.some(({ name }) => name === field.name)) add(fieldKeyNameSpan(document, field.span), 'property');
+      const symbol = record.symbol.children.find(({ name }) => name === field.name);
+      if (symbol) await addSymbol(record.scope, symbol, fieldKeyNameSpan(document, field.span));
     }
   }
 

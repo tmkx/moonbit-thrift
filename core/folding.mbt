@@ -61,11 +61,33 @@ pub fn folding_spans_json(source : String) -> String {
   let spans : Array[FoldingSpan] = delimiter_spans(tokens).map(fn(span) {
     { span, comment: false, }
   })
-  for comment in comments {
-    if comment.kind == "block" {
-      spans.push({ span: comment.span, comment: true, })
+  let mut first_line : Span? = None
+  let mut last_end = 0
+  fn finish_line_group() {
+    if first_line is Some(first) && first.end < last_end {
+      spans.push({
+        span: { start: first.start, end: last_end, },
+        comment: true,
+      })
     }
   }
+  for comment in comments {
+    let span = comment.span
+    if comment.kind != "block" && comment_owns_line(source, span.start) {
+      if first_line is None || !whitespace_gap(source, last_end, span.start, 1) {
+        finish_line_group()
+        first_line = Some(span)
+      }
+      last_end = span.end
+    } else {
+      finish_line_group()
+      first_line = None
+      if comment.kind == "block" {
+        spans.push({ span, comment: true, })
+      }
+    }
+  }
+  finish_line_group()
   @json.to_json(spans).stringify()
 }
 
