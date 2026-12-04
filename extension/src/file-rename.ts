@@ -174,7 +174,8 @@ export async function planFileRename(
   const movedFiles = await workspaceThriftFiles(movedDirectories, moves.filter((move) => !move.directory).map((move) => move.old), cancellation);
   if (!movedFiles.length || cancellation.isCancellationRequested) return;
   const plans = new Map<string, { uri: string; scope: ReferenceScope; changes: TextEdit[] }>();
-  for (const uri of await workspaceThriftFiles(folders, [...opened, ...movedFiles], cancellation)) {
+  const roots = await workspaceThriftFiles(folders, [...opened, ...movedFiles], cancellation);
+  for (const uri of await resolver.reachableUris(roots)) {
     if (cancellation.isCancellationRequested) return;
     if (!uri.startsWith('file:')) continue;
     const scope = await resolver.load(uri);

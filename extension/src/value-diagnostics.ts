@@ -67,8 +67,15 @@ function checkIntegerRange({ text, span }: ValueLiteral, bits: bigint, target: s
   }
 }
 
-function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: CoreSymbol): CoreDiagnostic | undefined {
-  const { kind, span } = literal;
+function emptyContainerSource(literal: ValueLiteral, type: ValueType): string | undefined {
+  if (literal.elements?.length !== 0 || (literal.context.initializer && !literal.context.path.length)) return;
+  if (type.name === 'map' && literal.kind === 'list') return 'list';
+  if ((type.name === 'list' || type.name === 'set') && literal.kind === 'map') return 'map';
+}
+
+function checkLiteral(literal: ValueLiteral, type: ValueType, declaration: CoreSymbol | undefined, dialect: ThriftDialect): CoreDiagnostic | undefined {
+  const { span, text } = literal;
+  const kind = literal.kind === 'boolean' && dialect !== 'fbthrift' ? 'integer' : literal.kind;
   if (declaration) {
     if (isRecord(declaration) && kind !== 'map') {
       return { code: 'value-type-mismatch', message: `Expected a record literal for '${declaration.name}', got a ${kind} literal.`, span };
@@ -88,12 +95,19 @@ function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: Core
   const bits = integerBits.get(type.name);
   if (bits !== undefined && kind === 'integer') return checkIntegerRange(literal, bits, type.name);
   switch (type.name) {
-    case 'byte': case 'i8': case 'i16': case 'i32': case 'i64': case 'bool':
+    case 'byte': case 'i8': case 'i16': case 'i32': case 'i64':
       matches = kind === 'integer'; break;
+    case 'bool': matches = kind === 'integer' || kind === 'boolean'; break;
     case 'float': case 'double': {
-      const number = doubleValue(kind, literal.text);
-      if (number !== undefined && !Number.isFinite(type.name === 'float' ? Math.fround(number) : number)) {
-        return { code: `${type.name}-out-of-range`, message: `Numeric literal is out of range for ${type.name}.`, span };
+      const number = doubleValue(kind, text);
+      if (number !== undefined) {
+        const converted = type.name === 'float' ? Math.fround(number) : number;
+        if (!Number.isFinite(converted)) {
+          return { code: `${type.name}-out-of-range`, message: `Numeric literal is out of range for ${type.name}.`, span };
+        }
+        if (dialect === 'fbthrift' && kind === 'integer' && BigInt(converted) !== integerValue(text)) {
+          return { code: 'lossy-integer-conversion', message: `Integer literal cannot be represented exactly as ${type.name}.`, span };
+        }
       }
       matches = number !== undefined;
       break;
@@ -110,6 +124,7 @@ function checkLiteral(literal: ValueLiteral, type: ValueType, declaration?: Core
     default: return;
   }
   if (!matches) {
+    if (dialect === 'fbthrift' && emptyContainerSource(literal, type)) return;
     return { code: 'value-type-mismatch', message: `Expected a ${displayType(type)} value, got a ${kind} literal.`, span };
   }
 }
@@ -130,9 +145,9 @@ interface ValueComparison {
 }
 
 async function checkEntry(
-  resolver: ReferenceResolver, entry: ValueEntry, expected: ScopedType, value?: ResolvedReference,
+  resolver: ReferenceResolver, dialect: ThriftDialect, entry: ValueEntry, expected: ScopedType, value?: ResolvedReference,
 ): Promise<CoreDiagnostic | undefined> {
-  if ('literal' in entry) return checkLiteral(entry.literal, expected.type, expected.declaration?.symbol);
+  if ('literal' in entry) return checkLiteral(entry.literal, expected.type, expected.declaration?.symbol, dialect);
   if (value) return checkEnumMember(resolver, entry.reference, value, expected);
 }
 
@@ -194,8 +209,9 @@ export class ValueDiagnostics {
     scope: ReferenceScope, key: ScalarInput, active = new Set<CoreSymbol>(),
   ): Promise<(Pick<ValueLiteral, 'kind' | 'text' | 'bytes'> & { member?: ResolvedReference; declared?: ScopedType }) | undefined> {
     if (this.cancellation.isCancellationRequested) return;
-    if (key.kind === 'boolean') return { kind: 'integer', text: key.text };
-    if (key.kind === 'string' || key.kind === 'integer' || key.kind === 'double') return { kind: key.kind, text: key.text, bytes: key.bytes };
+    if (key.kind === 'string' || key.kind === 'integer' || key.kind === 'double' || key.kind === 'boolean') {
+      return { kind: key.kind, text: key.text, bytes: key.bytes };
+    }
     const ref = scope.referenceStartingAt(key.span.start);
     if (!ref || ref.kind !== 'value' || ref.span.end !== key.span.end) return;
     const resolved = await this.resolver.resolve(scope, ref);
@@ -212,7 +228,7 @@ export class ValueDiagnostics {
     try {
       const source = 'literal' in entry ? entry.literal : { kind: 'reference', text: entry.reference.name, span: entry.span };
       const scalar = await this.scalar(resolved.scope, source, active);
-      if (!scalar || checkLiteral({ ...scalar, span: entry.span, context: entry.context }, expected.type, expected.declaration?.symbol)) return;
+      if (!scalar || checkLiteral({ ...scalar, span: entry.span, context: entry.context }, expected.type, expected.declaration?.symbol, this.dialect)) return;
       if (scalar.member && await checkEnumMember(this.resolver, { name: ref.name, kind: 'value', span: entry.span }, scalar.member, expected)) return;
       return { ...scalar, declared: expected };
     } finally {
@@ -255,13 +271,14 @@ export class ValueDiagnostics {
   private async scalarKey(scope: ReferenceScope, source: ScalarInput, expected: ScopedType, context: ValueContext) {
     const scalar = await this.scalar(scope, source);
     if (!scalar || (scalar.declared && await compatibleTypes(this.resolver, expected, scalar.declared) === false)) return;
-    const { kind, text } = scalar;
+    const { text } = scalar;
+    const kind = scalar.kind === 'boolean' && this.dialect !== 'fbthrift' ? 'integer' : scalar.kind;
     const { span } = source;
     const { type, declaration } = expected;
-    if (checkLiteral({ kind, text, span, context }, type, declaration?.symbol)) return;
+    if (checkLiteral({ kind, text, span, context }, type, declaration?.symbol, this.dialect)) return;
     if (scalar.member && await checkEnumMember(this.resolver, { name: source.text, kind: 'value', span }, scalar.member, expected)) return;
     if (!declaration && type.name === 'bool') {
-      const value = kind === 'integer' ? integerValue(text) : undefined;
+      const value = kind === 'integer' || kind === 'boolean' ? integerValue(text) : undefined;
       if (value === 0n || value === 1n) return value;
     } else if (!declaration && (type.name === 'float' || type.name === 'double')) {
       const value = doubleValue(kind, text);
@@ -307,7 +324,7 @@ export class ValueDiagnostics {
     }
 
     const literal = entry.literal;
-    if (!literal.elements || checkLiteral(literal, type, record)) return;
+    if (!literal.elements || checkLiteral(literal, type, record, this.dialect)) return;
     if (literal.context.initializer && !literal.context.path.length) {
       const actual = await this.resolver.expectedType(scope, literal.context);
       if (!actual || await compatibleTypes(this.resolver, expected, actual) !== true) return;
@@ -420,8 +437,13 @@ export class ValueDiagnostics {
     const expected = await this.resolver.expectedType(scope, literal.context);
     if (!expected) return [];
     const record = expected.declaration?.symbol;
-    const diagnostic = checkLiteral(literal, expected.type, record) ?? this.enumMembership(literal, record);
+    const diagnostic = checkLiteral(literal, expected.type, record, this.dialect) ?? this.enumMembership(literal, record);
     if (diagnostic) return [diagnostic];
+    const converted = !record && this.dialect === 'fbthrift' && emptyContainerSource(literal, expected.type);
+    if (converted) return [{
+      code: 'empty-container-conversion', severity: 'warning', span: literal.span,
+      message: `Converting empty ${converted} to '${expected.type.name}'.`,
+    }];
     if (!record && expected.type.name === 'map' && literal.kind === 'map') {
       return this.dialect === 'fbthrift' ? this.collectionDuplicates(scope, literal, expected) : this.mapKeys(scope, literal);
     }
@@ -567,13 +589,13 @@ export class ValueDiagnostics {
             if (problem) return problem;
             continue;
           }
-          const problem = await checkEntry(this.resolver, entry, expected, resolved);
+          const problem = await checkEntry(this.resolver, this.dialect, entry, expected, resolved);
           if (!problem) continue;
           // Do not echo a mismatch already present in the source or an intermediate assignment.
           let valid = true;
           for (const origin of origins) {
             const original = await this.resolver.expectedType(origin.scope, origin.context);
-            if (!original || !checkable(original.declaration?.symbol) || await checkEntry(this.resolver, entry, original, resolved)) {
+            if (!original || !checkable(original.declaration?.symbol) || await checkEntry(this.resolver, this.dialect, entry, original, resolved)) {
               valid = false;
               break;
             }

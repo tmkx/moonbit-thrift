@@ -90,6 +90,7 @@ pub(all) struct Reference {
   value_context : ValueContext?
   value_qualifier : Span?
   annotation : Bool?
+  initializer : Bool?
 }
 
 ///|

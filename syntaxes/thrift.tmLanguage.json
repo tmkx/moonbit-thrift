@@ -240,7 +240,20 @@
         "2": { "name": "entity.name.type.thrift" }
       },
       "endCaptures": { "1": { "name": "entity.name.function.thrift" } },
-      "patterns": [{ "include": "#type-signature-tail" }]
+      "patterns": [
+        { "include": "#method-return-continuation" },
+        { "include": "#type-signature-tail" }
+      ]
+    },
+    "method-return-continuation": {
+      "begin": ",",
+      "beginCaptures": { "0": { "name": "punctuation.separator.thrift" } },
+      "end": "\\b(?:(void|bool|byte|i8|i16|i32|i64|float|double|string|binary|uuid|slist|list|set|map|stream|sink)(?![A-Za-z0-9_.])|([A-Za-z_][A-Za-z0-9_.]*))|(?=\\})",
+      "endCaptures": {
+        "1": { "name": "storage.type.thrift" },
+        "2": { "name": "entity.name.type.thrift" }
+      },
+      "patterns": [{ "include": "#comments" }]
     },
     "type-signature-tail": {
       "patterns": [

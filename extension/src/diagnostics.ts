@@ -166,11 +166,12 @@ async function dialectDiagnostics(
       if (!modern) continue;
       const streams = returns.filter((type) => type.name === 'stream');
       const sinks = returns.filter((type) => type.name === 'sink');
-      if (streaming.length && !allowsStreamingContinuation(dialect, returns[0]?.name === 'void')) {
-        const start = method.type_span?.start ?? method.selection.start;
+      const voidIndex = returns.findIndex(({ name }) => name === 'void');
+      if (streaming.length && !allowsStreamingContinuation(dialect, voidIndex >= 0)) {
+        const span = method.type_span ?? method.selection;
         diagnostics.push({
           code: 'invalid-void-initial-response', message: 'An initial response for an RPC stream or sink cannot be void.',
-          span: { start, end: start + 'void'.length },
+          span: voidIndex === 0 ? { start: span.start, end: span.start + 'void'.length } : span,
         });
       }
       const order = returns.map((type) => type.name);
@@ -488,6 +489,19 @@ export async function validateReferences(
     if (symbol.kind !== 'service' && symbol.kind !== 'interaction') continue;
     for (const method of symbol.children) {
       if (cancellation.isCancellationRequested) return [];
+      const [first, response] = returnTypes(method);
+      if (response && response.name !== 'stream' && response.name !== 'sink') {
+        const span = method.type_span ?? method.selection;
+        if (dialect === 'apache' || dialect === 'thriftgo') {
+          diagnostics.push({ code: 'unsupported-interaction-factory', message: `The ${dialect} dialect does not support interaction factory responses.`, span });
+        } else {
+          const resolved = await resolver.resolveType(root, first);
+          if (resolved && resolved.declaration?.symbol.kind !== 'interaction') diagnostics.push({
+            code: 'invalid-interaction-factory', message: 'An RPC with a separate response type must begin with an interaction name.',
+            span: root.referenceStartingAt(span.start)?.span ?? span,
+          });
+        }
+      }
       const oneway = method.oneway;
       if (oneway?.nonvoid_return) {
         diagnostics.push({ code: 'oneway-nonvoid-return', message: 'Oneway methods should return void.', span: oneway.nonvoid_return, severity: 'warning' });

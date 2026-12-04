@@ -378,7 +378,7 @@ fn Parser::const_value(
     ignore(self.bump())
     self.value_literal(
       expected,
-      "integer",
+      "boolean",
       start,
       text=if token.text == "true" { "1" } else { "0" },
     )
@@ -402,9 +402,10 @@ fn Parser::const_value(
         kind: "type",
         span: name.span,
         imported: None,
-        value_context: None,
+        value_context: expected,
         value_qualifier: None,
         annotation: None,
+        initializer: Some(true),
       })
       let context = value_context(Named(name.text)).map(fn(context) {
         { ..context, initializer: Some(true), }
@@ -425,6 +426,7 @@ fn Parser::const_value(
         value_context: expected,
         value_qualifier: None,
         annotation: None,
+        initializer: None,
       })
     }
   } else {

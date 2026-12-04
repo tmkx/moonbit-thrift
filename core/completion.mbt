@@ -6,6 +6,7 @@ priv enum CompletionSite {
   FieldType
   ThrowType
   ReturnType
+  ReturnContinuation(String)
   StreamingContinuation(Bool, Bool)
   MethodStart
   AfterParameters
@@ -38,6 +39,7 @@ priv struct CompletionQuery {
   value_context : ValueContext?
   used_fields : Array[String]?
   container_start : Int32?
+  return_prefix : String?
 }
 
 ///|
@@ -168,10 +170,27 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     .unwrap_or("")
   let span = { start, end, }
   let prefix = qualifier.unwrap_or("") + source[start:offset].to_owned()
+  let mut initializer = false
+  if quote == "" && end > cut {
+    for token in tokens {
+      if token.span.start >= end {
+        initializer = token.text == "{"
+        break
+      }
+    }
+  }
   if probe.site is Some(MapKey(value_context, fields, container_start)) {
     return Some({
-      kind: "map-key",
-      keywords: ["true", "false"],
+      kind: if initializer {
+        "initializer"
+      } else {
+        "map-key"
+      },
+      keywords: if initializer {
+        []
+      } else {
+        ["true", "false"]
+      },
       prefix: if quote == "" {
         prefix
       } else {
@@ -184,6 +203,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       value_context: Some(value_context),
       used_fields: Some(fields.map(fn(field) { field.name })),
       container_start: Some(container_start),
+      return_prefix: None,
     })
   }
   if probe.site is Some(Value(value_context)) {
@@ -196,8 +216,12 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       }
     }
     return Some({
-      kind: "value",
-      keywords: if quote == "" {
+      kind: if initializer {
+        "initializer"
+      } else {
+        "value"
+      },
+      keywords: if quote == "" && !initializer {
         ["true", "false"]
       } else {
         []
@@ -214,6 +238,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       value_context,
       used_fields: None,
       container_start: None,
+      return_prefix: None,
     })
   }
   if quote != "" {
@@ -234,6 +259,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
         value_context: None,
         used_fields: None,
         container_start: None,
+        return_prefix: None,
       })
     } else {
       None
@@ -259,6 +285,8 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     Some(FieldType) => ("type", ["required", "optional"], "")
     Some(ThrowType) => ("exception", [], "")
     Some(ReturnType) => ("type", ["void", "stream", "sink"], "")
+    Some(ReturnContinuation(_)) =>
+      ("return-continuation", ["void", "stream", "sink"], "")
     Some(StreamingContinuation(after_void, after_sink)) =>
       (
         if after_void {
@@ -292,7 +320,7 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
       )
     _ => return None
   }
-  let keywords = if kind == "type" {
+  let keywords = if kind == "type" || kind == "return-continuation" {
     [..primitive_types, "float", "list", "set", "map", ..extra]
   } else {
     extra
@@ -308,6 +336,10 @@ fn completion_query(source : String, offset : Int32) -> CompletionQuery? {
     value_context: None,
     used_fields: None,
     container_start: None,
+    return_prefix: match probe.site {
+      Some(ReturnContinuation(name)) => Some(name)
+      _ => None
+    },
   })
 }
 

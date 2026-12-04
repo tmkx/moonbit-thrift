@@ -256,6 +256,9 @@ fn Parser::streaming_type(self : Parser) -> (TypeExpr, Array[SyntaxNode]) {
 fn Parser::return_clause(self : Parser) -> (TypeExpr, Array[SyntaxNode]) {
   let types : Array[TypeExpr] = []
   let children : Array[SyntaxNode] = []
+  let first = self.current()
+  let may_start_with_interaction = first.kind == Ident &&
+    !is_reserved(first.text)
   if self.take("void") {
     types.push(Named("void"))
   } else if self.at("stream") || self.at("sink") {
@@ -268,10 +271,17 @@ fn Parser::return_clause(self : Parser) -> (TypeExpr, Array[SyntaxNode]) {
     types.push(self.type_expr(0))
   }
   while self.take(",") {
-    if !types.any(fn(type_) { type_ is Stream(_) || type_ is Sink(_, Some(_)) }) {
+    let permits_response = may_start_with_interaction &&
+      types.length() == 1 &&
+      types[0] is Named(_)
+    if permits_response && types[0] is Named(name) {
+      self.complete(ReturnContinuation(name))
+    } else if !types.any(fn(type_) {
+        type_ is Stream(_) || type_ is Sink(_, Some(_))
+      }) {
       self.complete(
         StreamingContinuation(
-          types[0] == Named("void"),
+          types[types.length() - 1] == Named("void"),
           types.any(fn(type_) { type_ is Sink(_, _) }),
         ),
       )
@@ -283,6 +293,17 @@ fn Parser::return_clause(self : Parser) -> (TypeExpr, Array[SyntaxNode]) {
       types.push(type_)
       for child in nested {
         children.push(child)
+      }
+    } else if permits_response && !self.eof() {
+      types.push(
+        if self.take("void") {
+          Named("void")
+        } else {
+          self.type_expr(0)
+        },
+      )
+      if types[types.length() - 1] is Invalid {
+        break
       }
     } else {
       self.error(
@@ -383,6 +404,7 @@ fn Parser::parse_performs(self : Parser) -> SyntaxNode {
       value_context: None,
       value_qualifier: None,
       annotation: None,
+      initializer: None,
     })
   }
   self.separator()
@@ -696,6 +718,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             value_context: None,
             value_qualifier: None,
             annotation: None,
+            initializer: None,
           })
           (Some(Named(base.text)), Some(base.span))
         } else {

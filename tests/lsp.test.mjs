@@ -1350,12 +1350,21 @@ test('LSP finds and renames only references bound to the selected declaration', 
   const types = 'struct Entry {}\nstruct Taken {}\nstruct Holder { 1: Entry local }\nservice Base {}';
   const api = 'include "types.thrift"\nconst string TEXT = "types.Entry"\nservice Api extends types.Base { list<types.Entry> read() }';
   const other = 'struct Entry {} struct Other { 1: Entry unrelated }';
-  const root = await fixture(t, { 'types.thrift': types, 'api.thrift': api, 'other.thrift': other });
+  const root = await fixture(t, { 'types.thrift': types, 'api.thrift': api, 'other.thrift': other, 'gate.thrift': 'include "types.thrift"' });
   const toUri = (file) => pathToFileURL(join(root, file)).href;
   const uri = toUri('api.thrift');
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let pause = false;
   const { connection } = await startServer(t, {
     workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
-    capabilities: { workspace: { workspaceEdit: { documentChanges: true } } },
+    capabilities: { workspace: { configuration: true, workspaceEdit: { documentChanges: true } } },
+  }, async ({ items }) => {
+    if (pause && items.some(({ scopeUri }) => scopeUri === toUri('gate.thrift'))) {
+      entered.resolve();
+      await release.promise;
+    }
+    return items.map(() => ({}));
   });
   const edited = api + '\nstruct Extra { 1: types /* comment */ . Entry buffered }';
   await open(connection, uri, edited, 4);
@@ -1383,6 +1392,19 @@ test('LSP finds and renames only references bound to the selected declaration', 
   const base = position(api, 'Base {');
   const service = await connection.sendRequest('textDocument/references', { textDocument: { uri }, position: base, context: { includeDeclaration: true } });
   assert.deepEqual(service.map((item) => item.uri), [toUri('types.thrift'), uri]);
+  const typesUri = toUri('types.thrift');
+  await open(connection, typesUri, types);
+  pause = true;
+  const staleRename = connection.sendRequest('textDocument/rename', { ...point, newName: 'Record' });
+  try {
+    await entered.promise;
+    await connection.sendNotification('textDocument/didClose', { textDocument: { uri: typesUri } });
+    await open(connection, typesUri, '// Reopened\n' + types);
+    await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri: typesUri } });
+  } finally {
+    release.resolve();
+  }
+  assert.equal(await staleRename, null);
 });
 
 test('LSP highlights only references to the selected symbol in the current document', { timeout: 15000 }, async (t) => {
@@ -1870,23 +1892,29 @@ test('LSP safely updates bound references before a same-directory Thrift file re
     'const string TEXT = "types.User"',
   ].join('\n');
   const nested = 'include "../shared/./types.thrift"\nstruct Peer { 1: types.User user }';
+  const external = 'include "../workspace/shared/types.thrift"\nstruct External { 1: types.User user }';
   const root = await fixture(t, {
-    'api.thrift': disk, 'nested/peer.thrift': nested,
-    'shared/types.thrift': 'struct User {}\nconst i32 LIMIT = 1',
-    'models.thrift': 'struct User {}',
-    'fallback/capture.thrift': 'struct Fallback {}',
-    'nested/capture-use.thrift': 'include "capture.thrift"',
-    'other/occupied.thrift': 'struct Unrelated {}',
-    'other/types.thrift': 'struct User {}',
-    'other/peer.thrift': 'include "types.thrift"\nstruct Other { 1: types.User sameName }',
+    'workspace/api.thrift': disk, 'workspace/nested/peer.thrift': nested,
+    'workspace/shared/types.thrift': 'struct User {}\nconst i32 LIMIT = 1',
+    'workspace/models.thrift': 'struct User {}',
+    'workspace/fallback/capture.thrift': 'struct Fallback {}',
+    'workspace/nested/capture-use.thrift': 'include "capture.thrift"',
+    'workspace/other/occupied.thrift': 'struct Unrelated {}',
+    'workspace/other/types.thrift': 'struct User {}',
+    'workspace/other/peer.thrift': 'include "types.thrift"\nstruct Other { 1: types.User sameName }',
+    'workspace/gate.thrift': 'include "../external/bridge.thrift"',
+    'external/bridge.thrift': 'include "peer.thrift"',
+    'external/peer.thrift': external,
   });
-  const toUri = (path) => pathToFileURL(join(root, path)).href;
+  const workspace = join(root, 'workspace');
+  const toUri = (path) => pathToFileURL(join(workspace, path)).href;
   const uri = toUri('api.thrift');
   const peerUri = toUri('nested/peer.thrift');
+  const externalUri = toUri('../external/peer.thrift');
   const oldUri = toUri('shared/types.thrift');
   const newUri = toUri('shared/models.thrift');
   const { connection, capabilities, diagnostics } = await startServer(t, {
-    rootUri: pathToFileURL(root).href, initializationOptions: { includePaths: ['shared', 'fallback'] },
+    rootUri: pathToFileURL(workspace).href, initializationOptions: { includePaths: ['shared', 'fallback'] },
     capabilities: { workspace: { fileOperations: { willRename: true }, workspaceEdit: { documentChanges: true } } },
   });
   assert.deepEqual(capabilities.workspace.fileOperations.willRename.filters, [
@@ -1905,17 +1933,18 @@ test('LSP safely updates bound references before a same-directory Thrift file re
 
   const { documentChanges } = await request(newUri);
   assert.deepEqual(documentChanges.map(({ textDocument }) => textDocument).sort((a, b) => a.uri.localeCompare(b.uri)), [
-    { uri, version: 4 }, { uri: peerUri, version: null },
+    { uri: externalUri, version: null }, { uri, version: 4 }, { uri: peerUri, version: null },
   ]);
   const files = new Map(documentChanges.map(({ textDocument, edits }) => {
-    const old = textDocument.uri === uri ? source : nested;
+    const old = textDocument.uri === uri ? source : textDocument.uri === externalUri ? external : nested;
     const doc = TextDocument.create(textDocument.uri, 'thrift', textDocument.version ?? 0, old);
     return [textDocument.uri, TextDocument.applyEdits(doc, edits)];
   }));
   const rewritten = source.replace("'types.thrift'", "'shared/models.thrift'").replace('types /* keep */', 'models /* keep */').replace('types.LIMIT', 'models.LIMIT');
   assert.equal(files.get(uri), rewritten);
   assert.equal(files.get(peerUri), nested.replace('../shared/./types.thrift', '../shared/./models.thrift').replace('types.User', 'models.User'));
-  await rename(join(root, 'shared/types.thrift'), join(root, 'shared/models.thrift'));
+  assert.equal(files.get(externalUri), external.replace('/types.thrift', '/models.thrift').replace('types.User', 'models.User'));
+  await rename(join(workspace, 'shared/types.thrift'), join(workspace, 'shared/models.thrift'));
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 5 }, contentChanges: [{ text: rewritten }] });
   assert.deepEqual((await diagnostics((item) => item.uri === uri && item.version === 5)).diagnostics.map(({ code }) => code), ['unused-include']);
   const result = await definition(connection, uri, rewritten, 'User input');
@@ -2103,13 +2132,20 @@ test('LSP finds direct and indirect service implementations by resolved inherita
     'service LoopB extends LoopA {}',
   ].join('\n');
   const nested = 'include "api.thrift"\nservice Nested extends api.Direct {}';
-  const root = await fixture(t, { 'api.thrift': api, 'shared/base.thrift': base, 'other/different.thrift': 'service Base {}', 'nested.thrift': nested });
-  await symlink('api.thrift', join(root, 'alias.thrift'));
-  const toUri = (path) => pathToFileURL(join(root, path)).href;
+  const external = 'include "../workspace/api.thrift"\nservice External {}';
+  const root = await fixture(t, {
+    'workspace/api.thrift': api, 'workspace/shared/base.thrift': base, 'workspace/other/different.thrift': 'service Base {}',
+    'workspace/nested.thrift': nested, 'workspace/gate.thrift': 'include "../external/child.thrift"',
+    'external/child.thrift': external,
+  });
+  const workspace = join(root, 'workspace');
+  await symlink('api.thrift', join(workspace, 'alias.thrift'));
+  const toUri = (path) => pathToFileURL(join(workspace, path)).href;
   const uri = toUri('api.thrift');
   const baseUri = toUri('shared/base.thrift');
   const { connection, capabilities } = await startServer(t, {
-    rootUri: pathToFileURL(root).href, capabilities: { workspace: { codeLens: { refreshSupport: true } } },
+    rootUri: pathToFileURL(workspace).href, capabilities: { workspace: { codeLens: { refreshSupport: true } } },
+    initializationOptions: { workspaceFileEvents: true },
   });
   const refreshes = new EventEmitter();
   connection.onRequest('workspace/codeLens/refresh', () => { refreshes.emit('refresh'); });
@@ -2148,10 +2184,14 @@ test('LSP finds direct and indirect service implementations by resolved inherita
   assert.equal(resolvedLens.command.command, 'moonbitThrift.showServiceImplementations');
   assert.deepEqual(resolvedLens.command.arguments[2], expected);
   const diskRefresh = once(refreshes, 'refresh', { signal: AbortSignal.timeout(5000) });
-  await writeFile(join(root, 'nested.thrift'), nested.replace('api.Direct', 'api.Unrelated'));
+  await writeFile(join(workspace, 'nested.thrift'), nested.replace('api.Direct', 'api.Unrelated'));
   await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: toUri('nested.thrift'), type: 2 }] });
   await diskRefresh;
   assert.equal((await connection.sendRequest('codeLens/resolve', resolvedLens)).command.title, '2 implementations');
+  const externalRefresh = once(refreshes, 'refresh', { signal: AbortSignal.timeout(5000) });
+  await writeFile(join(root, 'external/child.thrift'), external.replace('External {}', 'External extends api.Direct {}'));
+  await externalRefresh;
+  assert.equal((await connection.sendRequest('codeLens/resolve', resolvedLens)).command.title, '3 implementations');
 
   const refresh = once(refreshes, 'refresh', { signal: AbortSignal.timeout(5000) });
   await connection.sendNotification('textDocument/didChange', {
@@ -3067,6 +3107,9 @@ test('LSP applies strict fbthrift diagnostics without changing the compatible de
     '  sink<i32> missingFinal()',
     '  i32, sink<i32, i32>, stream<i32> bidirectional()',
     '  i32, sink<i32>, stream<i32> validBidirectional()',
+    '  Chat, void start()',
+    '  Chat, i32 startWithId()',
+    '  Chat, Fields, stream<i32> startWithStream()',
     '  void, stream<i32> invalidInitialResponse()',
     '  void call(1: i32 value) throws (1: optional Failure issue)',
     '}',
@@ -3075,23 +3118,38 @@ test('LSP applies strict fbthrift diagnostics without changing the compatible de
     'const State KNOWN = 1',
     'union Choice { 1: i32 number, 2: string label }',
     'const Choice MULTIPLE = {"number": 1, "label": "two"}',
+    'const i32 BOOL_AS_INT = true',
+    'const bool NUMBER_AS_BOOL = 0',
+    'const float LOSSY_FLOAT = 16777217',
+    'const float EXACT_FLOAT = 16777216',
+    'const double LOSSY_DOUBLE = 9007199254740993',
+    'const double EXACT_DOUBLE = 9007199254740992',
+    'const i64 INTEGER = 16777217',
+    'const float LOSSY_REFERENCE = INTEGER',
+    'const list<i32> EMPTY_LIST = {}',
+    'const set<i32> EMPTY_SET = {}',
+    'const map<i32, string> EMPTY_MAP = []',
+    'const list<i32> NONEMPTY_LIST = {1: 1}',
   ].join('\n');
   const compatibleUri = 'untitled:dialect-compatible';
   const compatible = await startServer(t);
   await open(compatible.connection, compatibleUri, source);
   assert.deepEqual((await compatible.diagnostics((item) => item.uri === compatibleUri)).diagnostics
-    .map(({ code, severity }) => [code, severity]), [['union-multiple-members', 2]]);
+    .map(({ code, severity }) => [code, severity]), [
+    ['union-multiple-members', 2], ...Array.from({ length: 4 }, () => ['value-type-mismatch', 1]),
+  ]);
 
   const uri = 'untitled:dialect-fbthrift';
   const strict = await startServer(t, { capabilities: { workspace: { configuration: true } } },
     ({ items }) => items.map(() => ({ dialect: 'fbthrift' })));
-  const strictSource = source.replace('Chat nested()', 'Chat nested(); void run() throws (1: Missing cause)');
+  const strictSource = source.replace('Chat nested()', 'Chat nested(); void run() throws (1: Missing cause)')
+    .replace('  Failure failed()', '  Failure failed()\n  Fields, i32 invalidFactory()\n  Chat, void, stream<i32> invalidFactoryVoid()');
   await open(strict.connection, uri, strictSource);
   const found = (await strict.diagnostics((item) => item.uri === uri)).diagnostics;
   const codes = found.map(({ code }) => code);
   for (const code of ['invalid-field-id', 'reserved-field-id', 'missing-field-id', 'exception-return-type',
     'nested-interaction-return', 'performs-in-interaction', 'invalid-streaming-order', 'invalid-sink-final-response',
-    'invalid-void-initial-response', 'throws-field-qualifier']) {
+    'invalid-void-initial-response', 'invalid-interaction-factory', 'throws-field-qualifier']) {
     assert.ok(codes.includes(code), `Missing ${code}: ${codes.join(', ')}`);
   }
   const fixesFor = (code) => {
@@ -3105,6 +3163,25 @@ test('LSP applies strict fbthrift diagnostics without changing the compatible de
     .map(({ code, severity, range }) => [code, severity, document.getText(range)]), [
     ['unknown-enum-value', 2, '17'], ['union-multiple-members', 1, '"label"'],
   ]);
+  assert.deepEqual(found.filter(({ code }) => ['value-type-mismatch', 'lossy-integer-conversion', 'empty-container-conversion'].includes(code))
+    .map(({ code, severity, range }) => [code, severity, document.getText(range)]), [
+    ['lossy-integer-conversion', 1, 'INTEGER'],
+    ['value-type-mismatch', 1, 'true'],
+    ['lossy-integer-conversion', 1, '16777217'],
+    ['lossy-integer-conversion', 1, '9007199254740993'],
+    ['empty-container-conversion', 2, '{}'],
+    ['empty-container-conversion', 2, '{}'],
+    ['empty-container-conversion', 2, '[]'],
+    ['value-type-mismatch', 1, '{1: 1}'],
+  ]);
+  assert.deepEqual(found.filter(({ range }) => document.getText().split('\n')[range.start.line].includes('startWith')), []);
+  assert.equal(found.filter(({ code }) => code === 'invalid-void-initial-response').length, 2);
+  const factory = await completion(strict.connection, uri, strictSource, 'Chat, Fields', 'Chat, Fi'.length);
+  assert.deepEqual(factory.map(({ label }) => label), ['Fields']);
+  const ordinary = await completion(strict.connection, uri, strictSource, 'Fields, i32', 'Fields, i'.length);
+  assert.deepEqual(ordinary.map(({ label }) => label), []);
+  const integerBoolean = await completion(strict.connection, uri, strictSource, '= true', '= tr'.length);
+  assert.deepEqual(integerBoolean.map(({ label }) => label), []);
   assert.deepEqual(await completion(strict.connection, uri, strictSource, 'void, stream', 'void, str'.length), []);
   const compatibleStream = await completion(compatible.connection, compatibleUri, source, 'void, stream', 'void, str'.length);
   assert.deepEqual(compatibleStream.map(({ label }) => label), ['stream']);
@@ -3134,8 +3211,16 @@ test('fbthrift binds typed record initializers and their nested field values', {
     'const Other WRONG = types.Config{name = "sample"}',
     'const types.State INVALID = types.State{}',
     'const list<types.Config> BAD = [types.Config{name = 2, state = 17}]',
+    'const types.Config MISSPELLED = types.Setting{}',
+    'const types.Config WRONG_IMPORT = OnlyEnum{}',
+    'const types.Config AUTO_IMPORT = Ext{}',
+    'union Choice { 1: i32 count; 2: string label }',
+    'const Choice UNION = Choice{count = 1, }',
   ].join('\n');
-  const root = await fixture(t, { 'api.thrift': source, 'types.thrift': types });
+  const root = await fixture(t, {
+    'api.thrift': source, 'types.thrift': types, 'wrong.thrift': 'enum OnlyEnum { VALUE }',
+    'aliases.thrift': 'include "types.thrift"\ntypedef types.Config ExternalConfig',
+  });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const typesUri = pathToFileURL(join(root, 'types.thrift')).href;
   const { connection, diagnostics } = await startServer(t, {
@@ -3145,6 +3230,9 @@ test('fbthrift binds typed record initializers and their nested field values', {
   const document = TextDocument.create(uri, 'thrift', 1, source);
   const { diagnostics: found } = await diagnostics((item) => item.uri === uri && item.version === 1);
   assert.deepEqual(found.map(({ code, severity, range }) => [code, severity, document.getText(range)]), [
+    ['unresolved-type', 1, 'types.Setting'],
+    ['unresolved-type', 1, 'OnlyEnum'],
+    ['unresolved-type', 1, 'Ext'],
     ['value-type-mismatch', 1, 'types.Config'],
     ['invalid-initializer-type', 1, 'types.State'],
     ['value-type-mismatch', 1, '2'],
@@ -3160,6 +3248,23 @@ test('fbthrift binds typed record initializers and their nested field values', {
   assert.equal(fieldCompletion.textEdit.newText, 'name');
   const values = await completion(connection, uri, source, 'state = types.State.READY', 'state = types.State.RE'.length);
   assert.deepEqual(values.map(({ label }) => label), ['types.State.READY']);
+  const [constructor] = await completion(connection, uri, source, 'types.Setting{', 'types.Setting'.length);
+  assert.match(TextDocument.applyEdits(document, [constructor.textEdit]), /MISSPELLED = types.Settings\{\}/);
+  const [autoImport] = await completion(connection, uri, source, 'Ext{', 'Ext'.length);
+  assert.equal(autoImport.label, 'aliases.ExternalConfig');
+  assert.match(TextDocument.applyEdits(document, [...autoImport.additionalTextEdits, autoImport.textEdit]),
+    /AUTO_IMPORT = aliases.ExternalConfig\{\}/);
+  const fixes = (name) => {
+    const diagnostic = found.find(({ code, range }) => code === 'unresolved-type' && document.getText(range) === name);
+    return connection.sendRequest('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic], only: ['quickfix'] },
+    });
+  };
+  assert.deepEqual((await fixes('types.Setting')).map(({ title, isPreferred }) => [title, isPreferred]), [["Change to 'Settings'", true]]);
+  assert.deepEqual(await fixes('OnlyEnum'), []);
+  assert.deepEqual(await completion(connection, uri, source, 'count = 1, }', 'count = 1, '.length), []);
+  const [unionMember] = await completion(connection, uri, source, 'Choice{count', 'Choice{co'.length);
+  assert.equal(unionMember.textEdit.newText, 'count');
   const edit = await connection.sendRequest('textDocument/rename', {
     textDocument: { uri }, position: position(source, 'name = "sample"'), newName: 'label',
   });

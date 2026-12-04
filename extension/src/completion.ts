@@ -126,6 +126,7 @@ export async function complete(
       for (const field of literal?.fields ?? []) {
         if (field.span.end <= query.span.start || field.span.start >= query.span.end) used.add(field.name);
       }
+      if (record.kind === 'union' && record.children.some(({ name }) => used.has(name))) return [];
       return record.children.filter((field) => field.name !== '<missing>' && !used.has(field.name) && field.name.toLowerCase().startsWith(prefix)).map((field) => ({
         label: field.name,
         kind: CompletionItemKind.Field,
@@ -140,7 +141,7 @@ export async function complete(
     }
   }
   const queryKind = query.kind === 'map-key' ? 'value'
-    : query.kind === 'exception' || query.kind === 'annotation' || query.kind === 'interaction' ? 'type' : query.kind;
+    : ['exception', 'annotation', 'interaction', 'initializer'].includes(query.kind) ? 'type' : query.kind;
   const items = new Map<string, CompletionItem>();
   const accepts = (label: string, match = label) => match.toLowerCase().startsWith(prefix) && !items.has(label) &&
     (!query.qualifier || label.startsWith(query.qualifier));
@@ -150,7 +151,7 @@ export async function complete(
     items.set(label, { label, kind, documentation, tags: deprecated ? [CompletionItemTag.Deprecated] : undefined,
       filterText: query.qualifier ? newText : match, textEdit: { range, newText }, additionalTextEdits: include ? [include] : undefined });
   }
-  const expected = queryKind === 'value' ? await resolver.expectedType(scope, query.value_context) : undefined;
+  const expected = queryKind === 'value' || query.kind === 'initializer' ? await resolver.expectedType(scope, query.value_context) : undefined;
   const expectedDeclaration = expected?.declaration;
   const symbol = expectedDeclaration?.symbol;
   if (query.quote) {
@@ -173,13 +174,14 @@ export async function complete(
   for (const keyword of query.keywords) {
     if ((!supportsModernThrift(dialect) && modernKeywords.has(keyword)) || (keyword === 'float' && scope.find('type', 'float'))) continue;
     if (queryKind === 'value' && expected && (keyword === 'true' || keyword === 'false') &&
-        (expected.declaration || !['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'float', 'double'].includes(expected.type.name))) continue;
+        (expected.declaration || (dialect === 'fbthrift' ? expected.type.name !== 'bool'
+          : !['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'float', 'double'].includes(expected.type.name)))) continue;
     add(keyword, CompletionItemKind.Keyword);
   }
   if (queryKind === 'keyword' || queryKind === 'namespace') return [...items.values()];
   if (queryKind === 'value' && !expected && query.value_context?.path.includes('key')) return [];
   const expectedEnum = symbol?.kind === 'enum' && symbol.detail !== 'senum' ? symbol : undefined;
-  if (expectedDeclaration && symbol?.kind === 'enum' && !prefix.includes('.')) {
+  if (queryKind === 'value' && expectedDeclaration && symbol?.kind === 'enum' && !prefix.includes('.')) {
     const requireQualifier = dialect === 'fbthrift' && expectedEnum !== undefined;
     const qualified = requireQualifier ? await qualifiedEnumName(source, query, expectedDeclaration, resolver) : undefined;
     for (const member of symbol.children) {
@@ -204,6 +206,7 @@ export async function complete(
         if (allowAnnotation && !await allowAnnotation(declaration)) continue;
       }
       if (query.kind === 'interaction' && entry.symbol.kind !== 'interaction') continue;
+      if (query.kind === 'initializer' && !await resolver.acceptsInitializerType(target, entry.symbol, expected)) continue;
       if (entry.enumOwner && expectedEnum && expectedDeclaration &&
           !await resolver.sameDeclaration({ scope: target, symbol: entry.enumOwner }, expectedDeclaration)) continue;
       if (queryKind === 'value' && expected) {
@@ -251,7 +254,7 @@ export async function completeImports(
   allowAnnotation?: AnnotationFilter,
 ): Promise<CompletionItem[]> {
   const { document, analysis } = source;
-  const referenceKind = query.kind === 'exception' || query.kind === 'annotation' || query.kind === 'interaction' ? 'type'
+  const referenceKind = ['exception', 'annotation', 'interaction', 'initializer'].includes(query.kind) ? 'type'
     : query.kind === 'map-key' && !query.quote ? 'value' : query.kind;
   if ((referenceKind !== 'type' && referenceKind !== 'service' && referenceKind !== 'value') || query.quote ||
       !document.uri.startsWith('file:') || query.prefix.length < 2) return [];
@@ -267,7 +270,8 @@ export async function completeImports(
   const symbols = await workspace.find(needle, folders, opened, store, cancellation, { prefix: true });
   const range = documentRange(document, query.span);
   const from = dirname(fileURLToPath(document.uri));
-  const expected = referenceKind === 'value' ? await resolver.expectedType(resolver.scope(source), query.value_context) : undefined;
+  const expected = referenceKind === 'value' || query.kind === 'initializer'
+    ? await resolver.expectedType(resolver.scope(source), query.value_context) : undefined;
   const candidates: CompletionItem[] = [];
   const seen = new Set<string>();
   for (const symbol of symbols) {
@@ -295,7 +299,7 @@ export async function completeImports(
     if (document.offsetAt(includeChange.range.start) >= query.span.start) continue;
     const tagged = !!symbol.tags?.length;
     const needsDeclaration: boolean = referenceKind === 'value' || query.kind === 'exception' ||
-      query.kind === 'annotation' || interfaceKind !== undefined;
+      query.kind === 'annotation' || query.kind === 'initializer' || interfaceKind !== undefined;
     const target: ReferenceScope | undefined = needsDeclaration || !tagged ? await resolver.load(uri) : undefined;
     const declaration = target?.find(referenceKind, name);
     if (referenceKind === 'value') {
@@ -316,6 +320,8 @@ export async function completeImports(
       if (!resolved || typeof resolved === 'string' || !isRecord(resolved.symbol)) continue;
       if (allowAnnotation && !await allowAnnotation(resolved)) continue;
     }
+    if (query.kind === 'initializer' && (!target || !declaration ||
+        !await resolver.acceptsInitializerType(target, declaration, expected))) continue;
     if (interfaceKind && declaration?.kind !== interfaceKind) continue;
     seen.add(key);
     const newText = label.slice(query.qualifier?.length ?? 0);

@@ -96,6 +96,8 @@ let supportsConfiguration = false;
 let supportsConfigurationChanges = false;
 let supportsCodeLensRefresh = false;
 const serviceCodeLensDocuments = new Set<string>();
+const codeLensDependencies = new IncludeDependencies(() => scheduleCodeLensRefresh());
+const codeLensScans = new WeakMap<TextDocument, Set<string>>();
 let codeLensRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 let supportsDefinitionLinks = false;
 let supportsTypeDefinitionLinks = false;
@@ -437,6 +439,7 @@ documents.onDidClose(({ document }) => {
   refreshIncludeDependents(document.uri);
   workspaceSymbols.changed([{ uri: document.uri, type: FileChangeType.Changed }]);
   serviceCodeLensDocuments.delete(document.uri);
+  codeLensDependencies.keep(document.uri, new Set());
   scheduleCodeLensRefresh();
   if (workspaceDiagnosticUris.has(document.uri)) scheduleDiagnostics(document.uri);
   else {
@@ -1049,16 +1052,24 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   if (!document || cancellation.isCancellationRequested) return [];
   const version = document.version;
   const offset = document.offsetAt(position);
-  const query = queryCompletion(document.getText(), offset);
+  let query = queryCompletion(document.getText(), offset);
   if (!query) return [];
   const directories = query.kind === 'include' || query.kind === 'cpp-include' ? await directoriesFor(document, cancellation) : [];
   if (!directories) return [];
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
   const source = { document, analysis: store.analyze(document) };
   const dialect = query.kind === 'type' || query.kind === 'annotation' || query.kind === 'value' ||
-      query.kind === 'map-key' || query.kind === 'keyword' || query.kind === 'void-streaming-continuation' || query.kind === 'interaction'
+      query.kind === 'map-key' || query.kind === 'keyword' || query.kind === 'void-streaming-continuation' ||
+      query.kind === 'return-continuation' || query.kind === 'interaction' || query.kind === 'initializer'
     ? await dialectFor(document.uri) : initialDialect;
-  if (query.kind === 'interaction' && !supportsModernThrift(dialect)) return [];
+  if ((query.kind === 'interaction' || query.kind === 'initializer') && !supportsModernThrift(dialect)) return [];
+  if (query.kind === 'return-continuation') {
+    const first = query.return_prefix && supportsModernThrift(dialect)
+      ? await resolver.resolveType(resolver.scope(source), { name: query.return_prefix, args: [] }) : undefined;
+    query = first?.declaration?.symbol.kind === 'interaction'
+      ? { ...query, kind: 'type' }
+      : { ...query, kind: 'keyword', keywords: ['stream', 'sink'] };
+  }
   const allowAnnotation = query.kind === 'annotation'
     ? annotationScopeFilter(source, query.span, resolver, cancellation, dialect)
     : undefined;
@@ -1123,7 +1134,10 @@ connection.onCodeLens(async ({ textDocument }) => {
   if (documents.get(document.uri) !== document || document.version !== version) return [];
   const services = enabled ? store.analyze(document).symbols.filter(({ kind }) => kind === 'service') : [];
   if (services.length) serviceCodeLensDocuments.add(document.uri);
-  else serviceCodeLensDocuments.delete(document.uri);
+  else {
+    serviceCodeLensDocuments.delete(document.uri);
+    codeLensDependencies.keep(document.uri, new Set());
+  }
   return services.map((symbol): CodeLens => ({
     range: documentRange(document, symbol.selection),
     data: { uri: document.uri, position: document.positionAt(symbol.selection.start), version: document.version },
@@ -1134,11 +1148,24 @@ connection.onCodeLensResolve(async (lens, cancellation) => {
   const data = lens.data as { uri?: string; position?: Position; version?: number } | undefined;
   const document = data?.uri ? documents.get(data.uri) : undefined;
   if (!document || !data?.position || document.version !== data.version || cancellation.isCancellationRequested) return lens;
-  const locations = await referenceSearch(cancellation).derivedServices(
+  const version = document.version;
+  const candidates = new Set<string>();
+  codeLensScans.set(document, candidates);
+  const watching = () => supportsCodeLensRefresh && serviceCodeLensDocuments.has(document.uri) &&
+    store.isCurrent(document, version, cancellation);
+  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, (target) => {
+    if (!watching()) return;
+    const path = fileURLToPath(target);
+    if (workspaceFileEvents && isThriftFile(path) && isWorkspacePath(path, workspaceFolders)) return;
+    candidates.add(target);
+    codeLensDependencies.watch(document.uri, target);
+  });
+  const locations = await new ReferenceSearch(resolver, cancellation).derivedServices(
     { document, analysis: store.analyze(document) }, data.position, workspaceFolders, documents.keys(),
     (name) => workspaceSymbols.referenceFiles('service', name, store, cancellation),
   );
-  if (!store.isCurrent(document, data.version, cancellation)) return lens;
+  if (!store.isCurrent(document, version, cancellation)) return lens;
+  if (watching() && codeLensScans.get(document) === candidates) codeLensDependencies.keep(document.uri, candidates);
   if (!locations.length) return { ...lens, command: undefined };
   return {
     ...lens,
@@ -1189,62 +1216,69 @@ connection.onPrepareRename(async ({ textDocument, position }, cancellation) => {
   return { range: target.range, placeholder: target.symbol.name };
 });
 
-function documentVersions(): Map<string, number> {
-  return new Map(documents.all().map((item) => [documentKey(item.uri), item.version]));
+type DocumentSnapshots = ReadonlyMap<string, { document: TextDocument; version: number }>;
+
+function documentSnapshots(): DocumentSnapshots {
+  return new Map(documents.all().map((document) => [document.uri, { document, version: document.version }]));
 }
 
-function versionsAreCurrent(versions: ReadonlyMap<string, number>): boolean {
-  return documents.all().length === versions.size && documents.all().every((item) => versions.get(documentKey(item.uri)) === item.version);
+function snapshotsAreCurrent(snapshots: DocumentSnapshots, cancellation: CancellationToken): boolean {
+  return !cancellation.isCancellationRequested && documents.keys().length === snapshots.size &&
+    [...snapshots.values()].every(({ document, version }) => store.isCurrent(document, version, cancellation));
 }
 
-function workspaceEdit(edits: Map<string, TextEdit[]>, versions: ReadonlyMap<string, number>) {
+function workspaceEdit(edits: Map<string, TextEdit[]>, snapshots: DocumentSnapshots) {
   return supportsVersionedEdits
-    ? { documentChanges: [...edits].map(([uri, edits]) => ({ textDocument: { uri, version: versions.get(documentKey(uri)) ?? null }, edits })) }
+    ? { documentChanges: [...edits].map(([uri, edits]) => {
+      const snapshot = snapshots.get(uri) ?? snapshots.get(openFiles.get(documentKey(uri)) ?? uri);
+      return { textDocument: { uri, version: snapshot?.version ?? null }, edits };
+    }) }
     : { changes: Object.fromEntries(edits) };
 }
 
 connection.workspace.onWillRenameFiles(async ({ files }, cancellation) => {
-  const versions = documentVersions();
+  const snapshots = documentSnapshots();
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
   const plan = await planFileRename(files, workspaceFolders, documents.keys(), resolver, cancellation);
-  if (!plan || cancellation.isCancellationRequested || !versionsAreCurrent(versions)) return null;
+  if (!plan || !snapshotsAreCurrent(snapshots, cancellation)) return null;
   if ('conflict' in plan) {
     void connection.sendNotification(ShowMessageNotification.type, { type: MessageType.Warning, message: `Thrift references were not updated: ${plan.conflict}.` });
     return null;
   }
-  return plan.edits.size ? workspaceEdit(plan.edits, versions) : null;
+  return plan.edits.size ? workspaceEdit(plan.edits, snapshots) : null;
 });
 
 connection.onRenameRequest(async ({ textDocument, position, newName }, cancellation) => {
   const document = documents.get(textDocument.uri);
   if (!document) return null;
-  const versions = documentVersions();
+  const version = document.version;
+  const snapshots = documentSnapshots();
   const search = referenceSearch(cancellation);
   const target = await search.target({ document, analysis: store.analyze(document) }, position);
-  if (!target || cancellation.isCancellationRequested) return null;
+  if (!target || !store.isCurrent(document, version, cancellation)) return null;
   search.ensureRename(target, newName);
   const locations = await search.occurrences(target, workspaceFolders, documents.keys(), true, { newName });
-  if (cancellation.isCancellationRequested || !versionsAreCurrent(versions)) return null;
+  if (!snapshotsAreCurrent(snapshots, cancellation)) return null;
   const edits = new Map<string, TextEdit[]>();
   for (const { uri, range, replacement } of locations) {
     let documentEdits = edits.get(uri);
     if (!documentEdits) edits.set(uri, documentEdits = []);
     documentEdits.push({ range, newText: replacement ?? newName });
   }
-  return workspaceEdit(edits, versions);
+  return workspaceEdit(edits, snapshots);
 });
 
 connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
   const document = documents.get(textDocument.uri);
   if (!document || cancellation.isCancellationRequested) return [];
   const version = document.version;
-  const versions = documentVersions();
+  const snapshots = documentSnapshots();
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
   if (context.only?.some((kind) => CodeActionKind.SourceOrganizeImports.startsWith(kind) || kind.startsWith(CodeActionKind.SourceOrganizeImports))) {
     const edits = await organizeIncludes({ document, analysis: store.analyze(document) }, resolver, cancellation);
     return edits.length && store.isCurrent(document, version, cancellation) ? [{
       title: 'Organize Thrift includes', kind: CodeActionKind.SourceOrganizeImports,
-      edit: workspaceEdit(new Map([[document.uri, edits]]), versions),
+      edit: workspaceEdit(new Map([[document.uri, edits]]), snapshots),
     }] : [];
   }
   if (context.only && !context.only.includes(CodeActionKind.QuickFix)) return [];
@@ -1263,9 +1297,9 @@ connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
   });
   if (!current.length) return [];
   const result = await quickFixes(source, current, workspaceFolders, documents.keys(), resolver, cancellation, dialect);
-  if (!store.isCurrent(document, version, cancellation) || !versionsAreCurrent(versions)) return [];
+  if (!snapshotsAreCurrent(snapshots, cancellation)) return [];
   return result.map((action) => action.edit?.changes
-    ? { ...action, edit: workspaceEdit(new Map(Object.entries(action.edit.changes)), versions) }
+    ? { ...action, edit: workspaceEdit(new Map(Object.entries(action.edit.changes)), snapshots) }
     : action);
 });
 
@@ -1273,6 +1307,7 @@ connection.onShutdown(() => {
   clearTimeout(codeLensRefreshTimer);
   for (const uri of pending.keys()) clearPending(uri);
   dependencies.clear();
+  codeLensDependencies.clear();
   workspaceSymbols.clear();
   openFiles.clear();
   languageDiagnostics.clear();

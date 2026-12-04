@@ -59,6 +59,7 @@ export interface CoreReference {
   value_context?: ValueContext | null;
   value_qualifier?: Span | null;
   annotation?: boolean;
+  initializer?: boolean;
 }
 
 export interface ValueType {
@@ -76,7 +77,7 @@ export interface ValueContext {
 export interface ValueLiteral {
   context: ValueContext;
   outer_context?: ValueContext | null;
-  kind: 'integer' | 'double' | 'string' | 'list' | 'map';
+  kind: 'integer' | 'boolean' | 'double' | 'string' | 'list' | 'map';
   span: Span;
   text: string;
   bytes?: number[] | null;
@@ -125,7 +126,8 @@ export interface HoverQuery {
 }
 
 export interface CompletionQuery {
-  kind: 'keyword' | 'void-streaming-continuation' | ReferenceKind | 'include' | 'cpp-include' | 'map-key' | 'exception' | 'annotation' | 'interaction' | 'namespace';
+  kind: 'keyword' | 'void-streaming-continuation' | 'return-continuation' | 'initializer' | ReferenceKind |
+    'include' | 'cpp-include' | 'map-key' | 'exception' | 'annotation' | 'interaction' | 'namespace';
   keywords: string[];
   prefix: string;
   qualifier?: string | null;
@@ -135,6 +137,7 @@ export interface CompletionQuery {
   value_context?: ValueContext | null;
   used_fields?: string[] | null;
   container_start?: number | null;
+  return_prefix?: string | null;
 }
 
 export function analyzeDocument(source: string, apacheFieldIds = false): Analysis {

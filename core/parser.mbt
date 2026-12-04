@@ -376,6 +376,7 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
             value_context: None,
             value_qualifier: None,
             annotation: None,
+            initializer: None,
           })
         }
         ignore(self.annotations())
@@ -460,6 +461,7 @@ fn Parser::structured_annotations(self : Parser) -> Unit {
         value_context: None,
         value_qualifier: None,
         annotation: Some(true),
+        initializer: None,
       })
       value_context(Named(name.text)).map(fn(context) {
         { ..context, annotation: Some(true), }

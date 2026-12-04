@@ -625,6 +625,12 @@ export class ReferenceResolver {
     return isRecord(record?.symbol) ? record : undefined;
   }
 
+  async acceptsInitializerType(scope: ReferenceScope, symbol: CoreSymbol, expected?: ScopedType): Promise<boolean> {
+    const declaration = await this.underlyingDeclaration({ scope, symbol, span: symbol.selection });
+    if (typeof declaration === 'string' || !isRecord(declaration.symbol)) return false;
+    return !expected || (!!expected.declaration && await this.sameDeclaration(expected.declaration, declaration));
+  }
+
   async resolve(scope: ReferenceScope, ref: CoreReference): Promise<ResolvedReference | 'unresolved' | 'missing-include' | 'ambiguous-include' | 'unverified'> {
     let unresolved: 'unresolved' | 'unverified' = 'unresolved';
     if (ref.kind === 'value') {

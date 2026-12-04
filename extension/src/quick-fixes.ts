@@ -149,8 +149,10 @@ export async function quickFixes(
       symbol.children.some((child) => child.kind === 'performs' && child.type_span?.start === start));
     const declaration = ref.kind === 'service' ? 'service' : isPerforms ? 'interaction' : isThrow ? 'exception' : 'struct';
     const allowAnnotation = ref.annotation && annotationScopeFilter(source, ref.span, resolver, cancellation, dialect);
-    const expected = ref.kind === 'value' && await resolver.expectedType(scope, ref.value_context);
+    const expected = await resolver.expectedType(scope, ref.value_context);
     const canUse = async (target: ReferenceScope, symbol: CoreSymbol): Promise<boolean> => {
+      if (ref.initializer) return (dialect === 'compatible' || dialect === 'fbthrift') &&
+        resolver.acceptsInitializerType(target, symbol, expected);
       if (isThrow && await resolver.isExceptionType(target, symbol) !== true) return false;
       if (isPerforms && symbol.kind !== 'interaction') return false;
       if (expected) {
@@ -219,7 +221,8 @@ export async function quickFixes(
     }
     if (candidates.length === 1) candidates[0].isPreferred = true;
     actions.push(...candidates);
-    if (ref.kind !== 'value' && createIn && isDeclarationName(name) && !createIn.analysis.symbols.some((symbol) => symbol.kind !== 'namespace' && symbol.kind !== 'include' && symbol.name === name)) {
+    if (ref.kind !== 'value' && (!ref.initializer || (!expected && (dialect === 'compatible' || dialect === 'fbthrift'))) &&
+        createIn && isDeclarationName(name) && !createIn.analysis.symbols.some((symbol) => symbol.kind !== 'namespace' && symbol.kind !== 'include' && symbol.name === name)) {
       const text = createIn.document.getText();
       const newline = documentEol(text);
       const separator = text.length ? (/[\r\n]$/.test(text) ? newline : newline + newline) : '';

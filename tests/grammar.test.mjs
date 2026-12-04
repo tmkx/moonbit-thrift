@@ -196,6 +196,7 @@ test('TextMate highlights packages interactions performs and streaming methods',
     'service Api {',
     '  performs Chat;',
     '  idempotent Message, sink<Message, Message>, stream<Message> sync()',
+    '  Chat, /* initial response */ Message, stream<Message> start()',
     '}',
   ].join('\n');
   for (const keyword of ['package', 'interaction', 'performs', 'readonly', 'idempotent']) {
@@ -206,5 +207,7 @@ test('TextMate highlights packages interactions performs and streaming methods',
   assert.ok(scopesAt(source, 'Chat;').includes('entity.name.type.thrift'));
   assertMethod(source, 'follow()');
   assertMethod(source, 'sync()');
+  assertMethod(source, 'start()');
+  assert.ok(scopesAt(source, 'Message, stream').includes('entity.name.type.thrift'));
   assertNotMethod(source, 'Message, sink');
 });
