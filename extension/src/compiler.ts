@@ -1,8 +1,8 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DiagnosticSeverity, type CancellationToken, type Diagnostic } from 'vscode-languageserver/node';
-import type { TextDocument } from 'vscode-languageserver-textdocument';
+import { documentKey } from './documents';
 
 export interface CompilerConfiguration {
   path: string;
@@ -18,30 +18,32 @@ function expand(value: string, file: string, workspace: string): string {
 }
 
 export async function compile(
-  document: TextDocument,
+  uri: string,
   configuration: CompilerConfiguration,
   workspaceFolder: string,
   cancellation?: CancellationToken,
 ): Promise<Map<string, Diagnostic[]>> {
-  if (!document.uri.startsWith('file:')) return new Map();
-  const file = fileURLToPath(document.uri);
+  const file = fileURLToPath(uri);
   const cwd = configuration.cwd ? expand(configuration.cwd, file, workspaceFolder) : dirname(file);
   const executable = expand(configuration.path, file, workspaceFolder);
   const args = configuration.arguments.map((argument) => expand(argument, file, workspaceFolder));
-  const output = await new Promise<string>((done, reject) => {
+  const { output, error } = await new Promise<{ output: string; error: ExecFileException | null }>((done) => {
     const child = execFile(executable, args, { cwd, timeout: configuration.timeout, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-      subscription.dispose();
-      const text = `${stdout}\n${stderr}`;
-      if (error && !text.trim()) reject(error);
-      else done(text);
+      subscription?.dispose();
+      done({ output: [stdout, stderr].filter(Boolean).join('\n'), error });
     });
-    const subscription = cancellation?.onCancellationRequested(() => child.kill()) ?? { dispose() {} };
+    const subscription = cancellation?.onCancellationRequested(() => child.kill());
     if (cancellation?.isCancellationRequested) child.kill();
   });
+  if (cancellation?.isCancellationRequested) return new Map();
+  if (error && (typeof error.code !== 'number' || error.killed)) {
+    const reason = error.killed ? `Compiler terminated (${error.signal ?? 'timeout'}).` : error.message;
+    throw new Error(output.trim() ? `${reason}\n${output}` : reason);
+  }
   const diagnostics = new Map<string, Diagnostic[]>();
   const add = (entry: { file: string; line?: number; column?: number; severity?: string | number; message: string }): void => {
     const path = isAbsolute(entry.file) ? entry.file : resolve(cwd, entry.file);
-    const uri = entry.file.startsWith('file:') ? entry.file : pathToFileURL(path).href;
+    const uri = documentKey(entry.file.startsWith('file:') ? entry.file : pathToFileURL(path).href);
     const row = Math.max(0, (entry.line ?? 1) - 1);
     const column = Math.max(0, (entry.column ?? 1) - 1);
     const level = typeof entry.severity === 'string' ? entry.severity.toLowerCase() : entry.severity;
@@ -76,7 +78,25 @@ export async function compile(
       add({ file: match[1], line: number(match[2]), column: number(match[3]), severity: match[4], message: match[5] });
     }
   }
+  if (error && !diagnostics.size) {
+    const status = `Compiler exited with code ${error.code}.`;
+    throw new Error(output.trim() ? `${status}\n${output}` : status);
+  }
   return diagnostics;
+}
+
+export function mergeCompilerDiagnostics(target: Map<string, Diagnostic[]>, uri: string, entries: readonly Diagnostic[]): void {
+  if (!entries.length) return;
+  let diagnostics = target.get(uri);
+  if (!diagnostics) target.set(uri, diagnostics = []);
+  const key = ({ range, severity, message }: Diagnostic) => JSON.stringify([range, severity, message]);
+  const seen = new Set(diagnostics.map(key));
+  for (const entry of entries) {
+    const identity = key(entry);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    diagnostics.push(entry);
+  }
 }
 
 function number(value: unknown): number | undefined {

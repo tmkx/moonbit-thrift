@@ -146,8 +146,8 @@ async function dialectDiagnostics(
       const slash = packageName.indexOf('/');
       const domain = slash < 0 ? packageName : packageName.slice(0, slash);
       const path = slash < 0 ? '' : packageName.slice(slash + 1);
-      const validDomain = domain.includes('.') && domain.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(part));
-      const validPath = !!path && path.split('/').every((part) => /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(part));
+      const validDomain = domain.includes('.') && domain.split('.').every((part) => /^[a-z0-9]+$/.test(part));
+      const validPath = path.split('/').every((part) => /^[a-z0-9_]+$/.test(part));
       if (!validDomain || !validPath) diagnostics.push({
         code: 'invalid-package', message: 'The fbthrift package must use a valid universal name such as example.com/project/module.', span: symbol.selection,
       });

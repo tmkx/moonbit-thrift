@@ -116,8 +116,10 @@ export async function complete(
   const queryKind = query.kind === 'map-key' ? 'value'
     : query.kind === 'exception' || query.kind === 'annotation' || query.kind === 'interaction' ? 'type' : query.kind;
   const items = new Map<string, CompletionItem>();
+  const accepts = (label: string) => label.toLowerCase().startsWith(prefix) && !items.has(label) &&
+    (!query.qualifier || label.startsWith(query.qualifier));
   function add(label: string, kind: CompletionItemKind, documentation?: string, deprecated = false): void {
-    if (!label.toLowerCase().startsWith(prefix) || items.has(label) || (query.qualifier && !label.startsWith(query.qualifier))) return;
+    if (!accepts(label)) return;
     const newText = label.slice(query.qualifier?.length ?? 0);
     items.set(label, { label, kind, documentation, tags: deprecated ? [CompletionItemTag.Deprecated] : undefined,
       filterText: query.qualifier ? newText : undefined, textEdit: { range, newText } });
@@ -142,8 +144,11 @@ export async function complete(
 
   async function addSymbols(target: ReferenceScope, qualifier = ''): Promise<void> {
     for (const entry of referenceEntries(target.analysis.symbols)) {
+      if (cancellation.isCancellationRequested) return;
       const kind = symbolKinds[entry.symbol.kind];
       if (kind === undefined || entry.kind !== queryKind || (!qualifier && entry.name === query.exclude)) continue;
+      const label = qualifier + entry.name;
+      if (!accepts(label)) continue;
       if (query.kind === 'annotation') {
         const declaration = await resolver.underlyingDeclaration({ scope: target, symbol: entry.symbol, span: entry.symbol.selection });
         if (typeof declaration === 'string' || !isRecord(declaration.symbol)) continue;
@@ -156,9 +161,7 @@ export async function complete(
           : await resolver.declaredType(target, entry.symbol);
         if (actual && await compatibleTypes(resolver, expected, actual) === false) continue;
       }
-      const label = qualifier + entry.name;
-      if (query.kind === 'exception' && (!label.toLowerCase().startsWith(prefix) ||
-          !await resolver.isExceptionType(target, entry.symbol))) continue;
+      if (query.kind === 'exception' && !await resolver.isExceptionType(target, entry.symbol)) continue;
       add(label, kind, entry.symbol.documentation || undefined, await isDeprecatedResolved(target, entry.symbol, resolver));
     }
   }
@@ -203,7 +206,7 @@ export async function completeImports(
   const prefix = query.prefix.toLowerCase();
   const dot = prefix.lastIndexOf('.');
   const needle = prefix.slice(dot + 1);
-  const symbols = await workspace.find(needle, folders, opened, store, cancellation, resolver);
+  const symbols = await workspace.find(needle, folders, opened, store, cancellation, { prefix: true });
   const range = documentRange(document, query.span);
   const from = dirname(fileURLToPath(document.uri));
   const expected = referenceKind === 'value' ? await resolver.expectedType(resolver.scope(source), query.value_context) : undefined;
@@ -217,7 +220,7 @@ export async function completeImports(
     if (kind === undefined || (symbol.containerName !== undefined && !member) ||
         (referenceKind === 'value') !== (symbol.kind === SymbolKind.Constant || member) ||
         (referenceKind === 'service') !== (symbol.kind === SymbolKind.Interface) || !uri.startsWith('file:') ||
-        documentKey(uri) === documentKey(document.uri) || !symbol.name.toLowerCase().startsWith(needle)) continue;
+        documentKey(uri) === documentKey(document.uri)) continue;
     const path = fileURLToPath(uri);
     const alias = includeFilePrefix(path);
     if (!includePrefix.test(alias) || analysis.includes.some(({ prefix }) => includePrefixesOverlap(prefix, alias))) continue;
@@ -226,9 +229,18 @@ export async function completeImports(
     if (member && !prefix.startsWith(`${alias}.${symbol.containerName}.`.toLowerCase())) continue;
     if ((dot >= 0 && !label.toLowerCase().startsWith(prefix)) || (query.qualifier && !label.startsWith(query.qualifier))) continue;
     if (analysis.symbols.some((item) => item.reference_kind === referenceKind && item.name === label)) continue;
+    if (query.kind === 'exception' && symbol.kind !== SymbolKind.Class && symbol.kind !== SymbolKind.TypeParameter) continue;
+    const include = relative(from, path).split(sep).join('/');
+    const key = `${include}:${label}`;
+    if (seen.has(key)) continue;
+    const includeChange = includeEdit(source, include);
+    if (document.offsetAt(includeChange.range.start) >= query.span.start) continue;
+    const tagged = !!symbol.tags?.length;
+    const needsDeclaration: boolean = referenceKind === 'value' || query.kind === 'exception' ||
+      query.kind === 'annotation' || query.kind === 'interaction';
+    const target: ReferenceScope | undefined = needsDeclaration || !tagged ? await resolver.load(uri) : undefined;
+    const declaration = target?.find(referenceKind, name);
     if (referenceKind === 'value') {
-      const target = await resolver.load(uri);
-      const declaration = target?.find('value', name);
       if (!target || !declaration || (member ? declaration.kind !== 'enum-member' : declaration.kind !== 'const')) continue;
       if (expected) {
         const owner = member ? target.find('type', symbol.containerName!) : undefined;
@@ -238,37 +250,21 @@ export async function completeImports(
       }
     }
     if (query.kind === 'exception') {
-      if (symbol.kind !== SymbolKind.Class && symbol.kind !== SymbolKind.TypeParameter) continue;
-      const target = await resolver.load(uri);
-      const declaration = target?.find('type', symbol.name);
       if (!target || !declaration || !await resolver.isExceptionType(target, declaration)) continue;
     }
     if (query.kind === 'annotation') {
-      const target = await resolver.load(uri);
-      const symbolName = symbol.containerName === undefined ? symbol.name : undefined;
-      const declaration = symbolName ? target?.find('type', symbolName) : undefined;
       const resolved = target && declaration
         ? await resolver.underlyingDeclaration({ scope: target, symbol: declaration, span: declaration.selection }) : undefined;
       if (!resolved || typeof resolved === 'string' || !isRecord(resolved.symbol)) continue;
     }
-    if (query.kind === 'interaction') {
-      const target = await resolver.load(uri);
-      if (target?.find('type', symbol.name)?.kind !== 'interaction') continue;
-    }
-    const include = relative(from, path).split(sep).join('/');
-    const key = `${include}:${label}`;
-    if (seen.has(key)) continue;
-    const includeChange = includeEdit(source, include);
-    if (document.offsetAt(includeChange.range.start) >= query.span.start) continue;
+    if (query.kind === 'interaction' && declaration?.kind !== 'interaction') continue;
     seen.add(key);
     const newText = label.slice(query.qualifier?.length ?? 0);
-    const target = await resolver.load(uri);
-    const declaration = target?.find(referenceKind, name);
-    const deprecated = !!target && !!declaration && await isDeprecatedResolved(target, declaration, resolver);
+    const deprecated = tagged || (!!target && !!declaration && await isDeprecatedResolved(target, declaration, resolver));
     candidates.push({
       label, kind, detail: `Add include "${include}"`, filterText: dot < 0 ? symbol.name : newText,
       sortText: `~${symbol.name}:${include}`, textEdit: { range, newText }, additionalTextEdits: [includeChange],
-      tags: deprecated || symbol.tags?.length ? [CompletionItemTag.Deprecated] : undefined,
+      tags: deprecated ? [CompletionItemTag.Deprecated] : undefined,
     });
     if (candidates.length === 40) break;
   }

@@ -328,7 +328,7 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
   let token = self.current()
   if primitive_types.contains(token.text) {
     ignore(self.bump())
-    self.annotations()
+    ignore(self.annotations())
     return Named(token.text)
   }
   match token.text {
@@ -343,7 +343,7 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
       if self.take("cpp_type") {
         self.string_literal()
       }
-      self.annotations()
+      ignore(self.annotations())
       if token.text == "list" {
         List(item)
       } else {
@@ -360,7 +360,7 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
       ignore(self.expect(","))
       let value = self.type_expr(depth + 1)
       ignore(self.expect(">"))
-      self.annotations()
+      ignore(self.annotations())
       Map(key, value)
     }
     _ =>
@@ -377,7 +377,7 @@ fn Parser::type_expr(self : Parser, depth : Int32) -> TypeExpr {
             annotation: None,
           })
         }
-        self.annotations()
+        ignore(self.annotations())
         Named(name.text)
       } else {
         self.error("expected-type", "Expected a Thrift type.")
@@ -415,25 +415,27 @@ fn Parser::string_literal(self : Parser) -> Unit {
 }
 
 ///|
-fn Parser::annotations(self : Parser) -> Unit {
+fn Parser::annotations(self : Parser) -> Bool {
   if !self.take("(") {
-    return
+    return false
   }
+  let mut deprecated = false
   while !self.eof() &&
         !self.at(")") &&
         !is_definition(self.current().text) &&
         !self.at("}") {
     let before = self.cursor
-    ignore(self.qualified())
+    let key = self.qualified()
     if self.take("=") {
       self.string_literal()
     }
+    deprecated = deprecated || key.text.to_lower() == "deprecated"
     self.separator()
     if self.cursor == before {
       ignore(self.bump())
     }
   }
-  ignore(self.expect(")"))
+  self.expect(")") && deprecated
 }
 
 ///|

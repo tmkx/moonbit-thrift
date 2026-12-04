@@ -43,19 +43,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const compilerOutput = vscode.window.createOutputChannel('MoonBit Thrift Compiler');
   const compilerStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
   context.subscriptions.push(compilerOutput, compilerStatus);
-  type CompilerResult = { files: number; diagnostics: number; configured: boolean; failed?: string };
+  type CompilerResult = { files: number; diagnosedFiles: number; diagnostics: number; configured: boolean; failed?: string; cancelled?: boolean };
   const reportCompiler = (result: CompilerResult | undefined, workspace = false): void => {
     compilerStatus.hide();
+    if (result?.cancelled) return;
     if (!result?.configured) {
       void vscode.window.showInformationMessage('No Thrift compiler is configured. Set moonbitThrift.compiler.path first.');
       return;
     }
     const scope = workspace ? 'workspace' : 'file';
-    const message = result.failed
-      ? `Thrift compiler failed for the ${scope}: ${result.failed}`
-      : `Thrift compiler checked the ${scope}; found ${result.diagnostics} diagnostics in ${result.files} files.`;
+    const message = `Thrift compiler checked ${result.files} ${result.files === 1 ? 'file' : 'files'}; found ${result.diagnostics} diagnostics in ${result.diagnosedFiles} files.`;
     compilerOutput.appendLine(`[${new Date().toISOString()}] ${message}`);
     if (result.failed) {
+      compilerOutput.appendLine(`Thrift compiler failed for the ${scope}:\n${result.failed}`);
       compilerOutput.show(true);
       void vscode.window.showWarningMessage('Thrift compiler failed. See MoonBit Thrift Compiler output for details.');
     } else {
@@ -93,7 +93,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       compilerStatus.show();
       try {
         const result = await client?.sendRequest<CompilerResult>('moonbitThrift/validateWorkspaceWithCompiler', {}, token);
-        reportCompiler(result, true);
+        if (!token.isCancellationRequested) reportCompiler(result, true);
       } finally {
         compilerStatus.hide();
       }

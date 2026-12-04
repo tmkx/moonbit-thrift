@@ -69,75 +69,108 @@ function render(source: string, options: FormattingOptions, preferences?: Format
     }
   }
   const forcedBreaks = new Set<number>();
-  const wrappedOpen = new Set<number>();
-  const wrappedClose = new Set<number>();
-  const maxLineLength = preferences?.maxLineLength ?? 100;
+  const wrapped = new Set<number>();
+  const whenLong: [number, number][] = [];
   const methodNames = new Set(plan.method_names);
-  const lineWidth = (open: number, close: number): number => {
-    const start = Math.max(source.lastIndexOf('\n', tokens[open].span.start - 1), source.lastIndexOf('\r', tokens[open].span.start - 1)) + 1;
-    return Math.max(...source.slice(start, tokens[close].span.end).split(/\r?\n|\r/).map((line) => line.length));
-  };
-  for (const [open, close] of pairs) {
-    if (close <= open + 1 || bodyOpen.has(open)) continue;
-    const left = tokens[open - 1];
-    let wrapping: FormatPreferences['wrapParameters'] = 'preserve';
-    if (tokens[open].text === '(' && left && (methodNames.has(left.span.end) || left.text === 'throws')) {
-      wrapping = preferences?.wrapParameters ?? 'preserve';
-    } else if (tokens[open].text === '(') {
-      wrapping = preferences?.wrapAnnotations ?? 'preserve';
-    } else if (tokens[open].text === '<' || tokens[open].text === '[' || tokens[open].text === '{') {
-      wrapping = preferences?.wrapCollections ?? 'preserve';
-    }
-    if (wrapping !== 'preserve' && (wrapping === 'always' || lineWidth(open, close) > maxLineLength)) {
-      wrappedOpen.add(open);
-      wrappedClose.add(close);
-      forcedBreaks.add(open + 1);
-      forcedBreaks.add(close);
-      let depth = 0;
-      for (let item = open + 1; item < close; item++) {
-        if (closing.has(tokens[item].text)) depth++;
-        else if (closers.has(tokens[item].text)) depth--;
-        else if ((tokens[item].text === ',' || tokens[item].text === ';') && depth === 0 && item + 1 < close) forcedBreaks.add(item + 1);
-      }
-    }
-  }
-  const indentAfter = new Set<number>();
-  const dedentBefore = new Set<number>();
-  for (const [open, close] of pairs) {
-    if (bodyOpen.has(open) || wrappedOpen.has(open) || /[\r\n]/.test(source.slice(tokens[open].span.end, tokens[close].span.start))) {
-      indentAfter.add(open);
-      dedentBefore.add(close);
-    }
-  }
   const breaks = new Set(plan.breaks);
   const eol = source.match(/\r\n|\r|\n/)?.[0] ?? '\n';
   const tabSize = Math.max(1, Math.min(32, options.tabSize));
   const indent = options.insertSpaces ? ' '.repeat(tabSize) : '\t';
-  const output: string[] = source.charCodeAt(0) === 0xfeff ? ['\uFEFF'] : [];
-  const tokenRanges = new Map<number, Span>();
-  let length = output[0]?.length ?? 0;
-  function emit(text: string): void {
-    output.push(text);
-    length += text.length;
-  }
-  let depth = 0;
-  for (const [index, token] of tokens.entries()) {
-    if (dedentBefore.has(index)) depth--;
-    const left = tokens[index - 1];
-    if (left) {
-      const gap = source.slice(left.span.end, token.span.start);
-      const newlines = gap.match(/\r\n|\r|\n/g)?.length ?? 0;
-      const wrap = breaks.has(token.span.start) || forcedBreaks.has(index) || bodyClose.has(index) || wrappedClose.has(index) ||
-        ((bodyOpen.has(index - 1) || wrappedOpen.has(index - 1)) && !token.comment);
-      if (newlines !== 0 || wrap) emit(eol.repeat(Math.min(2, Math.max(1, newlines))) + indent.repeat(depth));
-      else if (needsSpace(left, token, methodNames, source)) emit(' ');
+  const maxLineLength = preferences?.maxLineLength ?? 100;
+  const newlines = tokens.map((token, index) => index === 0 ? 0 :
+    Math.min(2, source.slice(tokens[index - 1].span.end, token.span.start).match(/\r\n|\r|\n/g)?.length ?? 0));
+  const spaces = tokens.map((token, index) => index > 0 && needsSpace(tokens[index - 1], token, methodNames, source));
+
+  function wrapPair(open: number, close: number): void {
+    wrapped.add(open);
+    forcedBreaks.add(open + 1);
+    forcedBreaks.add(close);
+    for (let item = open + 1; item < close; item++) {
+      if (tokens[item].comment) continue;
+      const nestedClose = pairs.get(item);
+      if (nestedClose !== undefined) item = nestedClose;
+      else if ((tokens[item].text === ',' || tokens[item].text === ';') && item + 1 < close) forcedBreaks.add(item + 1);
     }
-    tokenRanges.set(token.span.start, { start: length, end: length + token.text.length });
-    emit(token.text);
-    if (indentAfter.has(index)) depth++;
   }
-  if (tokens.length && (options.insertFinalNewline !== false || /[\r\n][ \t]*$/.test(source))) output.push(eol);
-  const result = output.join('');
+
+  for (const [open, close] of pairs) {
+    if (close <= open + 1 || bodyOpen.has(open)) continue;
+    const left = tokens[open - 1];
+    let wrapping = preferences?.wrapCollections;
+    if (tokens[open].text === '(') {
+      const parameters = left && (methodNames.has(left.span.end) || left.text === 'throws');
+      wrapping = parameters ? preferences?.wrapParameters : preferences?.wrapAnnotations;
+    }
+    if (wrapping === 'always') wrapPair(open, close);
+    if (wrapping === 'whenLong') whenLong.push([open, close]);
+  }
+
+  function layout() {
+    const lineBreaks = tokens.map((token, index) => index === 0 ? 0 : newlines[index] ||
+      Number(breaks.has(token.span.start) || forcedBreaks.has(index) || bodyClose.has(index) ||
+        (bodyOpen.has(index - 1) && !token.comment)));
+    const linesBefore: number[] = [];
+    let line = 0;
+    for (const [index, token] of tokens.entries()) {
+      line += lineBreaks[index];
+      linesBefore.push(line);
+      if (/[\r\n]/.test(token.text)) line++;
+    }
+    const indentAfter = new Set<number>();
+    const dedentBefore = new Set<number>();
+    for (const [open, close] of pairs) {
+      if (linesBefore[open] === linesBefore[close]) continue;
+      indentAfter.add(open);
+      dedentBefore.add(close);
+    }
+
+    const output: string[] = source.charCodeAt(0) === 0xfeff ? ['\uFEFF'] : [];
+    const tokenRanges = new Map<number, Span>();
+    const tokenLines: number[] = [];
+    const widths = [0];
+    let length = output[0]?.length ?? 0;
+    function emit(text: string): void {
+      output.push(text);
+      length += text.length;
+      if (!whenLong.length) return;
+      for (const [index, part] of text.split(/\r\n|\r|\n/).entries()) {
+        if (index > 0) widths.push(0);
+        const row = widths.length - 1;
+        if (part.includes('\t')) {
+          for (let index = 0; index < part.length; index++) {
+            widths[row] += part[index] === '\t' ? tabSize - widths[row] % tabSize : 1;
+          }
+        } else widths[row] += part.length;
+      }
+    }
+
+    let depth = 0;
+    for (const [index, token] of tokens.entries()) {
+      if (dedentBefore.has(index)) depth--;
+      const lineBreak = lineBreaks[index];
+      if (lineBreak) emit(eol.repeat(lineBreak) + indent.repeat(depth));
+      else if (spaces[index]) emit(' ');
+      tokenLines.push(widths.length - 1);
+      tokenRanges.set(token.span.start, { start: length, end: length + token.text.length });
+      emit(token.text);
+      if (indentAfter.has(index)) depth++;
+    }
+    if (tokens.length && (options.insertFinalNewline !== false || /[\r\n][ \t]*$/.test(source))) output.push(eol);
+    return { result: output.join(''), tokenRanges, tokenLines, widths };
+  }
+
+  // Each pass adds breaks only. Recheck widths after indentation and nested
+  // groups change so applying the formatter again produces no further edits.
+  let rendered = layout();
+  for (;;) {
+    const { tokenLines, widths } = rendered;
+    const overflowing = whenLong.filter(([open, close]) => !wrapped.has(open) &&
+      widths.slice(tokenLines[open], tokenLines[close] + 1).some((width) => width > maxLineLength));
+    if (!overflowing.length) break;
+    for (const [open, close] of overflowing) wrapPair(open, close);
+    rendered = layout();
+  }
+  const { result, tokenRanges } = rendered;
   return result !== source && planJson(result) !== 'null' ? { result, tokens, tokenRanges, units: plan.units } : null;
 }
 

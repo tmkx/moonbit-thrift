@@ -35,6 +35,7 @@ pub(all) struct Symbol {
   qualifier : String?
   qualifier_span : Span?
   value_span : Span?
+  deprecated : Bool?
   declared_type : ValueType?
   field_id : Int32?
   enum_value : Int32?

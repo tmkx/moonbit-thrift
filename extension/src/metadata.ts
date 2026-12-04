@@ -15,17 +15,12 @@ export function annotationTarget(analysis: DocumentAnalysis['analysis'], referen
   return target;
 }
 
-export function isDeprecated(source: DocumentAnalysis, symbol: CoreSymbol): boolean {
-  const trailingStart = Math.max(symbol.selection.end, ...symbol.children.map((child) => child.span.end));
-  return /(?:^|[,;(\s])deprecated(?:\s*=|[,;)\s]|$)/i.test(source.document.getText().slice(trailingStart, symbol.span.end));
-}
-
 export async function isDeprecatedResolved(
   source: DocumentAnalysis,
   symbol: CoreSymbol,
   resolver: ReferenceResolver,
 ): Promise<boolean> {
-  if (isDeprecated(source, symbol)) return true;
+  if (symbol.deprecated) return true;
   const scope = resolver.scope(source);
   for (const reference of source.analysis.references) {
     if (!reference.annotation || annotationTarget(source.analysis, reference) !== symbol) continue;

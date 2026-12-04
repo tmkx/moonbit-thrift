@@ -6,7 +6,6 @@ import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { selectionFor, type Analysis, type CoreSymbol, type ReferenceKind, type Span } from './core';
 import { documentKey, documentRange, type DocumentStore, type DocumentAnalysis } from './documents';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
-import { isDeprecated } from './metadata';
 import { isDeprecatedResolved } from './metadata';
 import type { ReferenceResolver } from './navigation';
 
@@ -109,7 +108,7 @@ function indexing(source: DocumentAnalysis): SymbolInformation[] {
   function add(symbol: CoreSymbol, containerName?: string): void {
     if (symbol.kind === 'include' || symbol.kind === 'package' || symbol.kind === 'namespace' || symbol.name === '<missing>') return;
     result.push({ name: symbol.name, kind: symbolKinds[symbol.kind], containerName,
-      tags: isDeprecated(source, symbol) ? [SymbolTag.Deprecated] : undefined,
+      tags: symbol.deprecated ? [SymbolTag.Deprecated] : undefined,
       location: { uri: document.uri, range: documentRange(document, symbol.selection) } });
     for (const child of symbol.children) add(child, containerName ? `${containerName}.${symbol.name}` : symbol.name);
   }
@@ -249,6 +248,7 @@ function updateWatched(state: WatchedIndex, store: DocumentStore): Promise<void>
 
 export class WorkspaceSymbols {
   private readonly index: SymbolIndex = new Map();
+  private readonly mappedIndexes = new Map<string, SymbolIndex>();
   private watched?: WatchedIndex;
 
   watch(folders?: readonly string[]): void {
@@ -306,39 +306,67 @@ export class WorkspaceSymbols {
   }
 
   async find(
-    query: string,
+    query: string | ReadonlySet<string>,
     folders: readonly string[],
     opened: Iterable<string>,
     store: DocumentStore,
     cancellation: CancellationToken,
-    resolver?: ReferenceResolver,
+    { resolver, prefix = false }: { resolver?: ReferenceResolver; prefix?: boolean } = {},
   ): Promise<SymbolInformation[]> {
     const watched = this.watched;
-    const index = watched?.index ?? this.index;
-    if (watched) {
+    const indexes: SymbolIndex[] = [];
+    const mapped = typeof query !== 'string';
+    if (watched && (!mapped || folders.some((uri) => isWorkspacePath(fileURLToPath(uri), watched.folders)))) {
       await updateWatched(watched, store);
+      indexes.push(watched.index);
+    }
+    if (mapped) {
+      for (const folder of folders) {
+        if (cancellation.isCancellationRequested) return [];
+        if (watched && isWorkspacePath(fileURLToPath(folder), watched.folders)) continue;
+        let index = this.mappedIndexes.get(folder);
+        if (!index) this.mappedIndexes.set(folder, index = new Map());
+        // The workspace watcher does not cover external directories. Refresh
+        // their inventory on demand and reuse entries with unchanged stamps.
+        await scan(index, [folder], store, cancellation);
+        indexes.push(index);
+      }
     } else {
-      await scan(index, folders, store, cancellation);
+      if (!watched) {
+        await scan(this.index, folders, store, cancellation);
+        indexes.push(this.index);
+      }
     }
     if (cancellation.isCancellationRequested || watched !== this.watched) return [];
 
     const open = new Map<string, SymbolInformation[]>();
+    const inScope = (uri: string) => !mapped || (uri.startsWith('file:') && isWorkspacePath(fileURLToPath(uri), folders));
     for (const uri of opened) {
+      if (!inScope(uri)) continue;
       const loaded = store.loadOpen(uri);
       if (loaded) open.set(documentKey(uri), indexing(loaded));
     }
     const result: SymbolInformation[] = [];
-    const needle = query.trim().toLowerCase();
+    const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
+    const dot = needle.lastIndexOf('.');
     const add = (symbols: SymbolInformation[]) => {
       for (const symbol of symbols) {
-        const dot = needle.lastIndexOf('.');
-        const found = dot >= 0 && symbol.containerName
+        const found = typeof query !== 'string' ? query.has(symbol.name)
+          : prefix ? symbol.name.toLowerCase().startsWith(needle)
+          : dot >= 0 && symbol.containerName
           ? matches(symbol.containerName.toLowerCase(), needle.slice(0, dot)) && matches(symbol.name.toLowerCase(), needle.slice(dot + 1))
           : matches(symbol.name.toLowerCase(), needle);
         if (found) result.push({ ...symbol });
       }
     };
-    for (const [uri, { symbols }] of index) if (!open.has(uri)) add(symbols);
+    const seen = new Set(open.keys());
+    for (const index of indexes) {
+      for (const [uri, { symbols }] of index) {
+        if (seen.has(uri) || !inScope(uri)) continue;
+        seen.add(uri);
+        add(symbols);
+      }
+    }
     for (const symbols of open.values()) add(symbols);
     result.sort((a, b) => a.name.localeCompare(b.name) || a.location.uri.localeCompare(b.location.uri));
     if (resolver) await Promise.all(result.map(async (information) => {
@@ -362,5 +390,6 @@ export class WorkspaceSymbols {
   clear(): void {
     this.watch();
     this.index.clear();
+    this.mappedIndexes.clear();
   }
 }

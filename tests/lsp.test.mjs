@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { watch } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -2947,18 +2948,20 @@ test('LSP refreshes unopened diagnostics for folder changes and newly created di
 
 test('LSP maps configured compiler output and generated symbols back to Thrift', { timeout: 15000 }, async (t) => {
   const root = await fixture(t, {
-    'idl/api.thrift': 'service Customer { void fetch() }',
-    'generated/CustomerService.java': 'class CustomerService {}',
+    'workspace/idl/api.thrift': 'service Customer { void fetch() }',
+    'workspace/generated/CustomerService.java': 'class CustomerService {}',
+    'external/api.thrift': 'struct SharedModel {}',
     'compiler.mjs': 'process.stderr.write(`${process.argv[2]}:1:9: warning: generated compiler warning\\n`); process.exitCode = 1;',
   });
-  const thrift = pathToFileURL(join(root, 'idl/api.thrift')).href;
-  const generated = pathToFileURL(join(root, 'generated/CustomerService.java')).href;
+  const thrift = pathToFileURL(join(root, 'workspace/idl/api.thrift')).href;
+  const generated = pathToFileURL(join(root, 'workspace/generated/CustomerService.java')).href;
   const configuration = {
     compiler: { path: process.execPath, arguments: [join(root, 'compiler.mjs'), '${file}'] },
-    generatedSources: { mappings: [{ generatedRoot: 'generated', thriftRoot: 'idl' }] },
+    generatedSources: { mappings: [{ generatedRoot: 'generated', thriftRoot: 'idl' }, { generatedRoot: 'generated', thriftRoot: join(root, 'external') }] },
   };
   const { connection, diagnostics } = await startServer(t, {
-    workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
+    workspaceFolders: [{ uri: pathToFileURL(join(root, 'workspace')).href, name: 'workspace' }],
+    initializationOptions: { workspaceFileEvents: true },
     capabilities: { workspace: { configuration: true } },
   }, ({ items }) => items.map(({ section }) => section === 'moonbitThrift.generatedSources' ? configuration.generatedSources : configuration));
   await open(connection, thrift, 'service Customer { void fetch() }');
@@ -2970,11 +2973,17 @@ test('LSP maps configured compiler output and generated symbols back to Thrift',
   assert.equal(locations.length, 1);
   assert.equal(locations[0].uri, thrift);
   const methodLocations = await connection.sendRequest('moonbitThrift/generatedDefinition', {
-    uri: pathToFileURL(join(root, 'generated/customer.go')).href, name: 'Customer_fetch_args',
+    uri: pathToFileURL(join(root, 'workspace/generated/customer.go')).href, name: 'Customer_fetch_args',
   });
   assert.equal(methodLocations.length, 1);
   assert.equal(methodLocations[0].uri, thrift);
   assert.equal(methodLocations[0].range.start.character, 'service Customer { void '.length);
+  const generatedDefinition = (name) => connection.sendRequest('moonbitThrift/generatedDefinition', { uri: generated, name });
+  const external = join(root, 'external/api.thrift');
+  assert.equal((await generatedDefinition('SharedModel'))[0]?.uri, pathToFileURL(external).href);
+  await writeFile(external, 'struct UpdatedModel {}');
+  assert.deepEqual(await generatedDefinition('SharedModel'), []);
+  assert.equal((await generatedDefinition('UpdatedModel'))[0]?.uri, pathToFileURL(external).href);
 });
 
 test('workspace validation excludes open Thrift files outside configured folders', { timeout: 15000 }, async (t) => {
@@ -3016,7 +3025,7 @@ test('compiler runs cancel stale saves, clear failed results, and accept JSON di
   compiler = { path: process.execPath, arguments: [join(root, 'json.mjs'), '${file}'], outputFormat: 'json' };
   await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
   const result = await connection.sendRequest('moonbitThrift/runCompiler', { uri });
-  assert.deepEqual(result, { files: 1, diagnostics: 1, configured: true });
+  assert.deepEqual(result, { files: 1, diagnosedFiles: 1, diagnostics: 1, configured: true });
   await diagnostics((item) => item.uri === uri && item.diagnostics.some(({ message }) => message === 'json result'));
 
   compiler = {
@@ -3034,6 +3043,51 @@ test('compiler runs cancel stale saves, clear failed results, and accept JSON di
   compiler = undefined;
   await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
   await cleared;
+});
+
+test('compiler workspace deduplicates disk diagnostics and reports unlocated failures', { timeout: 15000 }, async (t) => {
+  const root = await fixture(t, { 'first.thrift': 'struct First {}', 'shared.thrift': 'struct Shared {}' });
+  const uri = pathToFileURL(join(root, 'shared.thrift')).href;
+  const first = pathToFileURL(join(root, 'first.thrift')).href;
+  let compiler = {
+    path: process.execPath,
+    arguments: ['-e', 'process.stderr.write(process.argv[1] + ":1:1: warning: shared warning\\n")', join(root, 'shared.thrift')],
+  };
+  const { connection, diagnostics, nextDiagnostics, published } = await startServer(t, {
+    rootUri: pathToFileURL(root).href, capabilities: { workspace: { configuration: true } },
+  }, ({ items }) => items.map(() => ({ compiler })));
+  const validate = () => connection.sendRequest('moonbitThrift/validateWorkspaceWithCompiler', {});
+  assert.deepEqual(await validate(), { files: 2, diagnosedFiles: 1, diagnostics: 1, configured: true });
+  assert.deepEqual(published.filter((item) => item.uri === uri).at(-1).diagnostics.map(({ message }) => message), ['shared warning']);
+
+  await open(connection, uri, 'struct Shared {}');
+  const opened = await diagnostics((item) => item.uri === uri && item.version === 1);
+  assert.deepEqual(opened.diagnostics.map(({ message }) => message), ['shared warning']);
+  const cleared = nextDiagnostics((item) => item.uri === uri && item.version === 2 && !item.diagnostics.length);
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: 'struct Edited {}' }] });
+  await cleared;
+  assert.deepEqual(await validate(), { files: 2, diagnosedFiles: 0, diagnostics: 0, configured: true });
+
+  compiler.arguments = ['-e', 'process.stderr.write("configuration is invalid"); process.exitCode = 1;'];
+  const failed = await connection.sendRequest('moonbitThrift/runCompiler', { uri: first });
+  assert.match(failed.failed, /exited with code 1[^]*configuration is invalid/);
+  assert.equal(failed.diagnostics, 0);
+
+  await open(connection, first, 'struct First {}');
+  await diagnostics((item) => item.uri === first && item.version === 1);
+  compiler.arguments = ['-e', [
+    "require('node:fs').writeFileSync(process.argv[1], '')",
+    'setTimeout(() => process.stderr.write(process.argv[2] + ":1:1: warning: old saved version\\n"), 1000)',
+  ].join(';'), join(root, 'started'), join(root, 'first.thrift')];
+  const watcher = watch(root, { persistent: false });
+  t.after(() => watcher.close());
+  const started = once(watcher, 'change');
+  const running = connection.sendRequest('moonbitThrift/runCompiler', { uri: first });
+  assert.equal((await started)[1], 'started');
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri: first, version: 2 }, contentChanges: [{ text: 'struct NewVersion {}' }] });
+  assert.equal((await running).cancelled, true);
+  await diagnostics((item) => item.uri === first && item.version === 2);
+  assert.ok(!published.some((item) => item.uri === first && item.diagnostics.some(({ message }) => message === 'old saved version')));
 });
 
 test('dialect profiles validate packages, field policies, enum qualification, and thriftgo namespaces', { timeout: 15000 }, async (t) => {
@@ -3056,6 +3110,11 @@ test('dialect profiles validate packages, field policies, enum qualification, an
   const missing = 'untitled:missing-package';
   await open(strict.connection, missing, 'struct MissingPackage {}');
   assert.ok((await strict.diagnostics((item) => item.uri === missing)).diagnostics.some(({ code }) => code === 'missing-package'));
+  for (const [index, [name, invalid]] of [['example.com/_private', false], ['example.com/Upper.Name', true], ['ex-ample.com/path', true]].entries()) {
+    const uri = `untitled:package-${index}`;
+    await open(strict.connection, uri, `package "${name}"\nstruct Item {}`);
+    assert.equal((await strict.diagnostics((item) => item.uri === uri)).diagnostics.some(({ code }) => code === 'invalid-package'), invalid);
+  }
 
   const thriftgo = await startServer(t, { capabilities: { workspace: { configuration: true } } },
     ({ items }) => items.map(() => ({ dialect: 'thriftgo' })));
@@ -3068,11 +3127,18 @@ test('dialect profiles validate packages, field policies, enum qualification, an
 });
 
 test('deprecated metadata resolves the canonical annotation and reaches auto-import completion', { timeout: 15000 }, async (t) => {
+  const fakeSource = [
+    'include "fake.thrift"',
+    '@fake.Deprecated struct NotOld {}',
+    'const string Literal = " deprecated "',
+    'struct Note {} (note = " deprecated ")',
+    'struct Legacy {} (deprecated = "Use another type")',
+  ].join('\n');
   const root = await fixture(t, {
     'scope.thrift': 'package "facebook.com/thrift/annotation"\nstruct Deprecated {}',
     'annotations.thrift': 'package "example.dev/annotations"\ninclude "scope.thrift"\n@scope.Deprecated struct Old {}',
     'fake.thrift': 'package "evil.example/annotations"\nstruct Deprecated {}',
-    'fake-use.thrift': 'include "fake.thrift"\n@fake.Deprecated struct NotOld {}',
+    'fake-use.thrift': fakeSource,
     'auto.thrift': 'struct Auto { 1: Ol value }',
   });
   const fake = pathToFileURL(join(root, 'fake-use.thrift')).href;
@@ -3081,10 +3147,10 @@ test('deprecated metadata resolves the canonical annotation and reaches auto-imp
     workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
     capabilities: { workspace: { configuration: true } },
   }, ({ items }) => items.map(() => ({})));
-  await open(connection, fake, 'include "fake.thrift"\n@fake.Deprecated struct NotOld {}');
+  await open(connection, fake, fakeSource);
   await diagnostics((item) => item.uri === fake);
   const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri: fake } });
-  assert.equal(symbols.find(({ name }) => name === 'NotOld').tags, undefined);
+  assert.deepEqual(symbols.filter(({ tags }) => tags?.includes(1)).map(({ name }) => name), ['Legacy']);
   const workspace = await connection.sendRequest('workspace/symbol', { query: 'NotOld' });
   assert.equal(workspace.find(({ name }) => name === 'NotOld').tags, undefined);
 
@@ -3099,7 +3165,12 @@ test('formatter wraps full long signatures, type arguments, and structured annot
   const source = [
     '@meta.Info{owner = "a very long owner name", reason = "a very long reason"} struct Annotated {}',
     'typedef map<string, list<VeryLongElementType>> LongIndex',
-    'service VeryLongServiceName { void veryLongMethodName(1: i32 x) }',
+    'service Api {',
+    'void longMethodName(1: string variable)',
+    '}',
+    'struct Record {',
+    '  1: map<string, i32> veryLongNameForAFieldThatOverflows',
+    '}',
   ].join('\n');
   const uri = 'untitled:format-wraps';
   const { connection } = await startServer(t, { capabilities: { workspace: { configuration: true } } },
@@ -3107,11 +3178,15 @@ test('formatter wraps full long signatures, type arguments, and structured annot
       maxLineLength: 40, wrapParameters: 'whenLong', wrapCollections: 'whenLong', wrapAnnotations: 'whenLong',
     } })));
   await open(connection, uri, source);
-  const edits = await connection.sendRequest('textDocument/formatting', {
-    textDocument: { uri }, options: { insertSpaces: true, tabSize: 2 },
+  const format = () => connection.sendRequest('textDocument/formatting', {
+    textDocument: { uri }, options: { insertSpaces: false, tabSize: 4 },
   });
+  const edits = await format();
   const formatted = TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, source), edits);
   assert.ok(formatted.includes('@meta.Info{\n'));
   assert.ok(formatted.includes('map<\n'));
-  assert.ok(formatted.includes('veryLongMethodName(\n'));
+  assert.ok(formatted.includes('longMethodName(\n'));
+  assert.ok(formatted.includes('1: map<\n'));
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: formatted }] });
+  assert.deepEqual(await format(), []);
 });

@@ -39,6 +39,7 @@ export interface CoreSymbol {
   qualifier?: string | null;
   qualifier_span?: Span | null;
   value_span?: Span | null;
+  deprecated?: boolean | null;
   declared_type?: ValueType | null;
   field_id?: number | null;
   enum_value?: number | null;

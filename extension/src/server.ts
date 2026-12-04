@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extname, resolve } from 'node:path';
 import {
@@ -40,7 +41,7 @@ import { semanticTokenModifiers, semanticTokenTypes, semanticTokens, inlayHints 
 import { ServiceHierarchy } from './service-hierarchy';
 import { documentSelectionRanges, documentSymbols, WorkspaceSymbols } from './workspace-symbols';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
-import { compile, type CompilerConfiguration } from './compiler';
+import { compile, mergeCompilerDiagnostics, type CompilerConfiguration } from './compiler';
 
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
@@ -52,14 +53,15 @@ const languageDiagnostics = new Map<string, Diagnostic[]>();
 const compilerDiagnostics = new Map<string, Diagnostic[]>();
 const compilerRuns = new Map<string, Map<string, Diagnostic[]>>();
 const compilerRunConfigurations = new Map<string, string>();
+const justOpened = new WeakSet<TextDocument>();
+const compilerOpenChecks = new WeakMap<TextDocument, Promise<void>>();
 interface CompilerTask {
-  generation: number;
+  invalidatedTargets: Set<string>;
   cancellation: CancellationTokenSource;
   parentSubscription?: { dispose(): void };
   configuration?: string;
 }
 const compilerTasks = new Map<string, CompilerTask>();
-let compilerGeneration = 0;
 let workspaceDiagnosticsEnabled = false;
 let workspaceDiagnosticsRefresh: CancellationTokenSource | undefined;
 const dependencies = new IncludeDependencies(scheduleDiagnostics);
@@ -276,6 +278,9 @@ async function publishDiagnostics(document: TextDocument, cancellation: Cancella
     dependencies.watch(document.uri, uri);
   });
   try {
+    const compilerCheck = compilerOpenChecks.get(document);
+    if (compilerCheck) await compilerCheck;
+    if (!current()) return 0;
     const analysis = store.analyze(document);
     const settings = supportsConfiguration
       ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift' })
@@ -295,7 +300,7 @@ async function publishDiagnostics(document: TextDocument, cancellation: Cancella
       }));
     languageDiagnostics.set(document.uri, diagnostics);
     void connection.sendDiagnostics({ uri: document.uri, version: opened ? version : undefined,
-      diagnostics: [...diagnostics, ...(compilerDiagnostics.get(document.uri) ?? [])] });
+      diagnostics: [...diagnostics, ...(compilerDiagnostics.get(documentKey(document.uri)) ?? [])] });
     return analysis.diagnostics.length + semantic.length;
   } catch (error) {
     if (!current()) return 0;
@@ -310,7 +315,7 @@ async function publishDiagnostics(document: TextDocument, cancellation: Cancella
       }];
     languageDiagnostics.set(document.uri, diagnostics);
     void connection.sendDiagnostics({ uri: document.uri, version: opened ? version : undefined,
-      diagnostics: [...diagnostics, ...(compilerDiagnostics.get(document.uri) ?? [])] });
+      diagnostics: [...diagnostics, ...(compilerDiagnostics.get(documentKey(document.uri)) ?? [])] });
     return 1;
   }
 }
@@ -322,10 +327,28 @@ function isWorkspaceThriftUri(uri: string): boolean {
 }
 
 documents.onDidOpen(({ document }) => {
-  openFiles.set(documentKey(document.uri), document.uri);
+  const uri = documentKey(document.uri);
+  openFiles.set(uri, document.uri);
+  justOpened.add(document);
+  if (compilerDiagnostics.has(uri)) {
+    const version = document.version;
+    compilerOpenChecks.set(document, matchesCompilerInput(document, uri).then((matches) => {
+      compilerOpenChecks.delete(document);
+      if (matches || documents.get(document.uri) !== document || document.version !== version) return;
+      clearCompilerRun(uri);
+      clearCompilerTarget(uri);
+    }));
+  }
   if (workspaceDiagnosticsEnabled && isWorkspaceThriftUri(document.uri)) workspaceDiagnosticUris.add(document.uri);
 });
 documents.onDidChangeContent(({ document }) => {
+  languageDiagnostics.delete(document.uri);
+  // TextDocuments emits a content event for both didOpen and didChange.
+  if (!justOpened.delete(document)) {
+    const uri = documentKey(document.uri);
+    clearCompilerRun(uri);
+    clearCompilerTarget(uri);
+  }
   scheduleDiagnostics(document.uri);
   dependencies.changed(document.uri);
 });
@@ -339,69 +362,90 @@ documents.onDidClose(({ document }) => {
   if (workspaceDiagnosticUris.has(document.uri)) scheduleDiagnostics(document.uri);
   else {
     languageDiagnostics.delete(document.uri);
-    void connection.sendDiagnostics({ uri: document.uri, diagnostics: compilerDiagnostics.get(document.uri) ?? [] });
+    void connection.sendDiagnostics({ uri: document.uri, diagnostics: compilerDiagnostics.get(documentKey(document.uri)) ?? [] });
   }
 });
 
 documents.onDidSave(({ document }) => {
-  void runCompiler(document);
+  void runCompiler(document.uri);
 });
 
-interface CompilerRunResult { files: number; diagnostics: number; configured: boolean; failed?: string }
-
-async function runCompiler(document: TextDocument, parent?: CancellationToken): Promise<CompilerRunResult> {
-  const generation = ++compilerGeneration;
-  const previousTask = compilerTasks.get(document.uri);
-  previousTask?.cancellation.cancel();
-  previousTask?.cancellation.dispose();
-  previousTask?.parentSubscription?.dispose();
-  const cancellation = new CancellationTokenSource();
-  const parentSubscription = parent?.onCancellationRequested(() => cancellation.cancel());
-  const task: CompilerTask = { generation, cancellation, parentSubscription };
-  compilerTasks.set(document.uri, task);
-  const current = () => compilerTasks.get(document.uri)?.generation === generation && !cancellation.token.isCancellationRequested;
-  const settings = supportsConfiguration
-    ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift' })
-    : undefined;
-  if (!current()) return finishCompilerTask(document.uri, task, { files: 0, diagnostics: 0, configured: false });
-  const configuration = supportsConfiguration ? compilerConfiguration(settings) : initialCompiler;
-  task.configuration = compilerConfigurationKey(configuration);
-  if (!document.uri.startsWith('file:')) return finishCompilerTask(document.uri, task, { files: 0, diagnostics: 0, configured: false });
-  const previous = compilerRuns.get(document.uri) ?? new Map();
-  if (!configuration) {
-    compilerRuns.delete(document.uri);
-    compilerRunConfigurations.delete(document.uri);
-    refreshCompilerDiagnostics(new Set(previous.keys()));
-    return finishCompilerTask(document.uri, task, { files: 0, diagnostics: 0, configured: false });
-  }
-  const folder = workspaceFolders.find((uri) => uri.startsWith('file:') && isWorkspacePath(fileURLToPath(document.uri), [uri]));
-  const workspace = folder ? fileURLToPath(folder) : fileURLToPath(new URL('.', document.uri));
-  try {
-    const result = await compile(document, configuration, workspace, cancellation.token);
-    if (!current()) return finishCompilerTask(document.uri, task, { files: 0, diagnostics: 0, configured: true });
-    compilerRuns.set(document.uri, result);
-    compilerRunConfigurations.set(document.uri, compilerConfigurationKey(configuration));
-    refreshCompilerDiagnostics(new Set([...previous.keys(), ...result.keys()]));
-    return finishCompilerTask(document.uri, task, {
-      files: result.size, diagnostics: [...result.values()].reduce((sum, entries) => sum + entries.length, 0), configured: true,
-    });
-  } catch (error) {
-    if (!current()) return finishCompilerTask(document.uri, task, { files: 0, diagnostics: 0, configured: true });
-    compilerRuns.delete(document.uri);
-    compilerRunConfigurations.delete(document.uri);
-    refreshCompilerDiagnostics(new Set(previous.keys()));
-    connection.console.warn(`Failed to run the configured Thrift compiler: ${String(error)}`);
-    return finishCompilerTask(document.uri, task, {
-      files: 0, diagnostics: 0, configured: true, failed: String(error),
-    });
-  }
+interface CompilerAttempt {
+  files: number;
+  configured: boolean;
+  entries?: Map<string, Diagnostic[]>;
+  failed?: string;
+  cancelled?: boolean;
 }
 
-function finishCompilerTask(uri: string, task: CompilerTask, result: CompilerRunResult): CompilerRunResult {
-  if (compilerTasks.get(uri) === task) compilerTasks.delete(uri);
-  task.parentSubscription?.dispose();
-  task.cancellation.dispose();
-  return result;
+function compilerSummary({ files, configured, entries, failed, cancelled }: CompilerAttempt) {
+  return { files, configured, diagnosedFiles: entries?.size ?? 0,
+    diagnostics: entries ? [...entries.values()].reduce((sum, items) => sum + items.length, 0) : 0, failed, cancelled };
+}
+
+async function matchesCompilerInput(document: TextDocument, uri: string): Promise<boolean> {
+  const saved = await readFile(fileURLToPath(uri), 'utf8').catch(() => undefined);
+  const text = document.getText();
+  return saved === text || (saved?.charCodeAt(0) === 0xfeff && saved.slice(1) === text);
+}
+
+async function runCompiler(resource: string, parent?: CancellationToken): Promise<CompilerAttempt> {
+  if (!resource.startsWith('file:') || parent?.isCancellationRequested) return { files: 0, configured: false };
+  const uri = documentKey(resource);
+  const previousTask = compilerTasks.get(uri);
+  previousTask?.cancellation.cancel();
+  const cancellation = new CancellationTokenSource();
+  const parentSubscription = parent?.onCancellationRequested(() => cancellation.cancel());
+  const task: CompilerTask = { invalidatedTargets: new Set(), cancellation, parentSubscription };
+  compilerTasks.set(uri, task);
+  const current = () => compilerTasks.get(uri) === task && !cancellation.token.isCancellationRequested;
+  let files = 0;
+  try {
+    const settings = supportsConfiguration
+      ? await connection.workspace.getConfiguration({ scopeUri: resource, section: 'moonbitThrift' })
+      : undefined;
+    if (!current()) return { files, configured: false, cancelled: true };
+    const configuration = supportsConfiguration ? compilerConfiguration(settings) : initialCompiler;
+    if (!configuration) {
+      clearCompilerResult(uri);
+      return { files, configured: false };
+    }
+    task.configuration = compilerConfigurationKey(configuration);
+    const path = fileURLToPath(uri);
+    const folder = workspaceFolders.find((folder) => isWorkspacePath(path, [folder]));
+    const workspace = folder ? fileURLToPath(folder) : fileURLToPath(new URL('.', uri));
+    files = 1;
+    const result = await compile(uri, configuration, workspace, cancellation.token);
+    if (!current()) return { files, configured: true, cancelled: true };
+
+    // Compiler ranges refer to disk content. Check opened targets, including
+    // included files, and invalidate any targets edited while this run was active.
+    const entries = new Map<string, Diagnostic[]>();
+    for (const [target, diagnostics] of result) {
+      if (!current()) return { files, configured: true, cancelled: true };
+      if (task.invalidatedTargets.has(target)) continue;
+      const document = documents.get(openFiles.get(target) ?? target);
+      if (document && !await matchesCompilerInput(document, target)) continue;
+      mergeCompilerDiagnostics(entries, target, diagnostics);
+    }
+    if (!current()) return { files, configured: true, cancelled: true };
+    for (const target of task.invalidatedTargets) entries.delete(target);
+    const previous = compilerRuns.get(uri);
+    compilerRuns.set(uri, entries);
+    compilerRunConfigurations.set(uri, task.configuration);
+    refreshCompilerDiagnostics(new Set([...(previous?.keys() ?? []), ...entries.keys()]));
+    return { files, configured: true, entries };
+  } catch (error) {
+    if (!current()) return { files, configured: true, cancelled: true };
+    clearCompilerResult(uri);
+    const failed = `${fileURLToPath(uri)}\n${error instanceof Error ? error.message : String(error)}`;
+    connection.console.warn(`Failed to run the configured Thrift compiler: ${failed}`);
+    return { files, configured: true, failed };
+  } finally {
+    if (compilerTasks.get(uri) === task) compilerTasks.delete(uri);
+    parentSubscription?.dispose();
+    cancellation.dispose();
+  }
 }
 
 function clearCompilerRun(uri: string): void {
@@ -422,6 +466,7 @@ function clearCompilerResult(uri: string): void {
 }
 
 function clearCompilerTarget(uri: string): void {
+  for (const task of compilerTasks.values()) task.invalidatedTargets.add(uri);
   let changed = compilerDiagnostics.has(uri);
   for (const run of compilerRuns.values()) changed = run.delete(uri) || changed;
   if (changed) refreshCompilerDiagnostics(new Set([uri]));
@@ -455,11 +500,19 @@ function clearCompilerDiagnostics(): void {
 
 function refreshCompilerDiagnostics(uris: ReadonlySet<string>): void {
   for (const uri of uris) {
-    const diagnostics = [...compilerRuns.values()].flatMap((run) => run.get(uri) ?? []);
-    if (diagnostics.length) compilerDiagnostics.set(uri, diagnostics);
+    const merged = new Map<string, Diagnostic[]>();
+    for (const run of compilerRuns.values()) {
+      const entries = run.get(uri);
+      if (entries) mergeCompilerDiagnostics(merged, uri, entries);
+    }
+    const diagnostics = merged.get(uri);
+    if (diagnostics) compilerDiagnostics.set(uri, diagnostics);
     else compilerDiagnostics.delete(uri);
-    void connection.sendDiagnostics({ uri, version: documents.get(uri)?.version,
-      diagnostics: [...(languageDiagnostics.get(uri) ?? []), ...diagnostics] });
+    const resource = openFiles.get(uri) ?? uri;
+    const document = documents.get(resource);
+    if (document && compilerOpenChecks.has(document)) continue;
+    void connection.sendDiagnostics({ uri: resource, version: document?.version,
+      diagnostics: [...(languageDiagnostics.get(resource) ?? []), ...(diagnostics ?? [])] });
   }
 }
 
@@ -472,8 +525,9 @@ connection.onDidChangeWatchedFiles(({ changes }) => {
       continue;
     }
     if (change.type === FileChangeType.Deleted) {
-      clearCompilerRun(change.uri);
-      clearCompilerTarget(change.uri);
+      const uri = documentKey(change.uri);
+      clearCompilerRun(uri);
+      clearCompilerTarget(uri);
     }
     if (change.type === FileChangeType.Deleted && workspaceDiagnosticUris.delete(change.uri)) {
       clearPending(change.uri);
@@ -510,30 +564,25 @@ connection.onRequest('moonbitThrift/validateWorkspace', async (_params, cancella
   return { files: files.length, diagnostics };
 });
 
-connection.onRequest('moonbitThrift/runCompiler', async ({ uri }: { uri: string }, cancellation): Promise<CompilerRunResult> => {
-  const document = documents.get(uri) ?? (await store.loadDisk(uri))?.document;
-  return document ? runCompiler(document, cancellation) : { files: 0, diagnostics: 0, configured: false };
-});
+connection.onRequest('moonbitThrift/runCompiler', async ({ uri }: { uri: string }, cancellation) =>
+  compilerSummary(await runCompiler(uri, cancellation)));
 
-connection.onRequest('moonbitThrift/validateWorkspaceWithCompiler', async (_params, cancellation): Promise<CompilerRunResult> => {
+connection.onRequest('moonbitThrift/validateWorkspaceWithCompiler', async (_params, cancellation) => {
   const files = (await workspaceThriftFiles(workspaceFolders, documents.keys(), cancellation)).filter(isWorkspaceThriftUri);
-  let diagnostics = 0;
-  let diagnosedFiles = 0;
+  const entries = new Map<string, Diagnostic[]>();
+  let compiledFiles = 0;
   let configured = false;
   const failures: string[] = [];
   for (let index = 0; index < files.length && !cancellation.isCancellationRequested; index += 4) {
-    const results = await Promise.all(files.slice(index, index + 4).map(async (uri) => {
-      const document = documents.get(uri) ?? (await store.loadDisk(uri))?.document;
-      return document ? runCompiler(document, cancellation) : { files: 0, diagnostics: 0, configured: false } as CompilerRunResult;
-    }));
+    const results = await Promise.all(files.slice(index, index + 4).map((uri) => runCompiler(uri, cancellation)));
     for (const result of results) {
-      diagnostics += result.diagnostics;
-      diagnosedFiles += result.files;
+      compiledFiles += result.files;
       configured ||= result.configured;
       if (result.failed) failures.push(result.failed);
+      for (const [uri, diagnostics] of result.entries ?? []) mergeCompilerDiagnostics(entries, uri, diagnostics);
     }
   }
-  return { files: diagnosedFiles, diagnostics, configured, failed: failures[0] };
+  return compilerSummary({ files: compiledFiles, configured, entries, failed: failures.length ? failures.join('\n\n') : undefined });
 });
 
 connection.onRequest('moonbitThrift/organizeIncludes', async ({ uri }: { uri: string }, cancellation) => {
@@ -557,7 +606,7 @@ documents.onWillSaveWaitUntil(async ({ document }, cancellation) => {
 
 connection.onWorkspaceSymbol(({ query }, cancellation) => {
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
-  return workspaceSymbols.find(query, workspaceFolders, documents.keys(), store, cancellation, resolver);
+  return workspaceSymbols.find(query, workspaceFolders, documents.keys(), store, cancellation, { resolver });
 });
 
 type GeneratedLanguage = 'auto' | 'java' | 'go' | 'cpp' | 'python';
@@ -623,11 +672,13 @@ connection.onRequest('moonbitThrift/generatedDefinition', async ({ uri, name }: 
     });
   }
   if (!roots.length) return [];
+  const lookups = roots.map((root) => ({ ...root, candidates: generatedCandidates(name, root.language) }));
+  const symbols = await workspaceSymbols.find(new Set(lookups.flatMap(({ candidates }) => candidates.map(({ name }) => name))),
+    [...new Set(roots.map((root) => root.uri))], documents.keys(), store, cancellation);
   const result: Location[] = [];
   const seen = new Set<string>();
-  for (const root of roots) {
-    for (const candidate of generatedCandidates(name, root.language)) {
-      const symbols = await workspaceSymbols.find(candidate.name, [root.uri], documents.keys(), store, cancellation);
+  for (const root of lookups) {
+    for (const candidate of root.candidates) {
       for (const symbol of symbols) {
         if (!symbol.location.uri.startsWith('file:') || !isWorkspacePath(fileURLToPath(symbol.location.uri), [root.uri]) ||
             symbol.name !== candidate.name || (candidate.topLevel && symbol.containerName !== undefined) ||

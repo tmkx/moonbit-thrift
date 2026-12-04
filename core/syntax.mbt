@@ -83,6 +83,7 @@ pub(all) struct SyntaxNode {
   qualifier : String?
   qualifier_span : Span?
   value_span : Span?
+  deprecated : Bool?
   field_id : Int32?
   enum_value : Int32?
   implicit_value : Bool?
@@ -120,6 +121,7 @@ fn SyntaxNode::to_symbol(self : SyntaxNode) -> Symbol {
     qualifier: self.qualifier,
     qualifier_span: self.qualifier_span,
     value_span: self.value_span,
+    deprecated: self.deprecated,
     field_id: self.field_id,
     enum_value: self.enum_value,
     implicit_value: self.implicit_value,
