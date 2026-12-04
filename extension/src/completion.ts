@@ -79,8 +79,10 @@ async function qualifiedEnumName(
   const scope = resolver.scope(source);
   if (await resolver.sameScope(scope, target.scope)) return { name: target.symbol.name };
   for (const prefix of scope.includesByPrefix.keys()) {
+    const name = `${prefix}.${target.symbol.name}`;
+    if (scope.includePrefixFor(`${name}.`) !== prefix) continue;
     const included = await resolver.prefixTarget(scope, prefix);
-    if (typeof included !== 'string' && await resolver.sameScope(included, target.scope)) return { name: `${prefix}.${target.symbol.name}` };
+    if (typeof included !== 'string' && await resolver.sameScope(included, target.scope)) return { name };
   }
   const uri = target.scope.document.uri;
   if (!source.document.uri.startsWith('file:') || !uri.startsWith('file:')) return;
@@ -207,12 +209,13 @@ export async function complete(
   }
 
   async function addSymbols(target: ReferenceScope, qualifier = ''): Promise<void> {
+    const includePrefix = qualifier.slice(0, -1);
     for (const entry of referenceEntries(target.analysis.symbols)) {
       if (cancellation.isCancellationRequested) return;
       const kind = symbolKinds[entry.symbol.kind];
       if (kind === undefined || entry.kind !== queryKind || (!qualifier && entry.name === query.exclude)) continue;
       const label = qualifier + entry.name;
-      if (!accepts(label) || (qualifier && scope.find(entry.kind, label))) continue;
+      if (!accepts(label) || (qualifier && (scope.find(entry.kind, label) || scope.includePrefixFor(label) !== includePrefix))) continue;
       if (query.kind === 'annotation') {
         const declaration = await resolver.underlyingDeclaration({ scope: target, symbol: entry.symbol, span: entry.symbol.selection });
         if (typeof declaration === 'string' || !isRecord(declaration.symbol)) continue;

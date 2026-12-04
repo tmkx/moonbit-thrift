@@ -185,9 +185,12 @@ export async function quickFixes(
     const suggest = async (target: ReferenceScope, qualifier = ''): Promise<void> => {
       const imported = target === createIn ? ref.imported : undefined;
       const prefix = imported ? ref.name.slice(0, -imported.name.length) : qualifier;
+      const includePrefix = prefix.slice(0, -1);
       const names: string[] = [];
       for (const entry of referenceEntries(target.analysis.symbols)) {
-        if (entry.kind !== ref.kind || (prefix && scope.find(entry.kind, prefix + entry.name))) continue;
+        if (entry.kind !== ref.kind) continue;
+        const qualified = prefix + entry.name;
+        if (prefix && (scope.find(entry.kind, qualified) || scope.includePrefixFor(qualified) !== includePrefix)) continue;
         if (await canUse(target, entry.symbol)) names.push(entry.name);
       }
       const replacement = closestName(name, names);

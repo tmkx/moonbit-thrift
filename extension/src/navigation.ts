@@ -290,6 +290,14 @@ export class ReferenceScope implements DocumentAnalysis {
     return this.includeGroups;
   }
 
+  includePrefixFor(name: string): string | undefined {
+    // Match the parser's longest-prefix rule for names proposed by editor features.
+    for (let dot = name.lastIndexOf('.'); dot > 0; dot = name.lastIndexOf('.', dot - 1)) {
+      const prefix = name.slice(0, dot);
+      if (this.includesByPrefix.has(prefix)) return prefix;
+    }
+  }
+
   typeReference(name: string): CoreReference | undefined {
     this.typeReferences ??= new Map(this.analysis.references.filter((ref) => ref.kind === 'type').map((ref) => [ref.name, ref]));
     return this.typeReferences.get(name);

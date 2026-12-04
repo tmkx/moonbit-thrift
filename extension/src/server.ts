@@ -87,7 +87,7 @@ const compilerReportDependencies = new IncludeDependencies((_uri, target) => {
   void invalidateCompilerDiskChange(target);
 });
 let workspaceDiagnosticsEnabled = false;
-let activeValidation: { uris: Set<string>; cancellation: CancellationTokenSource } | undefined;
+let activeValidation: { uris: Set<string>; cancellation: CancellationTokenSource; reconcileDirectories: boolean } | undefined;
 let workspaceDiagnosticsRefresh: CancellationTokenSource | undefined;
 const dependencies = new IncludeDependencies((uri) => {
   scheduleDiagnostics(uri);
@@ -881,7 +881,8 @@ connection.onDidChangeWatchedFiles(async ({ changes }) => {
   }
   if (directories.some(Boolean)) {
     scheduleCodeLensRefresh();
-    if (workspaceDiagnosticsEnabled) void reconcileWorkspaceDiagnostics();
+    if (activeValidation) activeValidation.reconcileDirectories = true;
+    else if (workspaceDiagnosticsEnabled) void reconcileWorkspaceDiagnostics();
   }
 });
 
@@ -899,6 +900,7 @@ function cancelWorkspaceValidation(): void {
     dependencies.keep(uri, new Set());
     if (languageDiagnostics.delete(uri)) void connection.sendDiagnostics({ uri, diagnostics: compilerDiagnostics.get(documentKey(uri)) ?? [] });
   }
+  if (validation.reconcileDirectories && workspaceDiagnosticsEnabled) void reconcileWorkspaceDiagnostics();
 }
 
 connection.onRequest('moonbitThrift/validateWorkspace', async (_params, parent) => {
@@ -908,7 +910,7 @@ connection.onRequest('moonbitThrift/validateWorkspace', async (_params, parent) 
   const cancellation = new CancellationTokenSource();
   const found = new Set<string>();
   const settingsFor = cachedDiagnosticSettings();
-  const validation = activeValidation = { uris: found, cancellation };
+  const validation = activeValidation = { uris: found, cancellation, reconcileDirectories: false };
   const subscription = parent.onCancellationRequested(() => {
     if (activeValidation === validation) cancelWorkspaceValidation();
   });
@@ -927,6 +929,7 @@ connection.onRequest('moonbitThrift/validateWorkspace', async (_params, parent) 
     workspaceDiagnosticsEnabled = true;
     for (const uri of workspaceDiagnosticUris) if (!found.has(uri)) clearWorkspaceDiagnostics(uri);
     for (const uri of found) workspaceDiagnosticUris.add(uri);
+    if (validation.reconcileDirectories) void reconcileWorkspaceDiagnostics();
     return { files: files.length, diagnostics };
   } finally {
     if (activeValidation === validation) cancelWorkspaceValidation();

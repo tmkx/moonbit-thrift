@@ -1036,11 +1036,13 @@ test('LSP validates and completes legacy slist and senum values', { timeout: 150
 test('LSP offers conservative typo fixes for symbols and record fields', { timeout: 15000 }, async (t) => {
   const source = [
     'include "meta.thrift"',
+    'include "meta.Region.thrift"',
     'struct Config { 1: string retryCount, 2: string namespace }',
     'const i32 LIMIT = 1',
     'struct Use { 1: Confg local; 2: meta.Confg imported }',
     'const i32 CURRENT = LIMT',
     'const i32 ENUM = meta.State /* keep qualifier */ .REAY',
+    'const i32 SHADOWED = meta.Regio.ACTVE',
     'const Config BAD = {"retrCount": "x", namespce: "name"}',
     'const Config OCCUPIED = {"retryCount": "x", "retryCont": "y"}',
     'union Choice { 1: i32 count, 2: string name }',
@@ -1048,7 +1050,10 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
     'const Choice BAD_VALUE = {"cout": "text"}',
     'service Api { MissingSession, i32 start() }',
   ].join('\n');
-  const root = await fixture(t, { 'api.thrift': source, 'meta.thrift': 'struct Config {}\nenum State { READY }' });
+  const root = await fixture(t, {
+    'api.thrift': source, 'meta.thrift': 'struct Config {}\nenum State { READY }\nenum Region { ACTIVE }',
+    'meta.Region.thrift': 'const i32 ACTIVE = 10',
+  });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, diagnostics } = await startServer(t);
   await open(connection, uri, source);
@@ -1068,6 +1073,7 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
   assert.ok((await actions('LIMT', 'unresolved-value')).some(({ title }) => title === "Change to 'LIMIT'"));
   const [enumFix] = await actions('meta.State /* keep qualifier */ .REAY', 'unresolved-value');
   assert.equal(TextDocument.applyEdits(document, enumFix.edit.changes[uri]), source.replace('.REAY', '.READY'));
+  assert.deepEqual(await actions('meta.Regio.ACTVE', 'unresolved-value'), []);
   const [field] = await actions('"retrCount"', 'unknown-record-field');
   assert.equal(field.title, "Change to 'retryCount'");
   assert.equal(TextDocument.applyEdits(document, field.edit.changes[uri]), source.replace('retrCount', 'retryCount'));
@@ -1226,7 +1232,7 @@ test('LSP imports constants and fixes exact qualified value references', { timeo
 
 test('LSP filters value completions and imports explicitly qualified enum members', { timeout: 15000 }, async (t) => {
   const source = [
-    'include "known.thrift"', 'enum Local { READY }',
+    'include "known.thrift"', 'include "known.State.thrift"', 'enum Local { READY }',
     'const i32 NUMBER = 1', 'const string TEXT = "hello"', 'const bool FLAG = true',
     'const i32 SELF = SE', 'const string NEW_TEXT = ',
     'const list<i32> NUMS = []', 'const list<string> TEXTS = []',
@@ -1235,10 +1241,12 @@ test('LSP filters value completions and imports explicitly qualified enum member
     'const Local WRONG_ENUM = states.State.RE', 'const i32 BARE = RE',
     'const i64 LIMIT_GOOD = 100', 'const i64 LIMIT_LARGE = 300', 'const byte LIMIT = LIM',
     'const byte REMOTE_LIMIT = NU',
+    'const i32 SHADOWED = known.State.RE',
   ].join('\r\n');
   const root = await fixture(t, {
     'api.thrift': source,
-    'known.thrift': 'const i32 INCLUDED_NUMBER = 1\nconst string INCLUDED_TEXT = "text"\nconst list<i32> INCLUDED_NUMBERS = []',
+    'known.thrift': 'const i32 INCLUDED_NUMBER = 1\nconst string INCLUDED_TEXT = "text"\nconst list<i32> INCLUDED_NUMBERS = []\nenum State { READY }',
+    'known.State.thrift': '// Longer prefix.\nconst i32 READY = 10',
     'one/states.thrift': 'enum State { READY }', 'two/states.thrift': 'enum State { READY }',
     'limits.thrift': 'const i64 NUMBER_GOOD = 1\nconst i64 NUMBER_TOO_BIG = 512',
   });
@@ -1262,6 +1270,8 @@ test('LSP filters value completions and imports explicitly qualified enum member
   assert.deepEqual((await items('BARE = RE')).filter(({ additionalTextEdits }) => additionalTextEdits), []);
   assert.deepEqual((await items('LIMIT = LIM')).map(({ label }) => label), ['LIMIT_GOOD']);
   assert.deepEqual((await items('REMOTE_LIMIT = NU')).map(({ label }) => label).sort(), ['NUMBER', 'limits.NUMBER_GOOD']);
+  assert.deepEqual((await items('SHADOWED = known.State.RE')).map(({ label, kind, documentation }) => [label, kind, documentation]),
+    [['known.State.READY', 21, 'Longer prefix.']]);
 });
 
 test('LSP workspace symbols search unopened files and refresh disk and editor changes', { timeout: 15000 }, async (t) => {
@@ -3658,17 +3668,26 @@ test('LSP discards a workspace diagnostic task superseded by a disk change', { t
   release = Promise.withResolvers();
   first = true;
   const validation = connection.sendRequest('moonbitThrift/validateWorkspace', {});
+  const addedFolder = join(root, 'incoming');
+  const addedPath = join(addedFolder, 'extra.thrift');
+  const addedUri = pathToFileURL(addedPath).href;
+  const added = nextDiagnostics((item) => item.uri === addedUri && item.diagnostics.some(({ code }) => code === 'unresolved-type'));
   try {
     await blocked.promise;
+    await mkdir(addedFolder);
+    await writeFile(addedPath, 'struct Extra { 1: Missing value }');
     await writeFile(file, 'struct Model {}');
     const clean = nextDiagnostics((item) => item.uri === uri && !item.diagnostics.length);
-    await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri, type: 2 }] });
+    await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [
+      { uri: pathToFileURL(addedFolder).href, type: 1 }, { uri, type: 2 },
+    ] });
     await clean;
   } finally {
     release.resolve();
   }
   assert.deepEqual(await validation, { files: 1, diagnostics: 0 });
-  assert.deepEqual(published.filter((item) => item.uri === uri).map((item) => item.diagnostics), [[]]);
+  await added;
+  assert.ok(published.filter((item) => item.uri === uri).every((item) => !item.diagnostics.length));
 });
 
 test('LSP maps configured compiler output and generated symbols back to Thrift', { timeout: 15000 }, async (t) => {
@@ -4536,15 +4555,18 @@ test('LSP completes qualified fbthrift enum values and auto-imports interactions
   const source = [
     'package "example.dev/api"',
     'include "types.thrift"',
+    'include "types.Shadowed.thrift"',
     'include "aliases.thrift"',
     'const types.State CURRENT = RE',
+    'const types.Shadowed CAPTURED = LO',
     'const aliases.Status TRANSITIVE = OP',
     'service Api { performs Rem; }',
     'service Child extends Rem {}',
   ].join('\n');
   const root = await fixture(t, {
     'api.thrift': source,
-    'types.thrift': 'enum State { READY }',
+    'types.thrift': 'enum State { READY }\nenum Shadowed { LOST }',
+    'types.Shadowed.thrift': 'const i32 LOST = 1',
     'aliases.thrift': 'include "transitive.thrift"\ntypedef transitive.Mode Status',
     'transitive.thrift': 'enum Mode { OPEN }',
     'rooms.thrift': 'interaction RemoteRoom {}\nservice RemoteService {}',
@@ -4560,6 +4582,7 @@ test('LSP completes qualified fbthrift enum values and auto-imports interactions
   assert.deepEqual(otherValues, []);
   assert.equal(direct.textEdit.newText, 'types.State.READY');
   assert.equal(direct.additionalTextEdits, undefined);
+  assert.deepEqual(await completeAt('CAPTURED = LO'), []);
   const [transitive] = await completeAt('TRANSITIVE = OP');
   assert.equal(transitive.textEdit.newText, 'transitive.Mode.OPEN');
   const applied = TextDocument.applyEdits(document, [...transitive.additionalTextEdits, transitive.textEdit]);
