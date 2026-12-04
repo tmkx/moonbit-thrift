@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { extname, resolve } from 'node:path';
+import { basename, extname, resolve } from 'node:path';
 import {
   CancellationTokenSource,
   CodeActionKind,
@@ -77,6 +77,7 @@ interface CompilerInput {
 }
 const compilerTasks = new Map<string, CompilerTask>();
 let compilerConfigurationRevision = 0;
+let workspaceCompilerValidation: CancellationTokenSource | undefined;
 const compilerDependencies = new IncludeDependencies((source, target) => {
   void invalidateCompilerDiskChange(target, source);
 });
@@ -120,10 +121,23 @@ function configuredDialect(settings: { dialect?: unknown } | undefined): ThriftD
     ? settings.dialect : 'compatible';
 }
 
+async function diagnosticSettingsFor(uri: string) {
+  if (!supportsConfiguration) return { dialect: initialDialect, includePaths: initialIncludePaths };
+  const settings = await connection.workspace.getConfiguration({ scopeUri: uri, section: 'moonbitThrift' });
+  return { dialect: configuredDialect(settings), includePaths: configuredPaths(settings) };
+}
+
+function cachedDiagnosticSettings(): typeof diagnosticSettingsFor {
+  const cache = new Map<string, ReturnType<typeof diagnosticSettingsFor>>();
+  return (uri) => {
+    let settings = cache.get(uri);
+    if (!settings) cache.set(uri, settings = diagnosticSettingsFor(uri));
+    return settings;
+  };
+}
+
 async function dialectFor(uri: string): Promise<ThriftDialect> {
-  return supportsConfiguration
-    ? configuredDialect(await connection.workspace.getConfiguration({ scopeUri: uri, section: 'moonbitThrift' }))
-    : initialDialect;
+  return (await diagnosticSettingsFor(uri)).dialect;
 }
 
 async function loadForDialect(uri: string, dialect: ThriftDialect) {
@@ -225,9 +239,15 @@ connection.onInitialized(() => {
     });
   }
   if (supportsWorkspaceFolders) connection.workspace.onDidChangeWorkspaceFolders(({ added, removed }) => {
+    const previousFolders = workspaceFolders;
     const removedUris = new Set(removed.map((folder) => folder.uri));
     workspaceFolders = [...new Set([...workspaceFolders.filter((uri) => !removedUris.has(uri)), ...added.map((folder) => folder.uri)])];
     cancelWorkspaceValidation();
+    workspaceCompilerValidation?.cancel();
+    for (const uri of new Set([...compilerTasks.keys(), ...compilerRuns.keys()])) {
+      const path = fileURLToPath(uri);
+      if (containingWorkspaceRoot(path, previousFolders) !== containingWorkspaceRoot(path, workspaceFolders)) clearCompilerRun(uri);
+    }
     for (const uri of workspaceDiagnosticUris) if (!isWorkspaceThriftUri(uri)) clearWorkspaceDiagnostics(uri);
     if (workspaceFileEvents) workspaceSymbols.watch(workspaceFolders);
     void reconcileWorkspaceDiagnostics();
@@ -251,7 +271,9 @@ function startDiagnosticTask(uri: string): DiagnosticTask {
   return task;
 }
 
-async function runDiagnosticTask(uri: string, task: DiagnosticTask, parent?: CancellationToken): Promise<number> {
+async function runDiagnosticTask(
+  uri: string, task: DiagnosticTask, parent?: CancellationToken, settingsFor?: typeof diagnosticSettingsFor,
+): Promise<number> {
   const { cancellation } = task;
   const subscription = parent?.onCancellationRequested(() => cancellation.cancel());
   try {
@@ -264,7 +286,7 @@ async function runDiagnosticTask(uri: string, task: DiagnosticTask, parent?: Can
       clearWorkspaceDiagnostics(uri);
       return 0;
     }
-    return await publishDiagnostics(document, !!opened, cancellation.token);
+    return await publishDiagnostics(document, !!opened, cancellation.token, settingsFor);
   } finally {
     subscription?.dispose();
     if (pending.get(uri) === task) pending.delete(uri);
@@ -327,6 +349,7 @@ async function reconcileWorkspaceDiagnostics(): Promise<void> {
 }
 
 connection.onDidChangeConfiguration(({ settings }) => {
+  cancelWorkspaceValidation();
   const previousCompiler = initialCompiler;
   if (!supportsConfiguration && settings?.moonbitThrift) {
     initialIncludePaths = configuredPaths(settings.moonbitThrift);
@@ -340,7 +363,9 @@ connection.onDidChangeConfiguration(({ settings }) => {
   scheduleCodeLensRefresh(true);
 });
 
-async function publishDiagnostics(document: TextDocument, opened: boolean, cancellation: CancellationToken): Promise<number> {
+async function publishDiagnostics(
+  document: TextDocument, opened: boolean, cancellation: CancellationToken, settingsFor = cachedDiagnosticSettings(),
+): Promise<number> {
   const version = document.version;
   const current = () => !cancellation.isCancellationRequested && (opened
     ? store.isCurrent(document, version, cancellation)
@@ -356,7 +381,9 @@ async function publishDiagnostics(document: TextDocument, opened: boolean, cance
   };
   const candidates = new Set<string>();
   let dialect = initialDialect;
-  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, (uri) => {
+  const directoriesFor = async (uri: string) => uri.startsWith('file:')
+    ? includeDirectories(uri, workspaceFolders, (await settingsFor(uri)).includePaths) : [];
+  const resolver = new ReferenceResolver(store, directoriesFor, cancellation, (uri) => {
     if (!current()) return;
     candidates.add(uri);
     dependencies.watch(document.uri, uri);
@@ -365,7 +392,7 @@ async function publishDiagnostics(document: TextDocument, opened: boolean, cance
     const compilerCheck = compilerOpenChecks.get(document);
     if (compilerCheck) await compilerCheck;
     if (!current()) return 0;
-    dialect = await dialectFor(document.uri);
+    ({ dialect } = await settingsFor(document.uri));
     if (!current()) return 0;
     const analysis = store.analyze(document, dialect);
     const semantic = await validateReferences({ document, analysis }, resolver, cancellation, dialect);
@@ -793,6 +820,7 @@ connection.onRequest('moonbitThrift/validateWorkspace', async (_params, parent) 
   cancelWorkspaceValidation();
   const cancellation = new CancellationTokenSource();
   const found = new Set<string>();
+  const settingsFor = cachedDiagnosticSettings();
   const validation = activeValidation = { uris: found, cancellation };
   const subscription = parent.onCancellationRequested(() => {
     if (activeValidation === validation) cancelWorkspaceValidation();
@@ -805,7 +833,7 @@ connection.onRequest('moonbitThrift/validateWorkspace', async (_params, parent) 
     for (let index = 0; index < files.length && !cancellation.token.isCancellationRequested; index += 8) {
       const batch = files.slice(index, index + 8);
       diagnostics += (await Promise.all(batch.map((uri) => found.has(uri)
-        ? runDiagnosticTask(uri, startDiagnosticTask(uri), cancellation.token) : 0))).reduce((sum, count) => sum + count, 0);
+        ? runDiagnosticTask(uri, startDiagnosticTask(uri), cancellation.token, settingsFor) : 0))).reduce((sum, count) => sum + count, 0);
     }
     if (cancellation.token.isCancellationRequested) return cancelled;
     activeValidation = undefined;
@@ -823,22 +851,35 @@ connection.onRequest('moonbitThrift/validateWorkspace', async (_params, parent) 
 connection.onRequest('moonbitThrift/runCompiler', async ({ uri }: { uri: string }, cancellation) =>
   compilerSummary(await runCompiler(uri, cancellation)));
 
-connection.onRequest('moonbitThrift/validateWorkspaceWithCompiler', async (_params, cancellation) => {
-  const files = (await workspaceThriftFiles(workspaceFolders, documents.keys(), cancellation)).filter(isWorkspaceThriftUri);
-  const entries = new Map<string, Diagnostic[]>();
-  let compiledFiles = 0;
-  let configured = false;
-  const failures: string[] = [];
-  for (let index = 0; index < files.length && !cancellation.isCancellationRequested; index += 4) {
-    const results = await Promise.all(files.slice(index, index + 4).map((uri) => runCompiler(uri, cancellation)));
-    for (const result of results) {
-      compiledFiles += result.files;
-      configured ||= result.configured;
-      if (result.failed) failures.push(result.failed);
-      for (const [uri, diagnostics] of result.entries ?? []) mergeCompilerDiagnostics(entries, uri, diagnostics);
+connection.onRequest('moonbitThrift/validateWorkspaceWithCompiler', async (_params, parent) => {
+  const cancelled = compilerSummary({ files: 0, configured: false, cancelled: true });
+  if (parent.isCancellationRequested) return cancelled;
+  workspaceCompilerValidation?.cancel();
+  const validation = workspaceCompilerValidation = new CancellationTokenSource();
+  const cancellation = validation.token;
+  const subscription = parent.onCancellationRequested(() => validation.cancel());
+  try {
+    const files = (await workspaceThriftFiles(workspaceFolders, documents.keys(), cancellation)).filter(isWorkspaceThriftUri);
+    const entries = new Map<string, Diagnostic[]>();
+    let compiledFiles = 0;
+    let configured = false;
+    const failures: string[] = [];
+    for (let index = 0; index < files.length && !cancellation.isCancellationRequested; index += 4) {
+      const results = await Promise.all(files.slice(index, index + 4).map((uri) => runCompiler(uri, cancellation)));
+      for (const result of results) {
+        compiledFiles += result.files;
+        configured ||= result.configured;
+        if (result.failed) failures.push(result.failed);
+        for (const [uri, diagnostics] of result.entries ?? []) mergeCompilerDiagnostics(entries, uri, diagnostics);
+      }
     }
+    if (cancellation.isCancellationRequested) return cancelled;
+    return compilerSummary({ files: compiledFiles, configured, entries, failed: failures.length ? failures.join('\n\n') : undefined });
+  } finally {
+    if (workspaceCompilerValidation === validation) workspaceCompilerValidation = undefined;
+    subscription.dispose();
+    validation.dispose();
   }
-  return compilerSummary({ files: compiledFiles, configured, entries, failed: failures.length ? failures.join('\n\n') : undefined });
 });
 
 connection.onRequest('moonbitThrift/organizeIncludes', async ({ uri }: { uri: string }, cancellation) => {
@@ -868,7 +909,7 @@ connection.onWorkspaceSymbol(({ query }, cancellation) => {
 });
 
 type GeneratedLanguage = 'auto' | 'java' | 'go' | 'cpp' | 'python';
-interface GeneratedCandidate { name: string; container?: string; topLevel?: boolean }
+interface GeneratedCandidate { name: string; container?: string; fallbackContainer?: string; topLevel?: boolean; kind?: SymbolKind }
 
 // Apache's Go generator uses these initialisms unless configured to ignore them.
 const goInitialisms = new Set('API ASCII CPU CSS DNS EOF GUID HTML HTTP HTTPS ID IP JSON LHS QPS RAM RHS RPC SLA SMTP SSH TCP TLS TTL UDP UI UID UUID URI URL UTF8 VM XML XSRF XSS'.split(' '));
@@ -902,7 +943,13 @@ function generatedGoMethod(name: string, symbol: SymbolInformation): boolean {
 }
 
 function generatedGoSymbol(name: string, symbol: SymbolInformation): boolean {
-  if (symbol.containerName) return generatedGoMethod(name, symbol);
+  if (symbol.containerName) {
+    const owner = symbol.containerName;
+    if (symbol.kind === SymbolKind.EnumMember) {
+      return [true, false].some((initialisms) => name === `${goExportedName(owner, initialisms)}_${symbol.name}`);
+    }
+    return generatedGoMethod(name, symbol);
+  }
   return [true, false].some((initialisms) => {
     const exported = goExportedName(symbol.name, initialisms);
     if (name === exported) return true;
@@ -922,19 +969,29 @@ function generatedLanguage(path: string, configured: unknown): GeneratedLanguage
   return 'auto';
 }
 
-function generatedCandidates(name: string, language: GeneratedLanguage): GeneratedCandidate[] {
+function generatedCandidates(name: string, language: GeneratedLanguage, sourcePath: string): GeneratedCandidate[] {
   const result: GeneratedCandidate[] = [{ name }];
   const addTopLevel = (candidate: string | undefined): void => {
     if (candidate && candidate !== name) result.push({ name: candidate, topLevel: true });
   };
   const addMethod = (container: string | undefined, method: string | undefined): void => {
-    if (container && method) result.push({ name: method[0].toLowerCase() + method.slice(1), container });
+    if (container && method) result.push({ name: method[0].toLowerCase() + method.slice(1), container, kind: SymbolKind.Method });
   };
   const common = name.replace(/(?:Service|Client|Handler|Processor|Iface|Async|Future|Args|Result)$/, '');
   addTopLevel(common);
   if (language === 'java' || language === 'auto') {
-    const nested = name.split('$').at(-1);
+    const parts = name.split('$');
+    const nested = parts.at(-1);
     addTopLevel(nested?.replace(/(?:Service|Client|Handler|Processor|Iface|Args|Result)$/, ''));
+    const helper = nested?.match(/^([A-Za-z_]\w*)_(?:args|result)$/);
+    if (helper) {
+      const container = parts.length > 1 ? parts[0] : basename(sourcePath, extname(sourcePath));
+      const fallback = container.replace(/(?:Service|Client|Handler|Processor|Iface)$/, '');
+      result.unshift({
+        name: helper[1], kind: SymbolKind.Method, container,
+        fallbackContainer: fallback && fallback !== container ? fallback : undefined,
+      });
+    }
     const method = name.match(/^(.+?)([A-Z][A-Za-z0-9]*?)(?:Args|Result)$/);
     addMethod(method?.[1], method?.[2]);
   }
@@ -949,7 +1006,8 @@ function generatedCandidates(name: string, language: GeneratedLanguage): Generat
     addMethod(method?.[1], method?.[2]);
   }
   return result.filter((candidate, index) => result.findIndex((other) =>
-    other.name === candidate.name && other.container === candidate.container && other.topLevel === candidate.topLevel) === index);
+    other.name === candidate.name && other.container === candidate.container && other.topLevel === candidate.topLevel &&
+    other.kind === candidate.kind && other.fallbackContainer === candidate.fallbackContainer) === index);
 }
 
 connection.onRequest('moonbitThrift/generatedDefinition', async ({ uri, name }: { uri: string; name: string }, cancellation): Promise<Location[]> => {
@@ -971,7 +1029,7 @@ connection.onRequest('moonbitThrift/generatedDefinition', async ({ uri, name }: 
     });
   }
   if (!roots.length) return [];
-  const lookups = roots.map((root) => ({ ...root, candidates: generatedCandidates(name, root.language) }));
+  const lookups = roots.map((root) => ({ ...root, candidates: generatedCandidates(name, root.language, sourcePath) }));
   const go = (language: GeneratedLanguage) => language === 'go' || language === 'auto';
   const extraMatches = lookups.some(({ language }) => go(language)) ? (symbol: SymbolInformation) => generatedGoSymbol(name, symbol) : undefined;
   const symbols = await workspaceSymbols.find(new Set(lookups.flatMap(({ candidates }) => candidates.map(({ name }) => name))),
@@ -979,19 +1037,24 @@ connection.onRequest('moonbitThrift/generatedDefinition', async ({ uri, name }: 
   const result: Location[] = [];
   const seen = new Set<string>();
   for (const root of lookups) {
-    const accept = (matches: (symbol: SymbolInformation) => boolean): void => {
+    const accept = (matches: (symbol: SymbolInformation) => boolean): boolean => {
+      let matched = false;
       for (const symbol of symbols) {
         if (!symbol.location.uri.startsWith('file:') || !isWorkspacePath(fileURLToPath(symbol.location.uri), [root.uri]) ||
             !matches(symbol)) continue;
+        matched = true;
         const key = `${symbol.location.uri}:${symbol.location.range.start.line}:${symbol.location.range.start.character}`;
         if (seen.has(key)) continue;
         seen.add(key);
         result.push(symbol.location);
       }
+      return matched;
     };
     for (const candidate of root.candidates) {
-      accept((symbol) => symbol.name === candidate.name && (!candidate.topLevel || symbol.containerName === undefined) &&
-        (!candidate.container || symbol.containerName?.split('.').at(-1) === candidate.container));
+      const match = (container?: string) => (symbol: SymbolInformation) => symbol.name === candidate.name &&
+        (!candidate.kind || symbol.kind === candidate.kind) && (!candidate.topLevel || symbol.containerName === undefined) &&
+        (!container || symbol.containerName?.split('.').at(-1) === container);
+      if (!accept(match(candidate.container)) && candidate.fallbackContainer) accept(match(candidate.fallbackContainer));
     }
     if (extraMatches && go(root.language)) accept(extraMatches);
   }
@@ -1076,10 +1139,7 @@ connection.onSelectionRanges(({ textDocument, positions }, cancellation) => {
 
 async function configuredDirectories(uri: string): Promise<string[]> {
   if (!uri.startsWith('file:')) return [];
-  const paths = supportsConfiguration
-    ? configuredPaths(await connection.workspace.getConfiguration({ scopeUri: uri, section: 'moonbitThrift' }))
-    : initialIncludePaths;
-  return includeDirectories(uri, workspaceFolders, paths);
+  return includeDirectories(uri, workspaceFolders, (await diagnosticSettingsFor(uri)).includePaths);
 }
 
 async function directoriesFor(document: TextDocument, cancellation: CancellationToken): Promise<string[] | null> {
@@ -1111,7 +1171,13 @@ connection.onHover(async ({ textDocument, position }, cancellation) => {
   if (!directories) return null;
   const info = await navigation.hover(document, position, directories, cancellation);
   if (!info) return null;
-  const signature = hoverMarkup === MarkupKind.Markdown ? `\`\`\`thrift\n${info.content.signature}\n\`\`\`` : info.content.signature;
+  let { signature } = info.content;
+  if (hoverMarkup === MarkupKind.Markdown) {
+    let length = 3;
+    for (const match of signature.matchAll(/`+/g)) length = Math.max(length, match[0].length + 1);
+    const fence = '`'.repeat(length);
+    signature = `${fence}thrift\n${signature}\n${fence}`;
+  }
   const value = info.content.documentation ? `${signature}\n\n${info.content.documentation}` : signature;
   return { contents: { kind: hoverMarkup, value }, range: info.range };
 });
@@ -1386,6 +1452,7 @@ connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
 });
 
 connection.onShutdown(() => {
+  workspaceCompilerValidation?.cancel();
   clearTimeout(codeLensRefreshTimer);
   for (const uri of pending.keys()) clearPending(uri);
   dependencies.clear();

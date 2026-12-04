@@ -25,19 +25,25 @@ fn Symbol::hover_content(self : Symbol) -> HoverContent {
       let exceptions = []
       for child in self.children {
         let field = "\{child.detail} \{child.name}"
-        if child.kind == "throw" {
+        if child.kind == "throw" &&
+          self.type_span
+          .map(fn(span) { child.span.start >= span.end })
+          .unwrap_or(true) {
           exceptions.push(field)
         } else if child.kind == "parameter" {
           parameters.push(field)
         }
       }
-      let prefix = if self.oneway is Some(_) { "oneway " } else { "" }
+      let prefix = self.qualifier
+        .map(fn(qualifier) { qualifier + " " })
+        .unwrap_or("")
       let throws = if exceptions.is_empty() {
         ""
       } else {
         " throws (\{exceptions.join(", ")})"
       }
-      "\{prefix}\{self.detail} \{self.name}(\{parameters.join(", ")})\{throws}"
+      let return_type = self.return_signature.unwrap_or(self.detail)
+      "\{prefix}\{return_type} \{self.name}(\{parameters.join(", ")})\{throws}"
     }
     "enum-member" => self.name
     "enum" if self.detail == "senum" => "senum " + self.name

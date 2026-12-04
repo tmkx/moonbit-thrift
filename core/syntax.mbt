@@ -98,6 +98,7 @@ pub(all) struct SyntaxNode {
 ///|
 fn SyntaxNode::to_symbol(
   self : SyntaxNode,
+  source : String,
   string_enum_member~ : Bool = false,
 ) -> Symbol {
   {
@@ -121,6 +122,13 @@ fn SyntaxNode::to_symbol(
     span: self.span,
     selection: self.selection,
     type_span: self.type_span,
+    return_signature: match self.type_span {
+      Some(span) if self.kind == Method &&
+        self.children.any(fn(child) {
+          child.kind == Throw && child.span.start < span.end
+        }) => Some(source[span.start:span.end].to_owned())
+      _ => None
+    },
     required_span: self.required_span,
     qualifier: self.qualifier,
     qualifier_span: self.qualifier_span,
@@ -147,7 +155,7 @@ fn SyntaxNode::to_symbol(
       _ => None
     },
     children: self.children.map(fn(child) {
-      child.to_symbol(string_enum_member=self.kind == StringEnum)
+      child.to_symbol(source, string_enum_member=self.kind == StringEnum)
     }),
     documentation: self.documentation,
   }

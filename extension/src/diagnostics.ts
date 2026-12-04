@@ -182,6 +182,13 @@ async function dialectDiagnostics(
     if (!modern && symbol.kind === 'interaction') diagnostics.push({
       code: 'unsupported-interaction', message: `The ${dialect} dialect does not support interactions.`, span: symbol.selection,
     });
+    if (modern && symbol.kind === 'enum' && symbol.detail !== 'senum') {
+      for (const member of symbol.children) {
+        if (member.implicit_value) diagnostics.push({
+          code: 'missing-enum-value', message: 'The fbthrift dialect requires an explicit enum value.', span: member.selection,
+        });
+      }
+    }
     if (symbol.kind !== 'struct' && symbol.kind !== 'union' && symbol.kind !== 'exception' &&
         symbol.kind !== 'service' && symbol.kind !== 'interaction') continue;
     const fields = symbol.kind === 'service' || symbol.kind === 'interaction'
@@ -286,6 +293,27 @@ async function dialectDiagnostics(
       });
     }
   }
+  return diagnostics;
+}
+
+async function validateBoxAnnotation(
+  root: ReferenceScope, field: CoreSymbol, name: 'Box' | 'InternBox', span: Span, resolver: ReferenceResolver,
+): Promise<SemanticDiagnostic[]> {
+  if (name === 'Box') {
+    if (field.qualifier === 'optional' || root.analysis.symbols.some((symbol) => symbol.kind === 'union' && symbol.children.includes(field))) return [];
+    return [{ code: 'box-requires-optional', message: '@thrift.Box fields must be optional outside a union.', span }];
+  }
+  const diagnostics: SemanticDiagnostic[] = [];
+  const type = await resolver.declaredType(root, field);
+  if (type && type.declaration?.symbol.kind !== 'struct' && type.declaration?.symbol.kind !== 'union') diagnostics.push({
+    code: 'intern-box-type', message: '@thrift.InternBox requires a struct or union field.', span: field.type_span ?? span,
+  });
+  if (field.qualifier_span) diagnostics.push({
+    code: 'intern-box-qualifier', message: '@thrift.InternBox requires an unqualified or terse field.', span: field.qualifier_span,
+  });
+  if (field.value_span) diagnostics.push({
+    code: 'intern-box-default', message: '@thrift.InternBox fields cannot have a custom default.', span: field.value_span,
+  });
   return diagnostics;
 }
 
@@ -512,6 +540,8 @@ export async function validateReferences(
           });
           break;
         }
+        const box = declaration.symbol.name;
+        const canonical = isCanonicalAnnotationPackage(declaration.scope);
         applications.push(declaration);
         const allowed = await annotationScopeInfo(declaration, resolver, cancellation, dialect);
         if (allowed.scopes.size && !allowed.scopes.has(targetScope)) {
@@ -520,7 +550,13 @@ export async function validateReferences(
             message: `Annotation '${reference.name}' cannot be applied to a ${target.kind}; allowed scopes: ${[...allowed.scopes].join(', ')}.`,
             span: reference.span,
           });
-        } else if (dialect === 'fbthrift' && !allowed.scopes.size && !isCanonicalAnnotationPackage(declaration.scope)) {
+        } else if (dialect === 'fbthrift' && canonical && target.kind === 'field' && (box === 'Box' || box === 'InternBox')) {
+          const other = box === 'Box' ? 'InternBox' : 'Box';
+          if (applications.some(({ scope, symbol }) => symbol.name === other && isCanonicalAnnotationPackage(scope))) diagnostics.push({
+            code: 'conflicting-box-annotations', message: '@thrift.Box and @thrift.InternBox cannot be used together.', span: reference.span,
+          });
+          diagnostics.push(...await validateBoxAnnotation(root, target, box, reference.span, resolver));
+        } else if (dialect === 'fbthrift' && !allowed.scopes.size && !canonical) {
           diagnostics.push({
             code: 'missing-annotation-scope',
             message: `Annotation '${reference.name}' does not declare an fbthrift annotation scope.`,
@@ -574,7 +610,10 @@ export async function validateReferences(
       }
       const oneway = method.oneway;
       if (oneway?.nonvoid_return) {
-        diagnostics.push({ code: 'oneway-nonvoid-return', message: 'Oneway methods should return void.', span: oneway.nonvoid_return, severity: 'warning' });
+        diagnostics.push({
+          code: 'oneway-nonvoid-return', message: dialect === 'fbthrift' ? 'Oneway methods must return void.' : 'Oneway methods should return void.',
+          span: oneway.nonvoid_return, severity: dialect === 'fbthrift' ? undefined : 'warning',
+        });
       }
       if (oneway?.throws_clause) {
         diagnostics.push({ code: 'oneway-throws', message: 'Oneway methods cannot throw exceptions.', span: oneway.throws_clause });

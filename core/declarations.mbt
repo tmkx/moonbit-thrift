@@ -86,12 +86,10 @@ fn Parser::field(
       (None, None)
     }
   }
-  let (type_, type_span) = if kind == Throw {
+  if kind == Throw {
     self.complete(ThrowType)
-    self.root_type()
-  } else {
-    (self.type_expr(0), None)
   }
+  let (type_, type_span) = self.root_type()
   let name = self.field_name()
   let value_span = if self.take("=") {
     self.value_initializer(type_)
@@ -656,7 +654,11 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
             children.push({
               ..child,
               enum_value,
-              implicit_value: enum_value.map(fn(_) { !has_value }),
+              implicit_value: if string_enum {
+                None
+              } else {
+                Some(!has_value)
+              },
             })
           }
           if self.cursor == before {

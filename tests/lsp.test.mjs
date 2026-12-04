@@ -2889,10 +2889,11 @@ test('LSP supports modern interactions performs and streaming returns', { timeou
     'package "example.dev/chat"',
     'exception Failure {}',
     'struct Message {}',
-    'interaction Chat { stream<Message throws (1: Failure issue)> follow() }',
+    'interaction Chat { readonly stream<Message throws (1: Failure issue)> follow() }',
     'service Api {',
     '  performs Chat;',
     '  readonly Message, sink<Message, Message>, stream<Message> sync()',
+    '  idempotent sink<Message throws (1: Failure sending), Message throws (1: Failure finishing)> publish() throws (1: Failure opening)',
     '}',
     'service Invalid { performs Message; }',
   ].join('\n');
@@ -2905,6 +2906,10 @@ test('LSP supports modern interactions performs and streaming returns', { timeou
   assert.deepEqual(symbols.map(({ name }) => name), ['example.dev/chat', 'Failure', 'Message', 'Chat', 'Api', 'Invalid']);
   assert.equal(symbols[3].children[0].detail, 'stream<Message>');
   assert.equal(symbols[4].children[0].kind, 24);
+  assert.match((await hover(connection, uri, source, 'follow()')).contents.value,
+    /readonly stream<Message throws \(1: Failure issue\)> follow\(\)/);
+  assert.match((await hover(connection, uri, source, 'publish()')).contents.value,
+    /idempotent sink<Message throws \(1: Failure sending\), Message throws \(1: Failure finishing\)> publish\(\) throws \(Failure opening\)/);
   assertTarget(await definition(connection, uri, source, 'Chat;'), uri, source, 'Chat');
   const items = await completion(connection, uri, source, 'Chat;', 2);
   assert.ok(items.some(({ label }) => label === 'Chat'));
@@ -3529,7 +3534,13 @@ test('LSP discards a workspace diagnostic task superseded by a disk change', { t
 });
 
 test('LSP maps configured compiler output and generated symbols back to Thrift', { timeout: 15000 }, async (t) => {
-  const source = 'service Customer { void fetch() }\nservice order_api { string get_id() }\nstruct http_request {}';
+  const source = [
+    'service Customer { void fetch() }',
+    'service Other { void fetch() }',
+    'service order_api { string get_id() }',
+    'struct http_request {}',
+    'enum order_state { READY = 1 }',
+  ].join('\n');
   const root = await fixture(t, {
     'project/workspace/idl/api.thrift': source,
     'project/workspace/generated/CustomerService.java': 'class CustomerService {}',
@@ -3566,8 +3577,12 @@ test('LSP maps configured compiler output and generated symbols back to Thrift',
   assert.equal(methodLocations.length, 1);
   assert.equal(methodLocations[0].uri, thrift);
   assert.equal(methodLocations[0].range.start.character, 'service Customer { void '.length);
+  for (const name of ['fetch_args', 'Customer$Processor$fetch_result']) {
+    assert.deepEqual(await connection.sendRequest('moonbitThrift/generatedDefinition', { uri: generated, name }), methodLocations);
+  }
   for (const [name, method] of [
-    ['CustomerFetchArgs', 'fetch'], ['OrderAPIGetIDResult', 'get_id'], ['HTTPRequest', 'http_request'], ['NewHTTPRequest', 'http_request'],
+    ['CustomerFetchArgs', 'fetch'], ['OrderAPIGetIDResult', 'get_id'], ['HTTPRequest', 'http_request'],
+    ['NewHTTPRequest', 'http_request'], ['OrderState_READY', 'READY'],
   ]) {
     const found = await connection.sendRequest('moonbitThrift/generatedDefinition', {
       uri: pathToFileURL(join(workspace, 'generated/customer.go')).href, name,
@@ -3592,6 +3607,76 @@ test('workspace validation excludes open Thrift files outside configured folders
   await open(connection, outside, 'struct Outside { 1: Missing value }');
   await diagnostics((item) => item.uri === outside);
   assert.deepEqual(await connection.sendRequest('moonbitThrift/validateWorkspace', {}), { files: 1, diagnostics: 0 });
+});
+
+test('workspace validation reuses configuration for each URI within a scan', { timeout: 15000 }, async (t) => {
+  const paths = {
+    'services/first.thrift': 'include "base.thrift"\nservice First extends base.Base {}',
+    'services/second.thrift': 'include "first.thrift"\nservice Second extends first.First {}',
+    'services/third.thrift': 'include "second.thrift"\nservice Third extends second.Second {}',
+    'idl/base.thrift': 'service Base {}',
+    'other/base.thrift': 'service Other {}',
+  };
+  const root = await fixture(t, paths);
+  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const requests = [];
+  let includePath = 'idl';
+  const { connection, nextDiagnostics } = await startServer(t, {
+    rootUri: uri(''), capabilities: { workspace: { configuration: true } },
+  }, ({ items }) => items.map(({ scopeUri }) => {
+    requests.push(scopeUri);
+    return { includePaths: scopeUri === uri('services/first.thrift') ? [includePath] : [] };
+  }));
+  const validate = () => connection.sendRequest('moonbitThrift/validateWorkspace', {});
+  assert.deepEqual(await validate(), { files: 5, diagnostics: 0 });
+  assert.deepEqual(requests.sort(), Object.keys(paths).map(uri).sort());
+  requests.length = 0;
+  includePath = 'other';
+  const unresolved = nextDiagnostics(({ uri: resource, diagnostics }) =>
+    resource === uri('services/first.thrift') && diagnostics.some(({ code }) => code === 'unresolved-service'));
+  assert.deepEqual(await validate(), { files: 5, diagnostics: 1 });
+  await unresolved;
+  assert.deepEqual(requests.sort(), Object.keys(paths).map(uri).sort());
+});
+
+test('workspace compiler validation stops when workspace folders change', { timeout: 15000 }, async (t) => {
+  const root = await fixture(t, { 'old/api.thrift': 'struct Api {}', 'next/model.thrift': 'struct Model {}' });
+  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const old = { uri: uri('old'), name: 'old' };
+  const next = { uri: uri('next'), name: 'next' };
+  const api = uri('old/api.thrift');
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let hold = false;
+  const { connection, nextDiagnostics, published } = await startServer(t, {
+    workspaceFolders: [old], capabilities: { workspace: { configuration: true, workspaceFolders: true } },
+  }, async ({ items }) => {
+    const paused = hold && items.some(({ scopeUri }) => scopeUri === api);
+    if (paused) {
+      hold = false;
+      waiting.resolve();
+      await release.promise;
+    }
+    return items.map(() => ({ compiler: { path: process.execPath, arguments: [
+      '-e', 'console.error(process.argv[1] + ":1:1: warning: " + process.argv[2])', '${file}', paused ? 'obsolete' : 'current',
+    ] } }));
+  });
+  assert.equal((await connection.sendRequest('moonbitThrift/runCompiler', { uri: api })).diagnostics, 1);
+  hold = true;
+  const validate = () => connection.sendRequest('moonbitThrift/validateWorkspaceWithCompiler', {});
+  const stale = validate();
+  try {
+    await waiting.promise;
+    const cleared = nextDiagnostics((item) => item.uri === api && !item.diagnostics.length);
+    await connection.sendNotification('workspace/didChangeWorkspaceFolders', { event: { added: [next], removed: [old] } });
+    await cleared;
+  } finally {
+    release.resolve();
+  }
+  assert.deepEqual(await stale, { files: 0, configured: false, diagnosedFiles: 0, diagnostics: 0, cancelled: true });
+  assert.deepEqual(await validate(), { files: 1, configured: true, diagnosedFiles: 1, diagnostics: 1 });
+  assert.deepEqual(published.map(({ uri, diagnostics }) => [uri, ...diagnostics.map(({ message }) => message)]),
+    [[api, 'current'], [api], [uri('next/model.thrift'), 'current']]);
 });
 
 test('compiler startup discards configuration requested before a change', { timeout: 15000 }, async (t) => {
@@ -3646,7 +3731,15 @@ test('compiler runs cancel stale saves, clear failed results, and accept JSON di
       "if (first) writeFileSync(process.argv[2], 'started');",
       "setTimeout(() => process.stderr.write(`${process.argv[3]}:1:1: warning: ${first ? 'old' : 'new'} result\\n`), first ? 600 : 10);",
     ].join('\n'),
-    'json.mjs': "process.stdout.write(JSON.stringify({ diagnostics: [{ file: process.argv[2], line: 1, column: 2, severity: 'warning', message: 'json result' }] }));",
+    'json.mjs': [
+      'const file = process.argv[2]',
+      'const start = { line: 0, character: 7 }',
+      'console.log(JSON.stringify({ diagnostics: [',
+      '  { file, range: { start, end: { line: 0, character: 10 } }, severity: 3, message: "json information" },',
+      '  { file, start, end: { line: 0, character: 2 }, severity: 4, message: "json hint" },',
+      '  { file, line: 1, column: 2, severity: "warning", message: "json warning" },',
+      '] }))',
+    ].join('\n'),
     'pattern.mjs': "process.stdout.write(`WARN ${process.argv[2]}(2,3): patterned result\\n`);",
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
@@ -3677,8 +3770,10 @@ test('compiler runs cancel stale saves, clear failed results, and accept JSON di
   compiler = { path: process.execPath, arguments: [join(root, 'json.mjs'), '${file}'], outputFormat: 'json' };
   await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
   const result = await connection.sendRequest('moonbitThrift/runCompiler', { uri });
-  assert.deepEqual(result, { files: 1, diagnosedFiles: 1, diagnostics: 1, configured: true });
-  await diagnostics((item) => item.uri === uri && item.diagnostics.some(({ message }) => message === 'json result'));
+  assert.deepEqual(result, { files: 1, diagnosedFiles: 1, diagnostics: 3, configured: true });
+  const json = await diagnostics((item) => item.uri === uri && item.diagnostics.some(({ message }) => message === 'json information'));
+  assert.deepEqual(json.diagnostics.map(({ severity, range }) => [severity, range.start.character, range.end.character]),
+    [[3, 7, 10], [4, 7, 8], [2, 1, 2]]);
 
   compiler = {
     path: process.execPath,
@@ -3978,7 +4073,7 @@ test('dialect profiles validate packages, field policies, enum qualification, an
     ({ items }) => items.map(() => ({ dialect: 'fbthrift' })));
   await open(strict.connection, uri, source);
   const codes = (await strict.diagnostics((item) => item.uri === uri)).diagnostics.map(({ code }) => code);
-  for (const code of ['deprecated-required-field', 'optional-field-default', 'union-field-default', 'unqualified-enum-value']) {
+  for (const code of ['deprecated-required-field', 'optional-field-default', 'union-field-default', 'unqualified-enum-value', 'missing-enum-value']) {
     assert.ok(codes.includes(code), `Missing ${code}: ${codes.join(', ')}`);
   }
 
@@ -4065,6 +4160,47 @@ test('dialect profiles validate packages, field policies, enum qualification, an
   const apacheCompletion = 'service Api { per }';
   await open(apache.connection, 'untitled:apache-rpc-completion', apacheCompletion);
   assert.deepEqual(await completion(apache.connection, 'untitled:apache-rpc-completion', apacheCompletion, 'per', 3), []);
+});
+
+test('fbthrift validates canonical boxing annotations and rejects non-void oneway RPCs', { timeout: 15000 }, async (t) => {
+  const source = [
+    'package "example.dev/api"',
+    'include "thrift.thrift"',
+    'struct Payload {}',
+    'typedef Payload Alias',
+    'struct Fields {',
+    '  @thrift.Box 1: Payload needsOptional',
+    '  @thrift.Box 2: optional Payload validBox',
+    '  @thrift.InternBox 3: optional i32 badInternBox = 3',
+    '  @thrift.InternBox 4: Alias validInternBox',
+    '  @thrift.Box @thrift.InternBox 5: optional Payload conflicting',
+    '}',
+    'union Choice { @thrift.Box 1: Payload validUnionBox }',
+    'enum State { INVALID = 0b02; IMPLICIT; EXPLICIT = 2 }',
+    'service Api { oneway i32 wrong(); oneway void valid(); }',
+  ].join('\n');
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'thrift.thrift': 'package "facebook.com/thrift/annotation"\nstruct Box {}\nstruct InternBox {}',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, {
+    initializationOptions: { dialect: 'fbthrift' },
+  });
+  await open(connection, uri, source);
+  const doc = TextDocument.create(uri, 'thrift', 1, source);
+  const marked = (await diagnostics((event) => event.uri === uri)).diagnostics.map(({ code, severity, range }) =>
+    [code, severity, doc.getText(range)]);
+  assert.deepEqual(marked.filter(([code]) => /box|oneway|missing-enum-value/.test(code)), [
+    ['box-requires-optional', 1, 'thrift.Box'],
+    ['intern-box-type', 1, 'i32'],
+    ['intern-box-qualifier', 1, 'optional'],
+    ['intern-box-default', 1, '3'],
+    ['conflicting-box-annotations', 1, 'thrift.InternBox'],
+    ['intern-box-qualifier', 1, 'optional'],
+    ['oneway-nonvoid-return', 1, 'i32'],
+    ['missing-enum-value', 1, 'IMPLICIT'],
+  ]);
 });
 
 test('LSP decodes compiler escapes and validates UUID values including references', { timeout: 15000 }, async (t) => {

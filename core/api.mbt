@@ -38,6 +38,7 @@ pub(all) struct Symbol {
   span : Span
   selection : Span
   type_span : Span?
+  return_signature : String?
   required_span : Span?
   qualifier : String?
   qualifier_span : Span?
@@ -190,7 +191,7 @@ pub fn analyze(
   )
   {
     diagnostics: parsed.diagnostics,
-    symbols: parsed.nodes.map(fn(node) { node.to_symbol() }),
+    symbols: parsed.nodes.map(fn(node) { node.to_symbol(source) }),
     includes: parsed.includes,
     cpp_includes: parsed.cpp_includes,
     references: parsed.references,
