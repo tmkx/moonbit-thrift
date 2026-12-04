@@ -1,6 +1,6 @@
 import { DocumentHighlightKind, ErrorCodes, ResponseError, type CancellationToken, type DocumentHighlight, type Location, type Position, type Range } from 'vscode-languageserver/node';
 import { isDeclarationName, isFieldName, type CoreSymbol, type ReferenceKind, type Span } from './core';
-import { documentKey, documentRange, type DocumentAnalysis } from './documents';
+import { documentKey, documentRange, isCommentAt, type DocumentAnalysis } from './documents';
 import { enumMemberSpan, enumOwner, enumQualifier, fieldKeyAt, fieldKeyNameSpan, fieldKeyReplacement, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
@@ -19,8 +19,9 @@ export class ReferenceSearch {
   constructor(private readonly resolver: ReferenceResolver, private readonly cancellation: CancellationToken) {}
 
   async target(loaded: DocumentAnalysis, position: Position): Promise<Target | undefined> {
-    const scope = this.resolver.scope(loaded);
     const offset = loaded.document.offsetAt(position);
+    if (isCommentAt(loaded.analysis, offset)) return;
+    const scope = this.resolver.scope(loaded);
     for (const symbol of loaded.analysis.symbols) {
       const kind = symbol.reference_kind;
       if (kind && contains(symbol.selection, offset)) {
@@ -60,6 +61,7 @@ export class ReferenceSearch {
     indexed?: () => Promise<readonly string[] | undefined>,
   ): Promise<Location[] | undefined> {
     const offset = loaded.document.offsetAt(position);
+    if (isCommentAt(loaded.analysis, offset)) return [];
     const scope = this.resolver.scope(loaded);
     const selected = loaded.analysis.includes.find((include) => contains(include.span, offset));
     let target: ReferenceScope | undefined;

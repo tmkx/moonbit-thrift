@@ -9,6 +9,10 @@ export function documentRange(document: TextDocument, span: Span): Range {
   return { start: document.positionAt(span.start), end: document.positionAt(span.end) };
 }
 
+export function isCommentAt(analysis: Analysis, offset: number): boolean {
+  return analysis.comments.some(({ span }) => span.start <= offset && offset < span.end);
+}
+
 export function documentKey(uri: string): string {
   if (!uri.startsWith('file:')) return uri;
   try {

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { CancellationToken, LocationLink, Position, Range } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { findDefinition, findHover, isDeclarationName, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span, type ValueContext, type ValueLiteral, type ValueType } from './core';
-import { documentKey, documentRange, includeCandidateUris, physicalDocumentKey, type DocumentAnalysis, type DocumentStore } from './documents';
+import { documentKey, documentRange, includeCandidateUris, isCommentAt, physicalDocumentKey, type DocumentAnalysis, type DocumentStore } from './documents';
 
 function contains(span: Span, offset: number): boolean {
   return span.start < span.end && span.start <= offset && offset <= span.end;
@@ -62,6 +62,7 @@ export class Navigation {
     source: TextDocument, offset: number, directories: readonly string[], cancellation: CancellationToken, splitPrefix: boolean,
   ): Promise<ReferenceTarget | null | undefined> {
     const analysis = this.store.analyze(source);
+    if (isCommentAt(analysis, offset)) return null;
     const fieldKey = fieldKeyAt(analysis.value_literals, offset);
     // The core handles ordinary type queries, but cannot compare include destinations on disk.
     const ref = analysis.references.find((item) => (item.kind === 'value' || item.imported?.ambiguous) && contains(item.span, offset));
@@ -148,6 +149,7 @@ export class Navigation {
     const version = source.version;
     const offset = source.offsetAt(position);
     const analysis = this.store.analyze(source);
+    if (isCommentAt(analysis, offset)) return [];
     const resolver = new ReferenceResolver(this.store, this.configuredDirectories, cancellation);
     const scope = resolver.scope({ document: source, analysis });
     const reference = analysis.references.find((ref) => ref.kind === 'type' && contains(ref.span, offset));
@@ -316,7 +318,7 @@ export function isRecord(symbol: CoreSymbol | undefined): symbol is CoreSymbol &
 }
 
 export function enumOwner(member: ResolvedReference): CoreSymbol | undefined {
-  return member.scope.analysis.symbols.find((symbol) => symbol.kind === 'enum' && symbol.detail !== 'senum' && symbol.children.includes(member.symbol));
+  return member.scope.analysis.symbols.find((symbol) => symbol.kind === 'enum' && symbol.children.includes(member.symbol));
 }
 
 export function enumQualifier(ref: CoreReference, member: ResolvedReference, owner: CoreSymbol | undefined): ResolvedReference | undefined {
@@ -338,7 +340,7 @@ export interface ScopedType {
 // constant value and its range. Unknown or cyclic types stay unverified.
 export async function compatibleTypes(
   resolver: ReferenceResolver, expected: ScopedType, actual: ScopedType,
-  seen = new Map<ValueType, Set<ValueType>>(),
+  comparisons = new Map<ValueType, Map<ValueType, boolean | undefined>>(),
 ): Promise<boolean | undefined> {
   const left = expected.declaration?.symbol;
   const right = actual.declaration?.symbol;
@@ -368,19 +370,27 @@ export async function compatibleTypes(
   const expectedArgs = args(expected.type);
   const actualArgs = args(actual.type);
   if (expectedArgs.length !== actualArgs.length) return false;
-  let peers = seen.get(expected.type);
-  if (!peers) seen.set(expected.type, peers = new Set());
-  if (peers.has(actual.type) || seen.size >= 128) return;
-  peers.add(actual.type);
-  let known = true;
+  let peers = comparisons.get(expected.type);
+  if (peers?.has(actual.type)) return peers.get(actual.type);
+  if (!peers) {
+    if (comparisons.size >= 128) return;
+    comparisons.set(expected.type, peers = new Map());
+  }
+  // A recursive comparison stays unknown. Sibling positions reuse the finished result.
+  peers.set(actual.type, undefined);
+  let result: boolean | undefined = true;
   for (const [index, arg] of expectedArgs.entries()) {
     const left = await resolver.resolveType(expected.scope, arg);
     const right = await resolver.resolveType(actual.scope, actualArgs[index]);
-    const result = left && right ? await compatibleTypes(resolver, left, right, seen) : undefined;
-    if (result === false) return false;
-    if (result === undefined) known = false;
+    const matches = left && right ? await compatibleTypes(resolver, left, right, comparisons) : undefined;
+    if (matches === false) {
+      result = false;
+      break;
+    }
+    if (matches === undefined) result = undefined;
   }
-  return known ? true : undefined;
+  peers.set(actual.type, result);
+  return result;
 }
 
 const builtinTypes = new Set(['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'double', 'string', 'binary', 'uuid', 'slist']);

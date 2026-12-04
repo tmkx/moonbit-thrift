@@ -2100,6 +2100,10 @@ test('LSP renames dotted Thrift include prefixes without editing their comments'
   const messages = [];
   connection.onNotification('window/showMessage', ({ message }) => messages.push(message));
   await open(connection, uri, source);
+  const comment = { textDocument: { uri }, position: position(source, 'retain v1') };
+  assert.deepEqual(await connection.sendRequest('textDocument/definition', comment), []);
+  assert.equal(await connection.sendRequest('textDocument/hover', comment), null);
+  assert.deepEqual(await connection.sendRequest('textDocument/references', { ...comment, context: { includeDeclaration: false } }), []);
   const request = (name) => connection.sendRequest('workspace/willRenameFiles', {
     files: [{ oldUri: uriFor('v1.types.thrift'), newUri: uriFor(name) }],
   });
@@ -3165,6 +3169,7 @@ test('LSP type definition follows typedef chains without changing ordinary defin
     'const alias.PublicRequest COPY = DEFAULT',
     'const alias.PublicRequest IMPORTED_COPY = alias.DEFAULT',
     'service Factory { alias.PublicRequest make() }',
+    'senum Flavor { "vanilla" }',
   ].join('\r\n');
   const alias = 'include "../model.thrift"\ntypedef model.Inner PublicRequest\ntypedef model.Mode PublicMode\nconst PublicRequest DEFAULT = {}';
   const model = 'struct Request {}\nstruct Replacement {}\nenum Mode { ACTIVE }\ntypedef Request Inner';
@@ -3222,6 +3227,7 @@ test('LSP type definition follows typedef chains without changing ordinary defin
   assert.equal(prefix.targetUri, toUri('layers/alias.thrift'));
   assert.deepEqual(prefix.targetSelectionRange.start, { line: 0, character: 0 });
   assertTarget(await typeDefinition('make()'), modelUri, model, 'Request');
+  assertTarget(await typeDefinition('"vanilla"', 1), uri, source, 'Flavor');
   assert.deepEqual(await typeDefinition('execute('), []);
   assert.deepEqual(await typeDefinition('PLAIN ='), []);
   assertTarget(await definition(connection, uri, source, '"request": {},', 1), uri, source, 'request');
@@ -4177,6 +4183,10 @@ test('fbthrift compares typed collection values and resolves reserved IDs across
     'const i32 LIMIT = 15',
     'const list<i32> IDS = [NUMBER, 32768]',
     'const list<i32> ALIAS = IDS',
+    'typedef i32 Number',
+    'typedef map<Number, Number> Counts',
+    'const Counts COUNT_A = {1: 2}',
+    'const Counts COUNT_B = {1: 2}',
   ].join('\n');
   const source = [
     'package "example.dev/api"',
@@ -4186,6 +4196,7 @@ test('fbthrift compares typed collection values and resolves reserved IDs across
     'const Numbers DUPLICATE_SET = [shared.NUMBER, 0x1, 2]',
     'const set<list<i32>> NESTED_SET = [shared.VALUES, [1, 2], [2, 1]]',
     'const map<i32, list<i32>> DUPLICATE_KEYS = {1: shared.VALUES, 0x1: [1, 2], +1: [2, 1]}',
+    'const map<i32, shared.Counts> ALIASED_KEYS = {1: shared.COUNT_A, 0x1: shared.COUNT_B, +1: {1: 3}}',
     'struct Value { 1: i32 field }',
     'const map<string, Value> RECORDS = {"key": {field: 1}, \'key\': {"field": 1}, "key": {field: 2}}',
     'const list<i32> NOT_A_SET = [1, 1]',
@@ -4219,6 +4230,8 @@ test('fbthrift compares typed collection values and resolves reserved IDs across
     ['invalid-number', 1, '09', undefined],
     ['duplicate-set-element', 2, '0x1', 'shared.NUMBER'],
     ['duplicate-set-element', 2, '[1, 2]', 'shared.VALUES'],
+    ['duplicate-map-key', 2, '0x1', '1'],
+    ['duplicate-map-key', 1, '+1', '1'],
     ['duplicate-map-key', 2, '0x1', '1'],
     ['duplicate-map-key', 1, '+1', '1'],
     ['duplicate-map-key', 2, "'key'", '"key"'],
