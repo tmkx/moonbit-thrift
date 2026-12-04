@@ -45,7 +45,7 @@ function isEnum(symbol?: CoreSymbol): boolean {
 }
 
 async function checkEnumMember(
-  resolver: ReferenceResolver, ref: CoreReference, value: ResolvedReference, expected?: ScopedType,
+  resolver: ReferenceResolver, dialect: ThriftDialect, ref: CoreReference, value: ResolvedReference, expected?: ScopedType,
 ): Promise<CoreDiagnostic | undefined> {
   if (value.symbol.kind !== 'enum-member' || !expected) return;
   const { type, declaration } = expected;
@@ -54,13 +54,18 @@ async function checkEnumMember(
     if (!member || !await resolver.sameDeclaration(value, { scope: declaration.scope, symbol: member })) {
       return { code: 'value-type-mismatch', message: `Expected a member of enum '${declaration.symbol.name}', got '${ref.name}'.`, span: ref.span };
     }
-  } else if (isRecord(declaration?.symbol) || (!declaration && (type.args.length || ['string', 'binary', 'uuid'].includes(type.name)))) {
+  } else if (isRecord(declaration?.symbol) || declaration?.symbol.detail === 'senum' ||
+      (!declaration && (type.args.length || ['string', 'binary', 'uuid', 'slist'].includes(type.name)))) {
     return { code: 'value-type-mismatch', message: `Expected a ${displayType(type)} value, got enum member '${ref.name}'.`, span: ref.span };
   }
-  const bits = declaration ? undefined : integerBits.get(type.name);
   const number = value.symbol.enum_value;
-  if (bits !== undefined && number != null && !fitsInteger(BigInt(number), bits)) {
+  if (declaration || number == null) return;
+  const bits = integerBits.get(type.name);
+  if (bits !== undefined && !fitsInteger(BigInt(number), bits)) {
     return { code: 'integer-out-of-range', message: `Enum member '${ref.name}' is out of range for ${type.name}.`, span: ref.span };
+  }
+  if (dialect === 'fbthrift' && type.name === 'float' && Math.fround(number) !== number) {
+    return { code: 'lossy-integer-conversion', message: `Enum member '${ref.name}' cannot be represented exactly as float.`, span: ref.span };
   }
 }
 
@@ -156,7 +161,7 @@ async function checkEntry(
   resolver: ReferenceResolver, dialect: ThriftDialect, entry: ValueEntry, expected: ScopedType, value?: ResolvedReference,
 ): Promise<CoreDiagnostic | undefined> {
   if ('literal' in entry) return checkLiteral(entry.literal, expected.type, expected.declaration?.symbol, dialect);
-  if (value) return checkEnumMember(resolver, entry.reference, value, expected);
+  if (value) return checkEnumMember(resolver, dialect, entry.reference, value, expected);
 }
 
 function atPath({ scope, context }: ScopedContext, path: ValueContext['path']): ScopedContext {
@@ -302,7 +307,7 @@ export class ValueDiagnostics {
       const source = 'literal' in entry ? entry.literal : { kind: 'reference', text: entry.reference.name, span: entry.span };
       const scalar = await this.scalar(resolved.scope, source, active);
       if (!scalar || checkLiteral({ ...scalar, span: entry.span, context: entry.context }, expected.type, expected.declaration?.symbol, this.dialect)) return;
-      if (scalar.member && await checkEnumMember(this.resolver, { name: ref.name, kind: 'value', span: entry.span }, scalar.member, expected)) return;
+      if (scalar.member && await checkEnumMember(this.resolver, this.dialect, { name: ref.name, kind: 'value', span: entry.span }, scalar.member, expected)) return;
       return { ...scalar, declared: expected };
     } finally {
       active.delete(symbol);
@@ -349,7 +354,7 @@ export class ValueDiagnostics {
     const { span } = source;
     const { type, declaration } = expected;
     if (checkLiteral({ kind, text, span, context }, type, declaration?.symbol, this.dialect)) return;
-    if (scalar.member && await checkEnumMember(this.resolver, { name: source.text, kind: 'value', span }, scalar.member, expected)) return;
+    if (scalar.member && await checkEnumMember(this.resolver, this.dialect, { name: source.text, kind: 'value', span }, scalar.member, expected)) return;
     if (!declaration && type.name === 'bool') {
       const value = kind === 'integer' || kind === 'boolean' ? integerValue(text, this.dialect) : undefined;
       if (value === 0n || value === 1n) return value;
@@ -581,7 +586,7 @@ export class ValueDiagnostics {
   async reference(scope: ReferenceScope, ref: CoreReference, value: ResolvedReference): Promise<SemanticDiagnostic | undefined> {
     if (!ref.value_context) return;
     if (value.symbol.kind === 'enum-member') {
-      return checkEnumMember(this.resolver, ref, value, await this.resolver.expectedType(scope, ref.value_context));
+      return checkEnumMember(this.resolver, this.dialect, ref, value, await this.resolver.expectedType(scope, ref.value_context));
     }
     if (value.symbol.kind !== 'const' || !value.symbol.value_span || hasSyntaxError(value.scope, value.symbol.value_span)) return;
     const expected = await this.resolver.expectedType(scope, ref.value_context);

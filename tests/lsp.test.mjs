@@ -1006,10 +1006,13 @@ test('LSP completes annotation names, namespaces, and C++ include paths', { time
 test('LSP validates and completes legacy slist and senum values', { timeout: 15000 }, async (t) => {
   const source = [
     'senum Flavor { "vanilla", "chocolate", "cafe\'s" }',
+    'enum Numeric { READY = 1 }',
     'const Flavor GOOD = "vanilla"',
     'const Flavor BAD = 1',
     'const Flavor NEXT = ',
     'const slist NAMES = ["ok", 1]',
+    'const Flavor WRONG_FLAVOR = Numeric.READY',
+    'const slist WRONG_NAMES = Numeric.READY',
     'const list<i32> NUMBERS = NAMES',
     'const list<Flavor> ITEMS = ["ch"]',
     "const Flavor SINGLE = 'caf'",
@@ -1019,7 +1022,8 @@ test('LSP validates and completes legacy slist and senum values', { timeout: 150
   await open(connection, uri, source);
   const document = TextDocument.create(uri, 'thrift', 1, source);
   const found = (await diagnostics((item) => item.uri === uri)).diagnostics;
-  assert.deepEqual(found.filter(({ code }) => code === 'value-type-mismatch').map(({ range }) => document.getText(range)).sort(), ['1', '1', 'NAMES'].sort());
+  assert.deepEqual(found.filter(({ code }) => code === 'value-type-mismatch').map(({ range }) => document.getText(range)).sort(),
+    ['1', '1', 'NAMES', 'Numeric.READY', 'Numeric.READY']);
   const values = await completion(connection, uri, source, 'const Flavor NEXT = ', 'const Flavor NEXT = '.length);
   assert.deepEqual(values.map(({ label }) => label).filter((label) => label.startsWith('"')), ['"vanilla"', '"chocolate"', '"cafe\'s"']);
   for (const [prefix, text, result] of [
@@ -3263,7 +3267,7 @@ test('LSP type definition follows typedef chains without changing ordinary defin
   assertTarget(await typeDefinition('make()'), modelUri, edited, 'Replacement');
 });
 
-test('LSP gracefully ignores unresolved references and supports clients without definition links', { timeout: 15000 }, async (t) => {
+test('LSP supports flat document symbols and definitions without location links', { timeout: 15000 }, async (t) => {
   const source = 'struct Req {} include "missing.thrift" service Api { void execute(1: Req req, 2: missing.Resp resp, 3: other.Req other, 4: string text) }';
   const root = await fixture(t, { 'service.thrift': source });
   const uri = pathToFileURL(join(root, 'service.thrift')).href;
@@ -3273,6 +3277,12 @@ test('LSP gracefully ignores unresolved references and supports clients without 
   assert.deepEqual(result, [{ uri, range: { start: { line: 0, character: 7 }, end: { line: 0, character: 10 } } }]);
   assert.deepEqual(await connection.sendRequest('textDocument/typeDefinition', { textDocument: { uri }, position: position(source, 'Req req') }), result);
   for (const needle of ['missing.thrift', 'missing.Resp', 'other.Req', 'string text']) assert.deepEqual(await definition(connection, uri, source, needle), []);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
+  assert.deepEqual(symbols.filter(({ name }) => ['Req', 'execute', 'req'].includes(name)).map(({ name, containerName, location }) =>
+    [name, containerName, location?.uri, location && document.getText(location.range)]), [
+    ['Req', undefined, uri, 'Req'], ['execute', 'Api', uri, 'execute'], ['req', 'execute', uri, 'req'],
+  ]);
 });
 
 test('LSP hover displays documentation and RPC signatures', { timeout: 15000 }, async (t) => {
@@ -3348,9 +3358,12 @@ test('LSP applies strict fbthrift diagnostics without changing the compatible de
     '  void, stream<i32> invalidInitialResponse()',
     '  void call(1: i32 value) throws (1: optional Failure issue)',
     '}',
-    'enum State { READY = 1 }',
+    'enum State { READY = 1; LARGE = 16777217 }',
     'const State UNKNOWN = 17',
     'const State KNOWN = 1',
+    'const float LOSSY_ENUM = State.LARGE',
+    'const State ENUM_VALUE = State.LARGE',
+    'const float LOSSY_ENUM_REFERENCE = ENUM_VALUE',
     'union Choice { 1: i32 number, 2: string label }',
     'const Choice MULTIPLE = {"number": 1, "label": "two"}',
     'const i32 BOOL_AS_INT = true',
@@ -3400,6 +3413,8 @@ test('LSP applies strict fbthrift diagnostics without changing the compatible de
   ]);
   assert.deepEqual(found.filter(({ code }) => ['value-type-mismatch', 'lossy-integer-conversion', 'empty-container-conversion'].includes(code))
     .map(({ code, severity, range }) => [code, severity, document.getText(range)]), [
+    ['lossy-integer-conversion', 1, 'State.LARGE'],
+    ['lossy-integer-conversion', 1, 'ENUM_VALUE'],
     ['lossy-integer-conversion', 1, 'INTEGER'],
     ['value-type-mismatch', 1, 'true'],
     ['lossy-integer-conversion', 1, '16777217'],
@@ -4628,7 +4643,8 @@ test('deprecated metadata resolves the canonical annotation and reaches auto-imp
   await open(connection, fake, fakeSource);
   await diagnostics((item) => item.uri === fake);
   const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri: fake } });
-  assert.deepEqual(symbols.filter(({ tags }) => tags?.includes(1)).map(({ name }) => name), ['Legacy']);
+  assert.deepEqual(symbols.filter(({ tags }) => tags?.includes(1)).map(({ name, containerName }) => [name, containerName]),
+    [['Legacy', undefined], ['STALE', 'State']]);
   const workspace = await connection.sendRequest('workspace/symbol', { query: 'NotOld' });
   assert.equal(workspace.find(({ name }) => name === 'NotOld').tags, undefined);
   const members = await completion(connection, fake, fakeSource, '= ST', '= ST'.length);

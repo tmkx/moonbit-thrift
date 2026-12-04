@@ -41,9 +41,19 @@ async function documentSymbol(source: DocumentAnalysis, symbol: CoreSymbol, reso
   };
 }
 
-export async function documentSymbols({ document, analysis }: DocumentAnalysis, resolver: ReferenceResolver): Promise<DocumentSymbol[]> {
-  const source = { document, analysis };
-  return Promise.all(analysis.symbols.map((symbol) => documentSymbol(source, symbol, resolver)));
+export async function documentSymbols(source: DocumentAnalysis, resolver: ReferenceResolver, hierarchical: boolean): Promise<DocumentSymbol[] | SymbolInformation[]> {
+  const symbols = await Promise.all(source.analysis.symbols.map((symbol) => documentSymbol(source, symbol, resolver)));
+  if (hierarchical) return symbols;
+
+  const flat: SymbolInformation[] = [];
+  function append(nodes: DocumentSymbol[], containerName?: string): void {
+    for (const { name, kind, tags, selectionRange, children } of nodes) {
+      flat.push({ name, kind, tags, containerName, location: { uri: source.document.uri, range: selectionRange } });
+      if (children?.length) append(children, name);
+    }
+  }
+  append(symbols);
+  return flat;
 }
 
 export function documentSelectionRanges({ document, analysis }: DocumentAnalysis, positions: Position[]): SelectionRange[] {

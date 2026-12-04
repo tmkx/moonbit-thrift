@@ -110,6 +110,7 @@ const codeLensScans = new WeakMap<TextDocument, Set<string>>();
 let codeLensRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 let supportsDefinitionLinks = false;
 let supportsTypeDefinitionLinks = false;
+let supportsHierarchicalDocumentSymbols = false;
 let supportsDiagnosticRelatedInformation = false;
 let supportsVersionedEdits = false;
 let supportsWorkspaceFolders = false;
@@ -196,6 +197,7 @@ connection.onInitialize((params) => {
   supportsDefinitionLinks = params.capabilities.textDocument?.definition?.linkSupport === true;
   supportsTypeDefinitionLinks = params.capabilities.textDocument?.typeDefinition?.linkSupport === true;
   supportsDiagnosticRelatedInformation = params.capabilities.textDocument?.publishDiagnostics?.relatedInformation === true;
+  supportsHierarchicalDocumentSymbols = params.capabilities.textDocument?.documentSymbol?.hierarchicalDocumentSymbolSupport === true;
   supportsVersionedEdits = params.capabilities.workspace?.workspaceEdit?.documentChanges === true;
   supportsWorkspaceFolders = params.capabilities.workspace?.workspaceFolders === true;
   lineFoldingOnly = params.capabilities.textDocument?.foldingRange?.lineFoldingOnly === true;
@@ -1233,9 +1235,11 @@ connection.onDocumentRangeFormatting(async ({ textDocument, range, options }, ca
 
 connection.onDocumentSymbol(async ({ textDocument }, cancellation) => {
   const document = documents.get(textDocument.uri);
-  if (!document) return [];
+  if (!document || cancellation.isCancellationRequested) return [];
+  const version = document.version;
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
-  return documentSymbols({ document, analysis: store.analyze(document) }, resolver);
+  const symbols = await documentSymbols({ document, analysis: store.analyze(document) }, resolver, supportsHierarchicalDocumentSymbols);
+  return store.isCurrent(document, version, cancellation) ? symbols : [];
 });
 
 connection.onSelectionRanges(({ textDocument, positions }, cancellation) => {
