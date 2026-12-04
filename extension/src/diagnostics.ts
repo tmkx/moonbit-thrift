@@ -384,7 +384,7 @@ async function serviceInheritance(root: ReferenceScope, resolver: ReferenceResol
     const { service } = next;
     const restore = new Map<string, MethodDeclaration | undefined>();
     for (const method of service.symbol.children) {
-      const { name } = method;
+      const name = method.kind === 'performs' ? `create${method.name}` : method.name;
       if (restore.has(name)) continue; // The core already reports duplicates within this service.
       const inherited = methods.get(name);
       restore.set(name, inherited);

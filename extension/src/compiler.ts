@@ -77,7 +77,8 @@ export async function compile(
   const json = configuration.outputFormat !== 'text' ? streams.map(parseJsonDiagnostics) : [];
   for (const { entries } of json) for (const entry of entries) add(entry);
   const custom = configuration.outputPattern ? new RegExp(configuration.outputPattern) : undefined;
-  const native = /^\[(error|warning|failure):(.+):(\d+)\]\s*(.*)$/i;
+  // Try the position-bearing form first because the file path may contain ']'.
+  const native = /^\[(?<severity>error|warning|failure|info|debug):(?:(?<positionedFile>.+):(?<row>\d+)\]\s*(?<positionedMessage>.*)|(?<file>.+?)\][ \t]+(?<message>\S.*))$/i;
   const located = (line: string) => line.match(/^(.+?):(\d+)(?::(\d+))?:\s*(?:(error|fatal|warning|warn|note|info)\s*:\s*)?(.+)$/i)
     ?? line.match(/^\[(error|fatal|warning|warn|note|info)\]\s+(.+?):(\d+)(?::(\d+))?\s*:?\s*(.+)$/i);
   const acceptText = configuration.outputFormat !== 'json' || !diagnostics.size;
@@ -92,9 +93,11 @@ export async function compile(
       if (acceptText) add({ file: groups.file, line: number(groups.line), column: number(groups.column), severity: groups.severity, message: groups.message });
       continue;
     }
-    const apache = native.exec(line);
-    if (apache) {
-      const [, severity, file, row, header] = apache;
+    const bracketed = native.exec(line)?.groups;
+    if (bracketed) {
+      const { severity, row } = bracketed;
+      const file = bracketed.positionedFile ?? bracketed.file;
+      const header = bracketed.positionedMessage ?? bracketed.message ?? '';
       const next = lines[index + 1]?.trim();
       const hasBody = (!header || header.startsWith('(last token was ')) && next &&
         !native.test(next) && !located(next) && !custom?.exec(next)?.groups?.file;
@@ -151,7 +154,7 @@ function diagnosticSeverity(value: string | number | undefined): DiagnosticSever
   switch (typeof value === 'string' ? value.toLowerCase() : value) {
     case 2: case 'warning': case 'warn': return DiagnosticSeverity.Warning;
     case 3: case 'information': case 'info': case 'note': return DiagnosticSeverity.Information;
-    case 4: case 'hint': return DiagnosticSeverity.Hint;
+    case 4: case 'hint': case 'debug': return DiagnosticSeverity.Hint;
     default: return DiagnosticSeverity.Error;
   }
 }

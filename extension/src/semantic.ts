@@ -9,6 +9,7 @@ import {
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CoreSymbol, Span } from './core';
 import { documentRange, type DocumentAnalysis } from './documents';
+import { referencedInclude } from './includes';
 import { enumMemberSpan, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ResolvedReference } from './navigation';
 import { isDeprecatedResolved } from './metadata';
 
@@ -97,7 +98,7 @@ export async function semanticTokens(
         }
       }
     }
-    if (ref.imported) add(ref.imported.prefix_span, 'namespace');
+    if (ref.imported && referencedInclude(ref, resolved)) add(ref.imported.prefix_span, 'namespace');
   }
   for (const literal of analysis.value_literals) {
     if (!literal.fields) continue;

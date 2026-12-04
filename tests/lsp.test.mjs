@@ -248,12 +248,14 @@ test('LSP checks implicit field IDs and fixes ignored optional RPC parameters', 
 test('LSP returns semantic classifications and inferred numeric hints', { timeout: 15000 }, async (t) => {
   const source = [
     'include "types.model.thrift"',
+    'include "Local.thrift"',
     'enum Local { FIRST, FIXED = 5, NEXT }',
     'struct Request { string first, 4: types /* comment words */ .model.User fixed, string next }',
     'const types.model.State DEFAULT = types.model /* another comment */ .State.READY',
+    'const i32 SHADOWED = Local.FIRST',
   ].join('\n');
   const types = 'struct User {}\nenum State { READY }';
-  const root = await fixture(t, { 'api.thrift': source, 'types.model.thrift': types });
+  const root = await fixture(t, { 'api.thrift': source, 'types.model.thrift': types, 'Local.thrift': 'const i32 FIRST = 10' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, capabilities } = await startServer(t);
   await open(connection, uri, source);
@@ -270,7 +272,7 @@ test('LSP returns semantic classifications and inferred numeric hints', { timeou
     const start = { line, character };
     const end = { line, character: character + semantic.data[i + 2] };
     decoded.push({
-      text: document.getText({ start, end }), type: names[semantic.data[i + 3]],
+      text: document.getText({ start, end }), line, type: names[semantic.data[i + 3]],
       modifiers: modifiers.filter((_, index) => semantic.data[i + 4] & (1 << index)),
     });
   }
@@ -278,6 +280,8 @@ test('LSP returns semantic classifications and inferred numeric hints', { timeou
   assert.ok(decoded.some(({ text, type }) => text === 'User' && type === 'type'));
   assert.ok(decoded.some(({ text, type, modifiers: values }) => text === 'DEFAULT' && type === 'variable' && values.includes('readonly')));
   assert.ok(decoded.some(({ text, type }) => text === 'READY' && type === 'enumMember'));
+  assert.deepEqual(decoded.filter(({ line, text }) => line === position(source, 'SHADOWED').line && (text === 'Local' || text === 'FIRST'))
+    .map(({ text, type }) => [text, type]), [['Local', 'enum'], ['FIRST', 'enumMember']]);
   assert.ok(decoded.every(({ text }) => !['comment', 'words', 'another'].includes(text)));
 
   const hints = await connection.sendRequest('textDocument/inlayHint', {
@@ -906,8 +910,9 @@ test('LSP completes record keys without duplicating quotes or commented separato
   assert.deepEqual((await completion(connection, uri, source, 'LATER = {""', 'LATER = {"'.length)).map(({ label }) => label), ['name']);
 });
 
-test('LSP completes include paths from local and configured directories without changing quotes', { timeout: 15000 }, async (t) => {
-  const source = `include "id"\ninclude 'idl/paStale.thrift'\ninclude "idl/"\n`;
+test('LSP completes include paths from local and configured directories without losing suffixes or quotes', { timeout: 15000 }, async (t) => {
+  const escapedPath = 'id\\u002fpath.thrift';
+  const source = `include "id"\ninclude 'idl/paStale.thrift'\ninclude "idl/"\ninclude "id/path.thrift"\ninclude "${escapedPath}"\ninclude 'idl/pa`;
   const root = await fixture(t, {
     'client/api.thrift': source,
     'client/idl/path.thrift': '',
@@ -937,6 +942,15 @@ test('LSP completes include paths from local and configured directories without 
   });
   const all = await completion(connection, uri, source, 'idl/"', 'idl/'.length);
   assert.deepEqual(all.map((item) => item.label).sort(), ['idl/other.thrift', "idl/path'quoted.thrift", 'idl/path.thrift', 'idl/UPPER.THRIFT'].sort());
+  const apply = (edit) => TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, source), [edit]);
+  for (const path of ['id/path.thrift', escapedPath]) {
+    const [folder] = await completion(connection, uri, source, path, 'id'.length);
+    assert.equal(apply(folder.textEdit), source.replace(`"${path}"`, '"idl/path.thrift"'));
+  }
+  const point = TextDocument.create(uri, 'thrift', 1, source).positionAt(source.length);
+  const incomplete = await connection.sendRequest('textDocument/completion', { textDocument: { uri }, position: point });
+  const file = incomplete.find(({ label }) => label === 'idl/path.thrift');
+  assert.ok(apply(file.textEdit).endsWith("include 'idl/path.thrift'"));
 });
 
 test('LSP completes annotation names, namespaces, and C++ include paths', { timeout: 15000 }, async (t) => {
@@ -2892,18 +2906,27 @@ test('LSP supports modern interactions performs and streaming returns', { timeou
     'interaction Chat { readonly stream<Message throws (1: Failure issue)> follow() }',
     'service Api {',
     '  performs Chat;',
+    '  void Chat()',
     '  readonly Message, sink<Message, Message>, stream<Message> sync()',
     '  idempotent sink<Message throws (1: Failure sending), Message throws (1: Failure finishing)> publish() throws (1: Failure opening)',
     '}',
     'service Invalid { performs Message; }',
+    'service LocalFactory { performs Chat; void createChat() }',
+    'service FactoryBase { performs Chat; }',
+    'service FactoryChild extends FactoryBase { void createChat() }',
   ].join('\n');
   const uri = 'untitled:modern-thrift';
   const { connection, diagnostics } = await startServer(t);
   await open(connection, uri, source);
   const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
-  assert.deepEqual(found.map(({ code }) => code), ['invalid-performs-type']);
+  const doc = TextDocument.create(uri, 'thrift', 1, source);
+  assert.deepEqual(found.map(({ code, range }) => [code, doc.getText(range)]), [
+    ['duplicate-method-name', 'createChat'], ['invalid-performs-type', 'Message'], ['duplicate-inherited-method-name', 'createChat'],
+  ]);
   const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
-  assert.deepEqual(symbols.map(({ name }) => name), ['example.dev/chat', 'Failure', 'Message', 'Chat', 'Api', 'Invalid']);
+  assert.deepEqual(symbols.map(({ name }) => name), [
+    'example.dev/chat', 'Failure', 'Message', 'Chat', 'Api', 'Invalid', 'LocalFactory', 'FactoryBase', 'FactoryChild',
+  ]);
   assert.equal(symbols[3].children[0].detail, 'stream<Message>');
   assert.equal(symbols[4].children[0].kind, 24);
   assert.match((await hover(connection, uri, source, 'follow()')).contents.value,
@@ -3881,9 +3904,10 @@ test('compiler runs cancel stale saves, clear failed results, and accept JSON di
 });
 
 test('compiler workspace deduplicates disk diagnostics and reports unlocated failures', { timeout: 15000 }, async (t) => {
-  const root = await fixture(t, { 'first.thrift': 'struct First {}', 'shared.thrift': 'struct Shared {}' });
+  const firstPath = 'first [model].thrift';
+  const root = await fixture(t, { [firstPath]: 'struct First {}', 'shared.thrift': 'struct Shared {}' });
   const uri = pathToFileURL(join(root, 'shared.thrift')).href;
-  const first = pathToFileURL(join(root, 'first.thrift')).href;
+  const first = pathToFileURL(join(root, firstPath)).href;
   let compiler = {
     path: process.execPath,
     arguments: ['-e', 'process.stderr.write(process.argv[1] + ":1:1: warning: shared warning\\n")', join(root, 'shared.thrift')],
@@ -3914,13 +3938,18 @@ test('compiler workspace deduplicates disk diagnostics and reports unlocated fai
     'console.error("[ERROR:" + process.argv[1] + ":1] (last token was \'}\')")',
     'console.error("syntax error")',
     'console.error("[WARNING:" + process.argv[1] + ":1] deprecated construct")',
+    'console.error("[INFO:" + process.argv[1] + ":1] compiler information")',
+    'console.error("[DEBUG:" + process.argv[1] + ":1] compiler detail")',
+    'console.error("[ERROR:" + process.argv[1] + "] file-level error")',
     'process.exitCode = 1',
-  ].join(';'), join(root, 'first.thrift')];
-  assert.equal((await connection.sendRequest('moonbitThrift/runCompiler', { uri: first })).diagnostics, 2);
+  ].join(';'), join(root, firstPath)];
+  assert.equal((await connection.sendRequest('moonbitThrift/runCompiler', { uri: first })).diagnostics, 5);
   const native = published.filter((item) => item.uri === first).at(-1).diagnostics;
-  assert.deepEqual(native.map(({ message, severity }) => [message, severity]), [['syntax error', 1], ['deprecated construct', 2]]);
+  assert.deepEqual(native.map(({ message, severity }) => [message, severity]), [
+    ['syntax error', 1], ['deprecated construct', 2], ['compiler information', 3], ['compiler detail', 4], ['file-level error', 1],
+  ]);
 
-  compiler.arguments = ['-e', 'process.stderr.write("configuration is invalid"); process.exitCode = 1;'];
+  compiler.arguments = ['-e', 'process.stderr.write("[ERROR: configuration is invalid]"); process.exitCode = 1;'];
   const failed = await connection.sendRequest('moonbitThrift/runCompiler', { uri: first });
   assert.match(failed.failed, /exited with code 1[^]*configuration is invalid/);
   assert.equal(failed.diagnostics, 0);
@@ -3930,13 +3959,13 @@ test('compiler workspace deduplicates disk diagnostics and reports unlocated fai
   compiler.arguments = ['-e', [
     "require('node:fs').writeFileSync(process.argv[1], '')",
     'setTimeout(() => process.stderr.write(process.argv[2] + ":1:1: warning: old saved version\\n"), 1000)',
-  ].join(';'), join(root, 'started'), join(root, 'first.thrift')];
+  ].join(';'), join(root, 'started'), join(root, firstPath)];
   const watcher = watch(root, { persistent: false });
   t.after(() => watcher.close());
   const started = once(watcher, 'change');
   const running = connection.sendRequest('moonbitThrift/runCompiler', { uri: first });
   assert.equal((await started)[1], 'started');
-  await writeFile(join(root, 'first.thrift'), 'struct NewVersion {}');
+  await writeFile(join(root, firstPath), 'struct NewVersion {}');
   await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: first, type: 2 }] });
   assert.equal((await running).cancelled, true);
   assert.ok(!published.some((item) => item.uri === first && item.diagnostics.some(({ message }) => message === 'old saved version')));
@@ -4269,7 +4298,7 @@ test('fbthrift validates canonical boxing annotations and rejects non-void onewa
   ]);
 });
 
-test('fbthrift checks transitive mixins, exception message fields and union qualifiers', { timeout: 15000 }, async (t) => {
+test('fbthrift checks transitive mixins, exception messages and strict field annotations', { timeout: 15000 }, async (t) => {
   const shared = [
     'package "example.dev/shared"',
     'include "thrift.thrift"',
@@ -4289,10 +4318,21 @@ test('fbthrift checks transitive mixins, exception message fields and union qual
     'exception Bad { @thrift.ExceptionMessage 1: i32 code; @thrift.ExceptionMessage 2: string text }',
     'typedef binary MessageText',
     'exception Valid { @thrift.ExceptionMessage 1: MessageText text }',
+    'struct Writes { @thrift.TerseWrite 1: optional i32 qualified; @thrift.TerseWrite 2: i32 valid }',
+    'union TerseUnion { @thrift.TerseWrite 1: i32 data }',
+    'struct Defaults {',
+    '  @thrift.AllowUnsafeOptionalCustomDefaultValue 1: optional i32 noDefault',
+    '  @thrift.AllowUnsafeOptionalCustomDefaultValue 2: optional i32 valid = 1',
+    '  @thrift.AllowUnsafeUnionFieldCustomDefaultValue 3: i32 wrongOwner = 1',
+    '}',
+    'union AllowedDefault { @thrift.AllowUnsafeUnionFieldCustomDefaultValue 1: i32 value = 1 }',
   ].join('\n');
   const root = await fixture(t, {
     'api.thrift': source, 'shared.thrift': shared,
-    'thrift.thrift': 'package "facebook.com/thrift/annotation"\nstruct Mixin {}\nstruct ExceptionMessage {}',
+    'thrift.thrift': [
+      'package "facebook.com/thrift/annotation"', 'struct Mixin {}', 'struct ExceptionMessage {}', 'struct TerseWrite {}',
+      'struct AllowUnsafeOptionalCustomDefaultValue {}', 'struct AllowUnsafeUnionFieldCustomDefaultValue {}',
+    ].join('\n'),
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, diagnostics } = await startServer(t, {
@@ -4307,6 +4347,9 @@ test('fbthrift checks transitive mixins, exception message fields and union qual
     ['mixin-field-conflict', 1, 'shared'], ['invalid-mixin-type', 1, 'i32'], ['optional-mixin', 1, 'optional'],
     ['mixin-in-union', 1, 'thrift.Mixin'], ['exception-message-outside-exception', 1, 'thrift.ExceptionMessage'],
     ['invalid-exception-message-type', 1, 'i32'], ['duplicate-exception-message', 1, 'thrift.ExceptionMessage'],
+    ['invalid-terse-write', 1, 'thrift.TerseWrite'], ['invalid-terse-write', 1, 'thrift.TerseWrite'],
+    ['invalid-optional-default-annotation', 1, 'thrift.AllowUnsafeOptionalCustomDefaultValue'],
+    ['invalid-union-default-annotation', 1, 'thrift.AllowUnsafeUnionFieldCustomDefaultValue'],
   ]);
   const [conflict] = found.find(({ code }) => code === 'mixin-field-conflict').relatedInformation;
   const sharedUri = pathToFileURL(join(root, 'shared.thrift')).href;

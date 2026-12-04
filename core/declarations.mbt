@@ -745,7 +745,11 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           if operation.name != "<missing>" {
             self.check_name(
               names,
-              operation.name,
+              if operation.kind == Performs {
+                "create" + operation.name
+              } else {
+                operation.name
+              },
               operation.selection,
               "duplicate-method-name",
               "RPC method",

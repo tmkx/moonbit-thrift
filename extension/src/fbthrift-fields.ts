@@ -5,16 +5,32 @@ import { documentRange } from './documents';
 import { annotationTarget, isCanonicalAnnotationPackage } from './metadata';
 import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 
-export type FieldAnnotations = Map<CoreSymbol, { mixin?: Span; exceptionMessage?: Span }>;
+interface FieldAnnotationSpans {
+  mixin?: Span;
+  exceptionMessage?: Span;
+  terseWrite?: Span;
+  allowOptionalDefault?: Span;
+  allowUnionDefault?: Span;
+}
+
+const annotationKeys = new Map<string, keyof FieldAnnotationSpans>([
+  ['Mixin', 'mixin'],
+  ['ExceptionMessage', 'exceptionMessage'],
+  ['TerseWrite', 'terseWrite'],
+  ['AllowUnsafeOptionalCustomDefaultValue', 'allowOptionalDefault'],
+  ['AllowUnsafeUnionFieldCustomDefaultValue', 'allowUnionDefault'],
+]);
+
+export type FieldAnnotations = Map<CoreSymbol, FieldAnnotationSpans>;
 
 type ScopedSymbol = Pick<ResolvedReference, 'scope' | 'symbol'>;
 
 export function recordFieldAnnotation(annotations: FieldAnnotations, field: CoreSymbol, name: string, span: Span): void {
-  if (field.kind !== 'field' || (name !== 'Mixin' && name !== 'ExceptionMessage')) return;
+  const key = annotationKeys.get(name);
+  if (field.kind !== 'field' || !key) return;
   let entry = annotations.get(field);
   if (!entry) annotations.set(field, entry = {});
-  if (name === 'Mixin') entry.mixin ??= span;
-  else entry.exceptionMessage ??= span;
+  entry[key] ??= span;
 }
 
 export async function validateFbthriftFields(
@@ -109,7 +125,23 @@ export async function validateFbthriftFields(
     for (const field of owner.children) {
       if (cancellation.isCancellationRequested) return [];
       add({ scope: root, symbol: field }, field, false);
-      const { mixin, exceptionMessage } = annotations.get(field) ?? {};
+      const { mixin, exceptionMessage, terseWrite, allowOptionalDefault, allowUnionDefault } = annotations.get(field) ?? {};
+      if (terseWrite && (owner.kind === 'union' || field.qualifier_span)) diagnostics.push({
+        code: 'invalid-terse-write',
+        message: owner.kind === 'union' ? '@thrift.TerseWrite is not allowed on union fields.'
+          : '@thrift.TerseWrite requires an unqualified field.',
+        span: terseWrite,
+      });
+      if (allowOptionalDefault && (owner.kind === 'union' || field.qualifier !== 'optional' || !field.value_span)) diagnostics.push({
+        code: 'invalid-optional-default-annotation',
+        message: '@thrift.AllowUnsafeOptionalCustomDefaultValue requires an optional struct or exception field with a custom default.',
+        span: allowOptionalDefault,
+      });
+      if (allowUnionDefault && (owner.kind !== 'union' || !field.value_span)) diagnostics.push({
+        code: 'invalid-union-default-annotation',
+        message: '@thrift.AllowUnsafeUnionFieldCustomDefaultValue requires a union field with a custom default.',
+        span: allowUnionDefault,
+      });
       if (mixin) {
         const target = await mixinType(root, field);
         if (owner.kind === 'union') diagnostics.push({

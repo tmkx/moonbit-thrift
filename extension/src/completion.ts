@@ -40,8 +40,14 @@ async function includePaths(
   const stem = prefix.slice(slash).toLowerCase();
   const roots = isAbsolute(parent) ? [parent] : [dirname(fileURLToPath(source.uri)), ...directories];
   const parents = new Set(roots.map((root) => resolve(root, parent)));
-  const range = documentRange(source, query.span);
-  const rawPrefix = source.getText().slice(query.span.start, offset);
+  const text = source.getText();
+  const rawPrefix = text.slice(query.span.start, offset);
+  const remaining = text.slice(offset, query.span.end);
+  // Keep later components when completing a directory in the middle of a path.
+  const separator = /\/|\\(?:\\|x(?:2[fF]|5[cC])|u00(?:2[fF]|5[cC]))/.exec(remaining);
+  const end = separator ? offset + separator.index + separator[0].length : query.span.end;
+  const range = documentRange(source, { start: query.span.start, end });
+  const closed = text[query.span.end] === query.quote;
   const items = new Map<string, CompletionItem>();
   for (const directory of parents) {
     const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
@@ -51,13 +57,13 @@ async function includePaths(
       const target = entry.isSymbolicLink() ? await stat(resolve(directory, entry.name)).catch(() => undefined) : entry;
       if (cancellation.isCancellationRequested) return [];
       const folder = target?.isDirectory();
-      if (!folder && (!target?.isFile() || (thriftOnly && !isThriftFile(entry.name)))) continue;
+      if (!folder && (separator || !target?.isFile() || (thriftOnly && !isThriftFile(entry.name)))) continue;
       const label = `${parent}${entry.name}${folder ? '/' : ''}`;
       if (items.has(label)) continue;
       items.set(label, {
         label,
         kind: folder ? CompletionItemKind.Folder : CompletionItemKind.File,
-        textEdit: { range, newText: escapeIncludePath(label, query.quote) },
+        textEdit: { range, newText: escapeIncludePath(label, query.quote) + (!folder && !closed ? query.quote : '') },
         filterText: rawPrefix + escapeIncludePath(label.slice(prefix.length), query.quote),
         command: folder ? { command: 'editor.action.triggerSuggest', title: 'Complete Include Path' } : undefined,
       });
