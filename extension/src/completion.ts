@@ -5,7 +5,7 @@ import { CompletionItemKind, CompletionItemTag, SymbolKind, type CancellationTok
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CompletionQuery, CoreSymbol } from './core';
 import { documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis, type DocumentStore } from './documents';
-import { compatibleTypes, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
+import { compatibleTypes, isRecord, qualifiedEnumName, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import { isThriftFile } from './workspace';
 import type { WorkspaceSymbols } from './workspace-symbols';
 import { isDeprecatedResolved, type AnnotationFilter } from './metadata';
@@ -71,27 +71,6 @@ async function includePaths(
     }
   }
   return [...items.values()];
-}
-
-async function qualifiedEnumName(
-  source: DocumentAnalysis, query: CompletionQuery, target: ResolvedReference, resolver: ReferenceResolver,
-): Promise<{ name: string; include?: TextEdit } | undefined> {
-  const scope = resolver.scope(source);
-  if (await resolver.sameScope(scope, target.scope)) return { name: target.symbol.name };
-  for (const prefix of scope.includesByPrefix.keys()) {
-    const name = `${prefix}.${target.symbol.name}`;
-    if (scope.includePrefixFor(`${name}.`) !== prefix) continue;
-    const included = await resolver.prefixTarget(scope, prefix);
-    if (typeof included !== 'string' && await resolver.sameScope(included, target.scope)) return { name };
-  }
-  const uri = target.scope.document.uri;
-  if (!source.document.uri.startsWith('file:') || !uri.startsWith('file:')) return;
-  const path = fileURLToPath(uri);
-  const prefix = includeFilePrefix(path);
-  if (!includePrefix.test(prefix) || source.analysis.includes.some((entry) => includePrefixesOverlap(entry.prefix, prefix))) return;
-  const from = dirname(fileURLToPath(source.document.uri));
-  const include = includeEdit(source, relative(from, path).split(sep).join('/'));
-  if (source.document.offsetAt(include.range.start) < query.span.start) return { name: `${prefix}.${target.symbol.name}`, include };
 }
 
 export async function complete(
@@ -201,7 +180,7 @@ export async function complete(
   const expectedEnum = symbol?.kind === 'enum' && symbol.detail !== 'senum' ? symbol : undefined;
   if (queryKind === 'value' && expectedDeclaration && symbol?.kind === 'enum' && !prefix.includes('.')) {
     const requireQualifier = dialect === 'fbthrift' && expectedEnum !== undefined;
-    const qualified = requireQualifier ? await qualifiedEnumName(source, query, expectedDeclaration, resolver) : undefined;
+    const qualified = requireQualifier ? await qualifiedEnumName(source, query.span.start, expectedDeclaration, resolver) : undefined;
     for (const member of symbol.children) {
       if (cancellation.isCancellationRequested) return [];
       if (requireQualifier && !qualified) break;

@@ -1,10 +1,10 @@
 import { realpath } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CancellationToken, LocationLink, Position, Range } from 'vscode-languageserver/node';
+import type { CancellationToken, LocationLink, Position, Range, TextEdit } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { findDefinition, findHover, isDeclarationName, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span, type ValueContext, type ValueLiteral, type ValueType } from './core';
-import { documentKey, documentRange, includeCandidateUris, isCommentAt, physicalDocumentKey, type DocumentAnalysis, type DocumentStore } from './documents';
+import { documentKey, documentRange, includeCandidateUris, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, isCommentAt, physicalDocumentKey, type DocumentAnalysis, type DocumentStore } from './documents';
 
 function contains(span: Span, offset: number): boolean {
   return span.start < span.end && span.start <= offset && offset <= span.end;
@@ -336,6 +336,27 @@ export function enumQualifier(ref: CoreReference, member: ResolvedReference, own
 
 export function enumMemberSpan(ref: CoreReference, symbol: CoreSymbol): Span {
   return { start: ref.span.end - symbol.name.length, end: ref.span.end };
+}
+
+export async function qualifiedEnumName(
+  source: DocumentAnalysis, offset: number, target: ResolvedReference, resolver: ReferenceResolver,
+): Promise<{ name: string; include?: TextEdit } | undefined> {
+  const scope = resolver.scope(source);
+  if (await resolver.sameScope(scope, target.scope)) return { name: target.symbol.name };
+  for (const prefix of scope.includesByPrefix.keys()) {
+    const name = `${prefix}.${target.symbol.name}`;
+    if (scope.includePrefixFor(`${name}.`) !== prefix) continue;
+    const included = await resolver.prefixTarget(scope, prefix);
+    if (typeof included !== 'string' && await resolver.sameScope(included, target.scope)) return { name };
+  }
+  const uri = target.scope.document.uri;
+  if (!source.document.uri.startsWith('file:') || !uri.startsWith('file:')) return;
+  const path = fileURLToPath(uri);
+  const prefix = includeFilePrefix(path);
+  if (!includePrefix.test(prefix) || source.analysis.includes.some((entry) => includePrefixesOverlap(entry.prefix, prefix))) return;
+  const from = dirname(fileURLToPath(source.document.uri));
+  const include = includeEdit(source, relative(from, path).split(sep).join('/'));
+  if (source.document.offsetAt(include.range.start) < offset) return { name: `${prefix}.${target.symbol.name}`, include };
 }
 
 export interface ScopedType {

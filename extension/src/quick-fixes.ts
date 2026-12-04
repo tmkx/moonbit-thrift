@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
 import { isDeclarationName, isInteractionFactoryReference, type CoreSymbol, type Span } from './core';
 import { documentEol, documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, qualifiedNameEdits, type DocumentAnalysis } from './documents';
-import { compatibleTypes, fieldKeyReplacement, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
+import { compatibleTypes, fieldKeyReplacement, isRecord, qualifiedEnumName, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import { canIdentifyUnusedIncludes, redundantIncludeEdit } from './includes';
 import { annotationScopeFilter } from './metadata';
 import type { ThriftDialect } from './diagnostics';
@@ -18,19 +18,23 @@ export function isFixableDiagnostic(diagnostic: Diagnostic): boolean {
   return diagnostic.source === 'moonbit-thrift' && (diagnostic.code === 'unresolved-type' || diagnostic.code === 'unresolved-service' ||
     diagnostic.code === 'unresolved-value' || diagnostic.code === 'unresolved-annotation' || diagnostic.code === 'unresolved-include' || diagnostic.code === 'unknown-record-field' ||
     diagnostic.code === 'optional-rpc-parameter' || diagnostic.code === 'redundant-include' || diagnostic.code === 'unused-include' ||
-    diagnostic.code === 'throws-field-qualifier');
+    diagnostic.code === 'throws-field-qualifier' || diagnostic.code === 'unqualified-enum-value');
 }
 
 function editDistance(left: string, right: string): number {
-  const previous = [...Array(right.length + 1).keys()];
+  let previous = [...Array(right.length + 1).keys()];
+  let twoBack: number[] | undefined;
   for (let i = 1; i <= left.length; i++) {
-    let diagonal = previous[0];
-    previous[0] = i;
+    const current = [i];
     for (let j = 1; j <= right.length; j++) {
-      const above = previous[j];
-      previous[j] = Math.min(previous[j] + 1, previous[j - 1] + 1, diagonal + (left[i - 1] === right[j - 1] ? 0 : 1));
-      diagonal = above;
+      let distance = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1));
+      if (twoBack && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1]) {
+        distance = Math.min(distance, twoBack[j - 2] + 1);
+      }
+      current.push(distance);
     }
+    twoBack = previous;
+    previous = current;
   }
   return previous[right.length];
 }
@@ -42,7 +46,7 @@ function closestName(name: string, names: Iterable<string>): string | undefined 
   let distance = limit + 1;
   let ambiguous = false;
   for (const candidate of new Set(names)) {
-    if (candidate === name) continue;
+    if (candidate === name || Math.abs(candidate.length - needle.length) > limit) continue;
     const current = editDistance(needle, candidate.toLowerCase());
     if (current < distance) {
       best = candidate;
@@ -150,8 +154,35 @@ export async function quickFixes(
       continue;
     }
     const ref = scope.referenceStartingAt(start);
-    const unresolvedCode = ref?.annotation ? 'unresolved-annotation' : `unresolved-${ref?.kind}`;
-    if (!ref || ref.span.end !== end || diagnostic.code !== unresolvedCode || scope.find(ref.kind, ref.name)) continue;
+    if (!ref || ref.span.end !== end) continue;
+    const qualifyEnum = diagnostic.code === 'unqualified-enum-value';
+    const unresolvedCode = ref.annotation ? 'unresolved-annotation' : `unresolved-${ref.kind}`;
+    if (!qualifyEnum && (diagnostic.code !== unresolvedCode || scope.find(ref.kind, ref.name))) continue;
+    const action = (title: string, target: DocumentAnalysis, edits: TextEdit[]): CodeAction => ({
+      title, kind: CodeActionKind.QuickFix, diagnostics: [diagnostic],
+      edit: { changes: { [resolver.editorDocument(target.document).uri]: edits } },
+    });
+    const expected = await resolver.expectedType(scope, ref.value_context);
+    const candidates: CodeAction[] = [];
+    const expectedEnum = expected?.declaration;
+    if (ref.kind === 'value' && !ref.name.includes('.') && expectedEnum?.symbol.kind === 'enum' && expectedEnum.symbol.detail !== 'senum') {
+      const names = expectedEnum.symbol.children.map(({ name }) => name).filter((name) => name !== '<missing>');
+      const member = qualifyEnum ? names.find((name) => name === ref.name) : closestName(ref.name, names);
+      if (member) {
+        const qualifier = dialect === 'fbthrift' ? await qualifiedEnumName(source, start, expectedEnum, resolver) : undefined;
+        if (qualifier || dialect !== 'fbthrift') {
+          const replacement = qualifier ? `${qualifier.name}.${member}` : member;
+          const edits = [edit(source, ref.span, replacement)];
+          if (qualifier?.include) edits.push(qualifier.include);
+          const title = qualifyEnum ? `Qualify enum value as '${replacement}'` : `Change to '${replacement}'`;
+          candidates.push(action(title, source, edits));
+        }
+      }
+    }
+    if (qualifyEnum) {
+      if (candidates.length) actions.push({ ...candidates[0], isPreferred: true });
+      continue;
+    }
     const createIn = ref.imported ? await resolver.importedScope(scope, ref) : scope;
     if (typeof createIn === 'string') continue;
     const isThrow = rpcThrows.some(({ type_span }) => type_span?.start === start);
@@ -160,7 +191,6 @@ export async function quickFixes(
     const interaction = isPerforms || isInteractionFactoryReference(analysis, start);
     const declaration = ref.kind === 'service' ? 'service' : interaction ? 'interaction' : isThrow ? 'exception' : 'struct';
     const allowAnnotation = ref.annotation && annotationScopeFilter(source, ref.span, resolver, cancellation, dialect);
-    const expected = await resolver.expectedType(scope, ref.value_context);
     const canUse = async (target: ReferenceScope, symbol: CoreSymbol): Promise<boolean> => {
       if (ref.initializer) return (dialect === 'compatible' || dialect === 'fbthrift') &&
         resolver.acceptsInitializerType(target, symbol, expected);
@@ -176,12 +206,7 @@ export async function quickFixes(
       return typeof declaration !== 'string' && isRecord(declaration.symbol) &&
         (!allowAnnotation || await allowAnnotation(declaration));
     };
-    const candidates: CodeAction[] = [];
     const name = ref.imported?.name ?? ref.name;
-    const action = (title: string, target: DocumentAnalysis, edits: TextEdit[]): CodeAction => ({
-      title, kind: CodeActionKind.QuickFix, diagnostics: [diagnostic],
-      edit: { changes: { [resolver.editorDocument(target.document).uri]: edits } },
-    });
     const suggest = async (target: ReferenceScope, qualifier = ''): Promise<void> => {
       const imported = target === createIn ? ref.imported : undefined;
       const prefix = imported ? ref.name.slice(0, -imported.name.length) : qualifier;

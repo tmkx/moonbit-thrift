@@ -1,6 +1,7 @@
 import { DocumentHighlightKind, ErrorCodes, ResponseError, type CancellationToken, type DocumentHighlight, type Location, type Position, type Range } from 'vscode-languageserver/node';
-import { isDeclarationName, isFieldName, type CoreSymbol, type ReferenceKind, type Span } from './core';
+import { isDeclarationName, isFieldName, type CoreReference, type CoreSymbol, type ReferenceKind, type Span } from './core';
 import { documentKey, documentRange, isCommentAt, type DocumentAnalysis } from './documents';
+import { referencedInclude } from './includes';
 import { enumMemberSpan, enumOwner, enumQualifier, fieldKeyAt, fieldKeyNameSpan, fieldKeyReplacement, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
@@ -13,6 +14,10 @@ function contains(span: Span, offset: number): boolean {
 
 function conflict(name: string): never {
   throw new ResponseError(ErrorCodes.InvalidParams, `Renaming would shadow a reference to '${name}'.`);
+}
+
+function compareStart(left: { range: Range }, right: { range: Range }): number {
+  return left.range.start.line - right.range.start.line || left.range.start.character - right.range.start.character;
 }
 
 export class ReferenceSearch {
@@ -56,26 +61,27 @@ export class ReferenceSearch {
     return { scope: resolved.scope, symbol: resolved.symbol, kind: ref.kind, owner, range: documentRange(scope.document, span) };
   }
 
+  private async includeOf(scope: ReferenceScope, ref: CoreReference): Promise<ReferenceScope | null | undefined> {
+    if (!referencedInclude(ref, await this.resolver.resolve(scope, ref))) return undefined;
+    const included = await this.resolver.importedScope(scope, ref);
+    return typeof included === 'string' ? null : included;
+  }
+
+  private async includeAt(scope: ReferenceScope, offset: number): Promise<ReferenceScope | null | undefined> {
+    const selected = scope.analysis.includes.find((include) => contains(include.span, offset));
+    if (selected) return await this.resolver.include(scope, selected.path) ?? null;
+    const ref = scope.analysis.references.find(({ imported }) => imported && contains(imported.prefix_span, offset));
+    if (ref) return this.includeOf(scope, ref);
+  }
+
   async includeReferences(
     loaded: DocumentAnalysis, position: Position, folders: readonly string[], opened: Iterable<string>,
     indexed?: () => Promise<readonly string[] | undefined>,
   ): Promise<Location[] | undefined> {
     const offset = loaded.document.offsetAt(position);
-    if (isCommentAt(loaded.analysis, offset)) return [];
-    const scope = this.resolver.scope(loaded);
-    const selected = loaded.analysis.includes.find((include) => contains(include.span, offset));
-    let target: ReferenceScope | undefined;
-    if (selected) {
-      target = await this.resolver.include(scope, selected.path);
-    } else {
-      const ref = loaded.analysis.references.find((item) => item.imported && contains(item.imported.prefix_span, offset));
-      if (!ref?.imported) return undefined;
-      const resolved = await this.resolver.resolve(scope, ref);
-      // A local qualified name may take precedence over the include prefix.
-      if (typeof resolved !== 'string' && resolved.span !== ref.imported.name_span) return undefined;
-      const included = await this.resolver.importedScope(scope, ref);
-      if (typeof included !== 'string') target = included;
-    }
+    if (isCommentAt(loaded.analysis, offset) || this.cancellation.isCancellationRequested) return [];
+    const target = await this.includeAt(this.resolver.scope(loaded), offset);
+    if (target === undefined) return undefined;
     if (!target || this.cancellation.isCancellationRequested) return [];
     const result: Location[] = [];
     const candidates = await indexed?.();
@@ -96,8 +102,7 @@ export class ReferenceSearch {
       }
     }
     const unique = await this.distinctLocations(result);
-    return this.cancellation.isCancellationRequested ? [] : unique.sort((a, b) => a.uri.localeCompare(b.uri) ||
-      a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
+    return this.cancellation.isCancellationRequested ? [] : unique.sort((a, b) => a.uri.localeCompare(b.uri) || compareStart(a, b));
   }
 
   async derivedServices(
@@ -186,19 +191,47 @@ export class ReferenceSearch {
   }
 
   async highlights(source: DocumentAnalysis, position: Position): Promise<DocumentHighlight[]> {
+    const { document, analysis } = source;
+    const offset = document.offsetAt(position);
+    if (isCommentAt(analysis, offset) || this.cancellation.isCancellationRequested) return [];
+    const scope = this.resolver.scope(source);
+    const include = await this.includeAt(scope, offset);
+    if (include !== undefined) return include ? this.includeHighlights(scope, include) : [];
     const target = await this.target(source, position);
     if (!target || this.cancellation.isCancellationRequested) return [];
-    const { document } = source;
     const origin = { start: document.offsetAt(target.range.start), end: document.offsetAt(target.range.end) };
-    if (!contains(origin, document.offsetAt(position))) return [];
+    if (!contains(origin, offset)) return [];
 
     const locations = await this.occurrencesIn(target, [document.uri], false);
     if (this.cancellation.isCancellationRequested) return [];
     const highlights: DocumentHighlight[] = locations.map(({ range }) => ({ range, kind: DocumentHighlightKind.Read }));
-    if (target.scope === this.resolver.scope(source)) {
+    if (target.scope === scope) {
       highlights.push({ range: documentRange(document, target.symbol.selection), kind: DocumentHighlightKind.Write });
     }
-    return highlights.sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
+    return highlights.sort(compareStart);
+  }
+
+  private async includeHighlights(scope: ReferenceScope, target: ReferenceScope): Promise<DocumentHighlight[]> {
+    const { document, analysis } = scope;
+    const highlights: DocumentHighlight[] = [];
+    const matchingPaths = new Set<string>();
+    for (const { path, span } of analysis.includes) {
+      if (this.cancellation.isCancellationRequested) return [];
+      const included = await this.resolver.include(scope, path);
+      if (included && await this.resolver.sameScope(included, target)) {
+        matchingPaths.add(path);
+        highlights.push({ range: documentRange(document, span), kind: DocumentHighlightKind.Write });
+      }
+    }
+    for (const ref of analysis.references) {
+      if (this.cancellation.isCancellationRequested) return [];
+      if (!ref.imported || !matchingPaths.has(ref.imported.path)) continue;
+      const included = await this.includeOf(scope, ref);
+      if (included && await this.resolver.sameScope(included, target)) {
+        highlights.push({ range: documentRange(document, ref.imported.prefix_span), kind: DocumentHighlightKind.Read });
+      }
+    }
+    return highlights.sort(compareStart);
   }
 
   async occurrences(

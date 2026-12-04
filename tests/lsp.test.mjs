@@ -1057,8 +1057,9 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
     'struct Config { 1: string retryCount, 2: string namespace }',
     'const i32 LIMIT = 1',
     'struct Use { 1: Confg local; 2: meta.Confg imported }',
-    'const i32 CURRENT = LIMT',
+    'const i32 CURRENT = LIMTI',
     'const i32 ENUM = meta.State /* keep qualifier */ .REAY',
+    'const list<meta.State> STATES = [RAEDY]',
     'const i32 SHADOWED = meta.Regio.ACTVE',
     'const Config BAD = {"retrCount": "x", namespce: "name"}',
     'const Config OCCUPIED = {"retryCount": "x", "retryCont": "y"}',
@@ -1087,7 +1088,10 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
   const imported = await actions('meta.Confg', 'unresolved-type');
   assert.equal(TextDocument.applyEdits(document, imported.find(({ title }) => title === "Change to 'Config'").edit.changes[uri]),
     source.replace('meta.Confg', 'meta.Config'));
-  assert.ok((await actions('LIMT', 'unresolved-value')).some(({ title }) => title === "Change to 'LIMIT'"));
+  assert.ok((await actions('LIMTI', 'unresolved-value')).some(({ title }) => title === "Change to 'LIMIT'"));
+  const [bareEnum] = await actions('RAEDY', 'unresolved-value');
+  assert.equal(bareEnum.isPreferred, true);
+  assert.equal(TextDocument.applyEdits(document, bareEnum.edit.changes[uri]), source.replace('[RAEDY]', '[READY]'));
   const [enumFix] = await actions('meta.State /* keep qualifier */ .REAY', 'unresolved-value');
   assert.equal(TextDocument.applyEdits(document, enumFix.edit.changes[uri]), source.replace('.REAY', '.READY'));
   assert.deepEqual(await actions('meta.Regio.ACTVE', 'unresolved-value'), []);
@@ -1569,8 +1573,11 @@ test('LSP highlights only references to the selected symbol in the current docum
   assert.deepEqual(await highlight(2, 'READY'), [mark(2, 'READY', 3), mark(8, 'READY')]);
   assert.deepEqual(await highlight(11, 'id"'), [mark(11, 'id'), mark(12, 'id')]);
   assert.deepEqual(await highlight(1, 'id'), [mark(1, 'id', 3), mark(13, 'id')]);
-  assert.deepEqual(await highlight(5, 'types.'), []);
-  assert.deepEqual(await highlight(9, 'types.State REMOTE'), []);
+  assert.deepEqual(await highlight(6, 'types /* gap */'), [
+    mark(0, 'types.thrift', 3), mark(5, 'types'), mark(6, 'types'), mark(9, 'types'), mark(9, 'types', 2, true),
+    ...[10, 11, 12].map((line) => mark(line, 'types')),
+  ]);
+  assert.deepEqual(await highlight(6, 'gap'), []);
   assert.deepEqual(await highlight(14, 'Payload'), []);
 });
 
@@ -2278,6 +2285,7 @@ test('LSP finds includes by resolved file without counting indirect or C++ inclu
     'include "shared/types.thrift"',
     'include "absent.thrift"',
     'struct Uses { 1: types.Shared item }',
+    'typedef types.Unknown Unresolved',
     'enum types { ACTIVE }',
     'const i32 LOCAL = types.ACTIVE',
   ].join('\n');
@@ -2319,12 +2327,19 @@ test('LSP finds includes by resolved file without counting indirect or C++ inclu
   assert.equal(await connection.sendRequest('textDocument/prepareRename', point), null);
   const prefix = { ...point, position: position(source, 'types.Shared') };
   assert.deepEqual(await search(prefix), expected);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const highlight = async (point) => (await connection.sendRequest('textDocument/documentHighlight', point))
+    .map(({ range, kind }) => [range.start.line, document.getText(range), kind]);
+  const includeHighlights = [[0, 'shared/types.thrift', 3], [2, 'types', 2], [3, 'types', 2]];
+  assert.deepEqual(await highlight(point), includeHighlights);
+  assert.deepEqual(await highlight(prefix), includeHighlights);
   assert.equal(await connection.sendRequest('textDocument/prepareRename', prefix), null);
   assert.equal(await connection.sendRequest('textDocument/rename', { ...prefix, newName: 'Renamed' }), null);
   const type = { ...point, position: position(source, 'Shared item') };
   assert.equal((await connection.sendRequest('textDocument/prepareRename', type)).placeholder, 'Shared');
   const local = { ...point, position: position(source, 'types.ACTIVE') };
   assert.equal((await connection.sendRequest('textDocument/prepareRename', local)).placeholder, 'types');
+  assert.deepEqual(await highlight(local), [[4, 'types', 3], [5, 'types', 2]]);
 });
 
 test('LSP finds direct and indirect service implementations by resolved inheritance', { timeout: 15000 }, async (t) => {
@@ -4599,6 +4614,9 @@ test('LSP completes qualified fbthrift enum values and auto-imports interactions
     'const types.State CURRENT = RE',
     'const types.Shadowed CAPTURED = LO',
     'const aliases.Status TRANSITIVE = OP',
+    'const aliases.Status BARE = OPEN',
+    'const types.Shadowed BARE_CAPTURED = LOST',
+    'const aliases.Status MISSPELLED = OPN',
     'service Api { performs Rem; }',
     'service Child extends Rem {}',
   ].join('\n');
@@ -4611,7 +4629,7 @@ test('LSP completes qualified fbthrift enum values and auto-imports interactions
     'rooms.thrift': 'interaction RemoteRoom {}\nservice RemoteService {}',
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
-  const { connection } = await startServer(t, {
+  const { connection, diagnostics } = await startServer(t, {
     rootUri: pathToFileURL(root).href, initializationOptions: { dialect: 'fbthrift' },
   });
   await open(connection, uri, source);
@@ -4627,6 +4645,23 @@ test('LSP completes qualified fbthrift enum values and auto-imports interactions
   const applied = TextDocument.applyEdits(document, [...transitive.additionalTextEdits, transitive.textEdit]);
   assert.ok(applied.includes('include "transitive.thrift"'));
   assert.ok(applied.includes('TRANSITIVE = transitive.Mode.OPEN'));
+  const found = (await diagnostics((item) => item.uri === uri)).diagnostics;
+  const withInclude = source.replace('include "aliases.thrift"', 'include "aliases.thrift"\ninclude "transitive.thrift"');
+  for (const [code, name, constant] of [['unqualified-enum-value', 'OPEN', 'BARE'], ['unresolved-value', 'OPN', 'MISSPELLED']]) {
+    const diagnostic = found.find(({ code: id, range }) => id === code && document.getText(range) === name);
+    assert.ok(diagnostic);
+    const [fix] = await connection.sendRequest('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    assert.equal(fix.isPreferred, true);
+    assert.equal(TextDocument.applyEdits(document, fix.edit.changes[uri]),
+      withInclude.replace(`${constant} = ${name}`, `${constant} = transitive.Mode.OPEN`));
+  }
+  const captured = found.find(({ code, range }) => code === 'unqualified-enum-value' && document.getText(range) === 'LOST');
+  assert.ok(captured);
+  assert.deepEqual(await connection.sendRequest('textDocument/codeAction', {
+    textDocument: { uri }, range: captured.range, context: { diagnostics: [captured] },
+  }), []);
 
   const interactions = await completeAt('performs Rem');
   assert.deepEqual(interactions.map(({ label }) => label), ['rooms.RemoteRoom']);
