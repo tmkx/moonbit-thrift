@@ -1,4 +1,12 @@
 ///|
+priv enum NumberDialect {
+  Compatible
+  Apache
+  Thriftgo
+  Fbthrift
+}
+
+///|
 priv struct Parser {
   source : String
   tokens : Array[Token]
@@ -12,7 +20,7 @@ priv struct Parser {
   probe : CompletionProbe?
   check_semantics : Bool
   apache_field_ids : Bool
-  fbthrift_numbers : Bool
+  number_dialect : NumberDialect
   mut comment_cursor : Int32
   mut cursor : Int32
   mut last_end : Int32
@@ -269,10 +277,44 @@ fn Parser::separator(self : Parser) -> Unit {
 }
 
 ///|
-fn Parser::integer(
+fn Parser::check_integer_dialect(
   self : Parser,
-  allow_octal~ : Bool = false,
-) -> IntegerLiteral? {
+  token : Token,
+  span : Span,
+  field_id~ : Bool = false,
+) -> Bool {
+  let text = token.text
+  let binary = text.has_prefix("0b") || text.has_prefix("0B")
+  let octal = text.has_prefix("0o")
+  let hex = text.has_prefix("0x") || text.has_prefix("0X")
+  let message = match self.number_dialect {
+    Apache if binary || octal || text.has_prefix("0X") =>
+      "Apache Thrift integers use decimal or a lowercase '0x' prefix."
+    Thriftgo if binary || text.has_prefix("0X") =>
+      "thriftgo integers use decimal or octal digits, '0o', or '0x'."
+    Thriftgo if field_id && (octal || hex) =>
+      "thriftgo field IDs must be decimal."
+    Thriftgo if (octal || hex) && span.start != token.span.start =>
+      "thriftgo does not accept a sign before '0o' or '0x'."
+    Thriftgo if !field_id &&
+      text.has_prefix("0") &&
+      !octal &&
+      !hex &&
+      (text.contains("8") || text.contains("9")) =>
+      "Expected only octal digits (0–7) after a leading zero."
+    _ => return true
+  }
+  self.diagnostics.push({
+    code: "invalid-number",
+    message,
+    span,
+    severity: None,
+  })
+  false
+}
+
+///|
+fn Parser::integer(self : Parser, field_id~ : Bool) -> IntegerLiteral? {
   let start = self.current().span.start
   let negative = self.take("-")
   if !negative {
@@ -285,12 +327,16 @@ fn Parser::integer(
   }
   ignore(self.bump())
   let span = { start, end: token.span.end, }
+  if number_kind(token.text) == "integer" &&
+    !self.check_integer_dialect(token, span, field_id~) {
+    return None
+  }
   let radix = if token.text.has_prefix("0x") || token.text.has_prefix("0X") {
     16
   } else if token.text.has_prefix("0b") || token.text.has_prefix("0B") {
     2
   } else if token.text.has_prefix("0o") {
-    if !allow_octal {
+    if field_id {
       self.diagnostics.push({
         code: "expected-integer",
         message: "Octal literals are not supported for field IDs.",
@@ -319,7 +365,10 @@ fn Parser::integer(
     })
     return None
   }
-  if self.fbthrift_numbers &&
+  if (
+      self.number_dialect is Fbthrift ||
+      (!field_id && self.number_dialect is Thriftgo)
+    ) &&
     radix == 10 &&
     token.text.length() > 1 &&
     token.text.has_prefix("0") {
@@ -512,7 +561,7 @@ fn new_parser(
   probe~ : CompletionProbe? = None,
   check_semantics~ : Bool = false,
   apache_field_ids~ : Bool = false,
-  fbthrift_numbers~ : Bool = false,
+  number_dialect~ : NumberDialect = Compatible,
 ) -> Parser {
   {
     source,
@@ -527,7 +576,7 @@ fn new_parser(
     probe,
     check_semantics,
     apache_field_ids,
-    fbthrift_numbers,
+    number_dialect,
     comment_cursor: 0,
     cursor: 0,
     last_end: 0,
@@ -570,6 +619,7 @@ fn parse_document(
   check_semantics~ : Bool,
   apache_field_ids~ : Bool = false,
   fbthrift_numbers~ : Bool = false,
+  thriftgo_numbers~ : Bool = false,
 ) -> ParseResult {
   let string_escapes : Array[StringEscape] = []
   let (tokens, diagnostics, comments) = lex(
@@ -577,6 +627,15 @@ fn parse_document(
     string_escapes=Some(string_escapes),
     fbthrift_numbers~,
   )
+  let number_dialect = if fbthrift_numbers {
+    Fbthrift
+  } else if thriftgo_numbers {
+    Thriftgo
+  } else if apache_field_ids {
+    Apache
+  } else {
+    Compatible
+  }
   let parser = new_parser(
     source,
     tokens,
@@ -584,7 +643,7 @@ fn parse_document(
     comments,
     check_semantics~,
     apache_field_ids~,
-    fbthrift_numbers~,
+    number_dialect~,
   )
   {
     nodes: parser.document(),

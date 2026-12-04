@@ -13,7 +13,10 @@ function integerValue(text: string, dialect: ThriftDialect): bigint | undefined 
   const parsed = /^([+-]?)(0[xX][0-9a-fA-F]+|0[bB][01]+|0o[0-7]+|\d+)$/.exec(text);
   if (!parsed) return;
   let digits = parsed[2];
-  if (dialect === 'fbthrift' && /^0\d/.test(digits)) {
+  if ((dialect === 'apache' && /^0[bBoX]/.test(digits)) ||
+      (dialect === 'thriftgo' && (/^0[bBX]/.test(digits) || (parsed[1] && /^0[ox]/.test(digits)))) ||
+      (dialect === 'fbthrift' && digits.startsWith('0o'))) return;
+  if ((dialect === 'fbthrift' || dialect === 'thriftgo') && /^0\d/.test(digits)) {
     if (!/^0[0-7]+$/.test(digits)) return;
     digits = '0o' + digits.slice(1);
   }
@@ -208,10 +211,34 @@ export class ValueDiagnostics {
 
   async integerAt(scope: ReferenceScope, span: Span): Promise<bigint | undefined> {
     const entry = this.entryAt(scope, span);
-    if (!entry) return;
+    if (!entry || hasSyntaxError(scope, span)) return;
     const input = 'literal' in entry ? entry.literal : { kind: 'reference', text: entry.reference.name, span };
     const value = await this.scalar(scope, input);
     return value?.kind === 'integer' ? integerValue(value.text, this.dialect) : undefined;
+  }
+
+  async collectionAt(scope: ReferenceScope, span: Span, kind: 'list' | 'map'): Promise<{
+    scope: ReferenceScope; literal: ValueLiteral;
+  } | undefined> {
+    const visited = new Set<CoreSymbol>();
+    while (!this.cancellation.isCancellationRequested) {
+      const entry = this.entryAt(scope, span);
+      if (!entry) return;
+      if ('literal' in entry) {
+        if (entry.literal.kind === kind && !entry.literal.outer_context) return { scope, literal: entry.literal };
+        return;
+      }
+      const target = await this.resolver.resolve(scope, entry.reference);
+      if (typeof target === 'string') return;
+      const { symbol } = target;
+      if (symbol.kind !== 'const' || !symbol.value_span || visited.has(symbol) || visited.size >= 128) return;
+      const expected = await this.resolver.expectedType(scope, entry.context);
+      const actual = await this.resolver.declaredType(target.scope, symbol);
+      if (!actual || actual.type.name !== kind || (expected && await compatibleTypes(this.resolver, expected, actual) === false)) return;
+      visited.add(symbol);
+      scope = target.scope;
+      span = symbol.value_span;
+    }
   }
 
   private enumMembership(value: Pick<ValueLiteral, 'kind' | 'text' | 'span'>, symbol?: CoreSymbol): CoreDiagnostic | undefined {

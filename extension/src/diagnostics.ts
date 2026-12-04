@@ -1,7 +1,7 @@
 import { unwatchFile, watchFile, type StatsListener } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CancellationToken, DiagnosticRelatedInformation } from 'vscode-languageserver/node';
-import type { CoreDiagnostic, CoreReference, CoreSymbol, Span, ValueType } from './core';
+import type { CoreDiagnostic, CoreReference, CoreSymbol, Span, ThriftDialect, ValueType } from './core';
 import { documentKey, documentRange, type DocumentAnalysis } from './documents';
 import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { declarationCycles } from './declaration-cycles';
@@ -13,7 +13,7 @@ export interface SemanticDiagnostic extends CoreDiagnostic {
   relatedInformation?: DiagnosticRelatedInformation[];
 }
 
-export type ThriftDialect = 'compatible' | 'apache' | 'thriftgo' | 'fbthrift';
+export type { ThriftDialect } from './core';
 
 export function allowsStreamingContinuation(dialect: ThriftDialect, afterVoid: boolean): boolean {
   return dialect !== 'fbthrift' || !afterVoid;
@@ -66,6 +66,9 @@ async function reservedIds(
   const diagnostics: SemanticDiagnostic[] = [];
   const ids = new Set<bigint>();
   const ranges: [bigint, bigint][] = [];
+  const fieldIds = symbol.kind !== 'enum';
+  const minFieldId = -32768n;
+  const maxFieldId = 32767n;
   const literals = root.analysis.value_literals;
   for (const reference of annotationsOn(root, symbol)) {
     const target = await resolver.resolve(root, reference);
@@ -78,18 +81,37 @@ async function reservedIds(
     for (const { key, value } of literal?.elements ?? []) {
       const field = literal?.fields?.find(({ span }) => span.start === key?.start);
       if (field?.name !== 'ids' && field?.name !== 'id_ranges') continue;
-      const collection = literals.find(({ span }) => span.start === value.start && span.end === value.end);
-      for (const entry of collection?.elements ?? []) {
-        const end = await values.integerAt(root, entry.value);
+      const collection = await values.collectionAt(root, value, field.name === 'ids' ? 'list' : 'map');
+      if (!collection) continue;
+      const { scope, literal: initializer } = collection;
+      const indirect = scope !== root || initializer.span.start !== value.start;
+      const report = (code: string, message: string, span: Span) => diagnostics.push({
+        code, message, span: indirect ? value : span,
+        relatedInformation: indirect ? [{
+          location: { uri: scope.document.uri, range: documentRange(scope.document, span) },
+          message: 'The reserved ID or range is defined here.',
+        }] : undefined,
+      });
+      for (const entry of initializer.elements ?? []) {
+        const end = await values.integerAt(scope, entry.value);
         if (end === undefined) continue;
         if (field.name === 'ids') {
           ids.add(end);
+          if (fieldIds && (end < minFieldId || end > maxFieldId)) {
+            report('reserved-id-out-of-range', `Reserved field ID ${end} is outside ${minFieldId} to ${maxFieldId}.`, entry.value);
+          }
         } else if (entry.key) {
-          const start = await values.integerAt(root, entry.key);
+          const start = await values.integerAt(scope, entry.key);
           if (start === undefined) continue;
-          if (start < end) ranges.push([start, end]);
-          else diagnostics.push({ code: 'invalid-reserved-id-range', message: 'A reserved ID range must have its start below its end.',
-            span: { start: entry.key.start, end: entry.value.end } });
+          const span = { start: entry.key.start, end: entry.value.end };
+          if (start >= end) {
+            report('invalid-reserved-id-range', 'A reserved ID range must have its start below its end.', span);
+            continue;
+          }
+          ranges.push([start, end]);
+          if (fieldIds && (start < minFieldId || end > maxFieldId + 1n)) {
+            report('reserved-id-out-of-range', `Reserved field ID range [${start}, ${end}) includes IDs outside ${minFieldId} to ${maxFieldId}.`, span);
+          }
         }
       }
     }

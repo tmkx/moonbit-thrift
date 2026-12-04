@@ -1,4 +1,6 @@
-import { analyze, analyzeApache, analyzeFbthrift, completionQuery, definitionQuery, definitionTarget, foldingSpans, selectionSpans, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
+import { analyze, analyzeApache, analyzeFbthrift, analyzeThriftgo, completionQuery, definitionQuery, definitionTarget, foldingSpans, selectionSpans, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
+
+export type ThriftDialect = 'compatible' | 'apache' | 'thriftgo' | 'fbthrift';
 
 export function foldingFor(source: string): { span: Span; comment: boolean }[] {
   return JSON.parse(foldingSpans(source));
@@ -148,8 +150,10 @@ export interface CompletionQuery {
   return_prefix?: string | null;
 }
 
-export function analyzeDocument(source: string, apacheFieldIds = false, fbthriftNumbers = false): Analysis {
-  return JSON.parse(fbthriftNumbers ? analyzeFbthrift(source) : apacheFieldIds ? analyzeApache(source) : analyze(source)) as Analysis;
+const analyzers = { compatible: analyze, apache: analyzeApache, fbthrift: analyzeFbthrift, thriftgo: analyzeThriftgo };
+
+export function analyzeDocument(source: string, dialect: ThriftDialect = 'compatible'): Analysis {
+  return JSON.parse(analyzers[dialect](source)) as Analysis;
 }
 
 export function isDeclarationName(name: string): boolean {

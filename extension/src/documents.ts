@@ -3,7 +3,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { CancellationToken, Range, TextEdit } from 'vscode-languageserver/node';
-import { analyzeDocument, type Analysis, type Span } from './core';
+import { analyzeDocument, type Analysis, type Span, type ThriftDialect } from './core';
 
 export function documentRange(document: TextDocument, span: Span): Range {
   return { start: document.positionAt(span.start), end: document.positionAt(span.end) };
@@ -29,14 +29,22 @@ export async function physicalDocumentKey(uri: string): Promise<string> {
   }
 }
 
+export function workspaceRoot(path: string, folders: readonly string[], accepts = (_relativePath: string) => true): string | undefined {
+  let root: string | undefined;
+  for (const uri of folders) {
+    if (!uri.startsWith('file:')) continue;
+    const folder = resolve(fileURLToPath(uri));
+    const local = relative(folder, path);
+    if (local === '..' || local.startsWith(`..${sep}`) || isAbsolute(local) || !accepts(local)) continue;
+    if (!root || folder.length > root.length) root = folder;
+  }
+  return root;
+}
+
 export function includeDirectories(uri: string, folders: readonly string[], paths: readonly string[]): string[] {
   if (!uri.startsWith('file:')) return [];
   const sourcePath = fileURLToPath(uri);
-  const roots = folders.filter((folder) => folder.startsWith('file:')).map((folder) => fileURLToPath(folder));
-  const root = roots.filter((folder) => {
-    const path = relative(folder, sourcePath);
-    return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-  }).sort((a, b) => b.length - a.length)[0] ?? dirname(sourcePath);
+  const root = workspaceRoot(sourcePath, folders) ?? dirname(sourcePath);
   return paths.map((path) => resolve(root, path));
 }
 
@@ -111,7 +119,7 @@ export function includePrefixesOverlap(a: string, b: string): boolean {
 }
 
 export class DocumentStore {
-  private readonly open = new WeakMap<TextDocument, { version: number; standard?: Analysis; apache?: Analysis; fbthrift?: Analysis }>();
+  private readonly open = new WeakMap<TextDocument, { version: number } & Partial<Record<ThriftDialect, Analysis>>>();
   private readonly openPaths = new Map<TextDocument, Promise<string>>();
   private aliases?: Promise<Map<string, TextDocument[]>>;
   private readonly aliasViews = new WeakMap<TextDocument, { version: number; documents: Map<string, TextDocument> }>();
@@ -143,11 +151,10 @@ export class DocumentStore {
       });
   }
 
-  analyze(document: TextDocument, apacheFieldIds = false, fbthriftNumbers = false): Analysis {
+  analyze(document: TextDocument, dialect: ThriftDialect = 'compatible'): Analysis {
     let cache = this.open.get(document);
     if (cache?.version !== document.version) this.open.set(document, cache = { version: document.version });
-    const key = fbthriftNumbers ? 'fbthrift' : apacheFieldIds ? 'apache' : 'standard';
-    return cache[key] ??= analyzeDocument(document.getText(), apacheFieldIds, fbthriftNumbers);
+    return cache[dialect] ??= analyzeDocument(document.getText(), dialect);
   }
 
   isCurrent(document: TextDocument, version: number, cancellation: CancellationToken): boolean {

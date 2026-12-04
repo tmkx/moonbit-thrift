@@ -167,8 +167,11 @@ pub fn analyze_json(
   source : String,
   apache_field_ids~ : Bool = false,
   fbthrift_numbers~ : Bool = false,
+  thriftgo_numbers~ : Bool = false,
 ) -> String {
-  @json.to_json(analyze(source, apache_field_ids~, fbthrift_numbers~)).stringify()
+  @json.to_json(
+    analyze(source, apache_field_ids~, fbthrift_numbers~, thriftgo_numbers~),
+  ).stringify()
 }
 
 ///|
@@ -176,12 +179,14 @@ pub fn analyze(
   source : String,
   apache_field_ids~ : Bool = false,
   fbthrift_numbers~ : Bool = false,
+  thriftgo_numbers~ : Bool = false,
 ) -> Analysis {
   let parsed = parse_document(
     source,
     check_semantics=true,
     apache_field_ids~,
     fbthrift_numbers~,
+    thriftgo_numbers~,
   )
   {
     diagnostics: parsed.diagnostics,

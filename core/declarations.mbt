@@ -55,7 +55,7 @@ fn Parser::field(
     self.at("-") ||
     self.at("+")
   let id = if explicit_id {
-    let id = self.integer()
+    let id = self.integer(field_id=true)
     if self.expect(":") {
       id
     } else {
@@ -596,7 +596,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           }
           let has_value = !string_enum && self.take("=")
           let literal = if has_value {
-            self.integer(allow_octal=true)
+            self.integer(field_id=false)
           } else {
             None
           }

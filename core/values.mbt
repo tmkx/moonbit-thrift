@@ -368,12 +368,11 @@ fn Parser::const_value(
     self.value_literal(expected, "string", start, text~, bytes~)
   } else if token.kind == Number {
     ignore(self.bump())
-    self.value_literal(
-      expected,
-      number_kind(token.text),
-      start,
-      text=token.text,
-    )
+    let kind = number_kind(token.text)
+    if kind == "integer" {
+      ignore(self.check_integer_dialect(token, token.span))
+    }
+    self.value_literal(expected, kind, start, text=token.text)
   } else if token.text == "true" || token.text == "false" {
     ignore(self.bump())
     self.value_literal(
@@ -385,12 +384,13 @@ fn Parser::const_value(
   } else if self.take("-") || self.take("+") {
     if self.current().kind == Number {
       let number = self.bump()
-      self.value_literal(
-        expected,
-        number_kind(number.text),
-        start,
-        text=token.text + number.text,
-      )
+      let kind = number_kind(number.text)
+      if kind == "integer" {
+        ignore(
+          self.check_integer_dialect(number, { start, end: number.span.end, }),
+        )
+      }
+      self.value_literal(expected, kind, start, text=token.text + number.text)
     } else {
       self.error("expected-number", "Expected a number after the sign.")
     }

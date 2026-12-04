@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { watch } from 'node:fs';
-import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -2116,6 +2116,39 @@ test('LSP plans directory and file moves together and rejects conflicting batche
   }
 });
 
+test('LSP renames a directory symlink and rejects moves that change include resolution', { timeout: 15000 }, async (t) => {
+  const source = 'include "alias/types.thrift"\nstruct Api { 1: types.Payload data }';
+  const model = 'include "../common.thrift"\nstruct Payload { 1: common.Data data }';
+  const root = await fixture(t, {
+    'api.thrift': source, 'models/payload.thrift': model,
+    'common.thrift': 'struct Data {}', 'nested/common.thrift': 'struct Data { 1: i32 different }',
+  });
+  await symlink('payload.thrift', join(root, 'models/types.thrift'), 'file');
+  await symlink('models', join(root, 'alias'), 'dir');
+  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const { connection, diagnostics } = await startServer(t, { rootUri: uri('') });
+  await open(connection, uri('api.thrift'), source);
+  const move = (old, next) => connection.sendRequest('workspace/willRenameFiles', { files: [{ oldUri: uri(old), newUri: uri(next) }] });
+  const messages = [];
+  connection.onNotification('window/showMessage', ({ message }) => messages.push(message));
+  assert.equal(await move('alias', 'nested/other'), null);
+  assert.match(messages.at(-1), /would change its target/);
+  await symlink(join(root, 'models'), join(root, 'absolute'), 'dir');
+  assert.equal(await move('absolute', 'nested/other'), null);
+  assert.match(messages.at(-1), /needs different edits through its symlink paths/);
+
+  const { changes } = await move('alias', 'renamed');
+  assert.deepEqual(Object.keys(changes), [uri('api.thrift')]);
+  const updated = TextDocument.applyEdits(TextDocument.create(uri('api.thrift'), 'thrift', 1, source), changes[uri('api.thrift')]);
+  assert.equal(updated, source.replace('alias/types.thrift', 'renamed/types.thrift'));
+  await rename(join(root, 'alias'), join(root, 'renamed'));
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri: uri('api.thrift'), version: 2 }, contentChanges: [{ text: updated }],
+  });
+  assert.deepEqual((await diagnostics(({ uri: resource, version }) => resource === uri('api.thrift') && version === 2)).diagnostics, []);
+  assert.equal((await definition(connection, uri('api.thrift'), updated, 'renamed/types.thrift'))[0].targetUri, uri('renamed/types.thrift'));
+});
+
 test('LSP finds includes by resolved file without counting indirect or C++ includes', { timeout: 15000 }, async (t) => {
   const source = [
     'include "shared/types.thrift"',
@@ -3407,14 +3440,34 @@ test('LSP refreshes unopened diagnostics for directory changes only when needed'
   const first = { uri: pathToFileURL(join(root, 'first')).href, name: 'first' };
   const second = { uri: pathToFileURL(join(root, 'second')).href, name: 'second' };
   const bad = pathToFileURL(join(root, 'first/bad.thrift')).href;
+  const blocked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let pause = false;
   const { connection, diagnostics, published } = await startServer(t, {
-    workspaceFolders: [first], capabilities: { workspace: { workspaceFolders: true } },
+    workspaceFolders: [first], capabilities: { workspace: { configuration: true, workspaceFolders: true } },
+  }, async ({ items }) => {
+    if (pause && items.some(({ scopeUri }) => scopeUri === bad)) {
+      pause = false;
+      blocked.resolve();
+      await release.promise;
+    }
+    return items.map(() => ({}));
   });
   await connection.sendRequest('moonbitThrift/validateWorkspace', {});
   await diagnostics((item) => item.uri === bad && item.diagnostics.some(({ code }) => code === 'unresolved-type'));
-  const cleared = diagnostics((item) => item.uri === bad && item.diagnostics.length === 0);
-  await connection.sendNotification('workspace/didChangeWorkspaceFolders', { event: { added: [second], removed: [first] } });
-  await cleared;
+  pause = true;
+  const running = connection.sendRequest('moonbitThrift/validateWorkspace', {});
+  try {
+    await blocked.promise;
+    const cleared = diagnostics((item) => item.uri === bad && item.diagnostics.length === 0);
+    await connection.sendNotification('workspace/didChangeWorkspaceFolders', { event: { added: [second], removed: [first] } });
+    await cleared;
+  } finally {
+    release.resolve();
+  }
+  assert.deepEqual(await running, { files: 0, diagnostics: 0, cancelled: true });
+  assert.deepEqual(published.filter(({ uri }) => uri === bad).map(({ diagnostics }) => diagnostics.map(({ code }) => code)),
+    [['unresolved-type'], []]);
   const directory = join(root, 'second/new');
   await mkdir(directory);
   const added = pathToFileURL(join(directory, 'bad.thrift')).href;
@@ -3478,19 +3531,23 @@ test('LSP discards a workspace diagnostic task superseded by a disk change', { t
 test('LSP maps configured compiler output and generated symbols back to Thrift', { timeout: 15000 }, async (t) => {
   const source = 'service Customer { void fetch() }\nservice order_api { string get_id() }\nstruct http_request {}';
   const root = await fixture(t, {
-    'workspace/idl/api.thrift': source,
-    'workspace/generated/CustomerService.java': 'class CustomerService {}',
+    'project/workspace/idl/api.thrift': source,
+    'project/workspace/generated/CustomerService.java': 'class CustomerService {}',
     'external/api.thrift': 'struct SharedModel {}',
-    'compiler.mjs': 'process.stderr.write(`${process.argv[2]}:1:9: warning: generated compiler warning\\n`); process.exitCode = 1;',
+    'compiler.mjs': 'process.stderr.write(`${process.argv[2]}:1:9: warning: ${process.argv[3]}\\n`); process.exitCode = 1;',
   });
-  const thrift = pathToFileURL(join(root, 'workspace/idl/api.thrift')).href;
-  const generated = pathToFileURL(join(root, 'workspace/generated/CustomerService.java')).href;
+  const workspace = join(root, 'project/workspace');
+  const thrift = pathToFileURL(join(workspace, 'idl/api.thrift')).href;
+  const generated = pathToFileURL(join(workspace, 'generated/CustomerService.java')).href;
   const configuration = {
-    compiler: { path: process.execPath, arguments: [join(root, 'compiler.mjs'), '${file}'] },
+    compiler: { path: process.execPath, arguments: [join(root, 'compiler.mjs'), '${file}', '${workspaceFolder}'] },
     generatedSources: { mappings: [{ generatedRoot: 'generated', thriftRoot: 'idl' }, { generatedRoot: 'generated', thriftRoot: join(root, 'external') }] },
   };
   const { connection, diagnostics } = await startServer(t, {
-    workspaceFolders: [{ uri: pathToFileURL(join(root, 'workspace')).href, name: 'workspace' }],
+    workspaceFolders: [
+      { uri: pathToFileURL(join(root, 'project')).href, name: 'outer' },
+      { uri: pathToFileURL(workspace).href, name: 'workspace' },
+    ],
     initializationOptions: { workspaceFileEvents: true },
     capabilities: { workspace: { configuration: true } },
   }, ({ items }) => items.map(({ section }) => section === 'moonbitThrift.generatedSources' ? configuration.generatedSources : configuration));
@@ -3498,12 +3555,13 @@ test('LSP maps configured compiler output and generated symbols back to Thrift',
   await diagnostics((item) => item.uri === thrift && item.version === 1);
   await connection.sendNotification('textDocument/didSave', { textDocument: { uri: thrift } });
   const compiled = await diagnostics((item) => item.uri === thrift && item.diagnostics.some(({ source }) => source === 'thrift-compiler'));
-  assert.equal(compiled.diagnostics.find(({ source }) => source === 'thrift-compiler').severity, 2);
+  assert.deepEqual(compiled.diagnostics.filter(({ source }) => source === 'thrift-compiler').map(({ severity, message }) => [severity, message]),
+    [[2, workspace]]);
   const locations = await connection.sendRequest('moonbitThrift/generatedDefinition', { uri: generated, name: 'CustomerService' });
   assert.equal(locations.length, 1);
   assert.equal(locations[0].uri, thrift);
   const methodLocations = await connection.sendRequest('moonbitThrift/generatedDefinition', {
-    uri: pathToFileURL(join(root, 'workspace/generated/customer.go')).href, name: 'Customer_fetch_args',
+    uri: pathToFileURL(join(workspace, 'generated/customer.go')).href, name: 'Customer_fetch_args',
   });
   assert.equal(methodLocations.length, 1);
   assert.equal(methodLocations[0].uri, thrift);
@@ -3512,7 +3570,7 @@ test('LSP maps configured compiler output and generated symbols back to Thrift',
     ['CustomerFetchArgs', 'fetch'], ['OrderAPIGetIDResult', 'get_id'], ['HTTPRequest', 'http_request'], ['NewHTTPRequest', 'http_request'],
   ]) {
     const found = await connection.sendRequest('moonbitThrift/generatedDefinition', {
-      uri: pathToFileURL(join(root, 'workspace/generated/customer.go')).href, name,
+      uri: pathToFileURL(join(workspace, 'generated/customer.go')).href, name,
     });
     assert.equal(found.length, 1);
     assert.equal(found[0].uri, thrift);
@@ -3534,6 +3592,49 @@ test('workspace validation excludes open Thrift files outside configured folders
   await open(connection, outside, 'struct Outside { 1: Missing value }');
   await diagnostics((item) => item.uri === outside);
   assert.deepEqual(await connection.sendRequest('moonbitThrift/validateWorkspace', {}), { files: 1, diagnostics: 0 });
+});
+
+test('compiler startup discards configuration requested before a change', { timeout: 15000 }, async (t) => {
+  const root = await fixture(t, { 'api.thrift': 'struct Api {}' });
+  const file = join(root, 'api.thrift');
+  const uri = pathToFileURL(file).href;
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const reconciled = Promise.withResolvers();
+  const obsoleteMarker = join(root, 'obsolete');
+  const settings = (message, marker = '') => ({
+    compiler: { path: process.execPath, arguments: [
+      '-e', [
+        'if (process.argv[3]) require("node:fs").writeFileSync(process.argv[3], "")',
+        'console.error(process.argv[1] + ":1:1: warning: " + process.argv[2])',
+      ].join('\n'), file, message, marker,
+    ] },
+  });
+  let requests = 0;
+  const { connection, published } = await startServer(t, {
+    rootUri: pathToFileURL(root).href, capabilities: { workspace: { configuration: true } },
+  }, async ({ items }) => {
+    if (++requests === 1) {
+      waiting.resolve();
+      await release.promise;
+      return items.map(() => settings('obsolete compiler ran', obsoleteMarker));
+    }
+    reconciled.resolve();
+    return items.map(() => settings('current compiler ran'));
+  });
+  const run = () => connection.sendRequest('moonbitThrift/runCompiler', { uri });
+  const obsolete = run();
+  try {
+    await waiting.promise;
+    await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
+    await reconciled.promise;
+  } finally {
+    release.resolve();
+  }
+  assert.deepEqual(await obsolete, { files: 0, configured: false, diagnosedFiles: 0, diagnostics: 0, cancelled: true });
+  await assert.rejects(access(obsoleteMarker), { code: 'ENOENT' });
+  assert.equal((await run()).diagnostics, 1);
+  assert.deepEqual(published.flatMap(({ diagnostics }) => diagnostics.map(({ message }) => message)), ['current compiler ran']);
 });
 
 test('compiler runs cancel stale saves, clear failed results, and accept JSON diagnostics', { timeout: 20000 }, async (t) => {
@@ -3789,8 +3890,17 @@ test('compiler diagnostics follow directory deletion across independent runs', {
   assert.deepEqual(messages(removedUri), []);
 });
 
-test('fbthrift compares typed set members and map values before assigning duplicate severity', { timeout: 15000 }, async (t) => {
-  const shared = 'package "example.dev/shared"\nconst i32 NUMBER = 1\nconst list<i32> VALUES = [NUMBER, 2]';
+test('fbthrift compares typed collection values and resolves reserved IDs across files', { timeout: 15000 }, async (t) => {
+  const shared = [
+    'package "example.dev/shared"',
+    'const i32 NUMBER = 1',
+    'const list<i32> VALUES = [NUMBER, 2]',
+    'const map<i32, i32> RANGES = {START: LIMIT, 25: 24, 32767: 32768, -32769: -32768}',
+    'const i32 START = 10',
+    'const i32 LIMIT = 15',
+    'const list<i32> IDS = [NUMBER, 32768]',
+    'const list<i32> ALIAS = IDS',
+  ].join('\n');
   const source = [
     'package "example.dev/api"',
     'include "shared.thrift"',
@@ -3806,6 +3916,10 @@ test('fbthrift compares typed set members and map values before assigning duplic
     'const i32 INVALID_OCTAL = 09',
     '@thrift.ReserveIds{ids = [shared.NUMBER]} struct Payload { 1: i32 reserved; 2: i32 permitted }',
     '@thrift.ReserveIds{id_ranges = {10: 15}} enum Status { RESERVED = 016; PERMITTED = 15 }',
+    '@thrift.ReserveIds{ids = shared.ALIAS, id_ranges = shared.RANGES}',
+    'struct Named { 1: i32 fromList; 14: i32 fromRange; 15: i32 permitted; 32767: i32 maximum }',
+    '@thrift.ReserveIds{ids = shared.IDS} enum Wide { RESERVED = 32768 }',
+    '@thrift.ReserveIds{ids = [-32769]} struct OutOfRange {}',
   ].join('\n');
   const root = await fixture(t, {
     'api.thrift': source, 'shared.thrift': shared,
@@ -3818,10 +3932,14 @@ test('fbthrift compares typed set members and map values before assigning duplic
   await open(connection, uri, source);
   const document = TextDocument.create(uri, 'thrift', 1, source);
   const { diagnostics: found } = await diagnostics((item) => item.uri === uri && item.version === 1);
-  assert.deepEqual(found.map(({ code, severity, range, relatedInformation }) => [
-    code, severity, document.getText(range), document.getText(relatedInformation?.[0]?.location.range),
-  ]), [
-    ['invalid-number', 1, '09', source],
+  const sharedUri = pathToFileURL(join(root, 'shared.thrift')).href;
+  const sharedDocument = TextDocument.create(sharedUri, 'thrift', 0, shared);
+  assert.deepEqual(found.map(({ code, severity, range, relatedInformation }) => {
+    const location = relatedInformation?.[0]?.location;
+    return [code, severity, document.getText(range),
+      location && (location.uri === sharedUri ? sharedDocument : document).getText(location.range)];
+  }), [
+    ['invalid-number', 1, '09', undefined],
     ['duplicate-set-element', 2, '0x1', 'shared.NUMBER'],
     ['duplicate-set-element', 2, '[1, 2]', 'shared.VALUES'],
     ['duplicate-map-key', 2, '0x1', '1'],
@@ -3829,8 +3947,16 @@ test('fbthrift compares typed set members and map values before assigning duplic
     ['duplicate-map-key', 2, "'key'", '"key"'],
     ['duplicate-map-key', 1, '"key"', '"key"'],
     ['duplicate-map-key', 1, '0b1000', '010'],
-    ['reserved-id-use', 1, '1', source],
-    ['reserved-id-use', 1, '016', source],
+    ['reserved-id-use', 1, '1', undefined],
+    ['reserved-id-use', 1, '016', undefined],
+    ['reserved-id-out-of-range', 1, 'shared.ALIAS', '32768'],
+    ['invalid-reserved-id-range', 1, 'shared.RANGES', '25: 24'],
+    ['reserved-id-out-of-range', 1, 'shared.RANGES', '-32769: -32768'],
+    ['reserved-id-use', 1, '1', undefined],
+    ['reserved-id-use', 1, '14', undefined],
+    ['reserved-id-use', 1, '32767', undefined],
+    ['reserved-id-use', 1, '32768', undefined],
+    ['reserved-id-out-of-range', 1, '-32769', undefined],
   ]);
 });
 
@@ -3880,6 +4006,30 @@ test('dialect profiles validate packages, field policies, enum qualification, an
   const commentedGo = 'untitled:thriftgo-comment';
   await open(thriftgo.connection, commentedGo, 'namespace /* note */ go example\nstruct GoType {}');
   assert.deepEqual((await thriftgo.diagnostics((item) => item.uri === commentedGo)).diagnostics, []);
+  const goNumbers = 'untitled:thriftgo-numbers';
+  const goSource = [
+    'namespace go example',
+    'const i8 OCTAL = 0177',
+    'const i64 INVALID_DIGIT = 09',
+    'const i64 INVALID_PREFIX = 0b1010',
+    'const i64 INVALID_SIGN = -0o10',
+    'const i64 HEX = 0x10',
+    'const map<i32, i32> VALUES = {010: 1, 8: 2}',
+    'enum Flags { OCTAL = 010; EXPLICIT_OCTAL = 0o10; DECIMAL = 8; INVALID_DIGIT = 08; INVALID_PREFIX = 0b11 }',
+    'struct Fields { 010: i32 decimal; 10: i32 alsoDecimal; +08: i32 eight; 0b10: i32 binary; 0x10: i32 hex; 0o10: i32 octal }',
+  ].join('\n');
+  await open(thriftgo.connection, goNumbers, goSource);
+  const marked = async (server, uri, source) => {
+    const document = TextDocument.create(uri, 'thrift', 1, source);
+    return (await server.diagnostics((item) => item.uri === uri)).diagnostics.map(({ code, range }) => [code, document.getText(range)]);
+  };
+  assert.deepEqual(await marked(thriftgo, goNumbers, goSource), [
+    ['invalid-number', '09'], ['invalid-number', '0b1010'], ['invalid-number', '-0o10'],
+    ['duplicate-enum-value', '0o10'], ['duplicate-enum-value', '8'],
+    ['invalid-number', '08'], ['invalid-number', '0b11'],
+    ['duplicate-field-id', '10'], ['invalid-number', '0b10'], ['invalid-number', '0x10'], ['invalid-number', '0o10'],
+    ['duplicate-map-key', '8'],
+  ]);
   const apache = await startServer(t, { capabilities: { workspace: { configuration: true } } },
     ({ items }) => items.map(() => ({ dialect: 'apache' })));
   const apacheUri = 'untitled:apache';
@@ -3892,6 +4042,20 @@ test('dialect profiles validate packages, field policies, enum qualification, an
     textDocument: { uri: apacheUri }, range: { start: { line: 0, character: 0 }, end: { line: 3, character: 0 } },
   });
   assert.deepEqual(hints.map(({ label }) => label), ['-1:', '-2:', '-4:', '-1:', '-2:']);
+  const apacheNumbers = 'untitled:apache-numbers';
+  const apacheSource = [
+    'const i32 INVALID_BINARY = 0b1010',
+    'const i32 INVALID_OCTAL = 0o10',
+    'const i32 HEX = -0x10',
+    'const i32 LEADING_ZERO = 09',
+    'enum Flags { DECIMAL = 010; TEN = 10; INVALID = 0b11 }',
+    'struct Fields { 0x1: i32 hex; 0b10: i32 binary }',
+  ].join('\n');
+  await open(apache.connection, apacheNumbers, apacheSource);
+  assert.deepEqual(await marked(apache, apacheNumbers, apacheSource), [
+    ['invalid-number', '0b1010'], ['invalid-number', '0o10'], ['duplicate-enum-value', '10'],
+    ['invalid-number', '0b11'], ['invalid-number', '0b10'],
+  ]);
   const floating = 'const float VALUE = 1';
   await open(apache.connection, 'untitled:apache-float', floating);
   assert.deepEqual((await apache.diagnostics((item) => item.uri === 'untitled:apache-float')).diagnostics.map(({ code }) => code), ['unsupported-float']);

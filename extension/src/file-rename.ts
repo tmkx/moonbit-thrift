@@ -85,9 +85,10 @@ async function collectMoves(files: FileRename[], folders: readonly string[], can
       if (files.length > 1) return { conflict: `the source '${basename(oldPath)}' no longer exists` };
       continue;
     }
-    const directory = info.isDirectory();
+    const target = info.isSymbolicLink() ? await stat(oldPath).catch(() => undefined) : info;
+    const directory = target?.isDirectory() === true;
     if (!directory) {
-      if (!(info.isFile() || (info.isSymbolicLink() && (await stat(oldPath).catch(() => undefined))?.isFile()))) continue;
+      if (!target?.isFile()) continue;
       if (isThriftFile(oldPath) && !isThriftFile(newPath)) {
         if (files.length > 1) return { conflict: `'${basename(newPath)}' does not retain the .thrift extension` };
         continue;
@@ -138,6 +139,23 @@ export async function planFileRename(
     return move && move[from === 'old' ? 'next' : 'old'] + uri.slice(move[from].length);
   }
 
+  const directoryLinks: { move: Move; target: string }[] = [];
+  for (const move of moves) {
+    if (!move.directory || !move.info.isSymbolicLink()) continue;
+    if (cancellation.isCancellationRequested) return;
+    const oldPath = fileURLToPath(move.old);
+    const nextPath = fileURLToPath(move.next);
+    const link = await readlink(oldPath).catch(() => undefined);
+    if (!link) return { conflict: `cannot read the directory symlink '${oldPath}'` };
+    const target = (path: string) => documentKey(pathToFileURL(resolve(dirname(path), link)).href);
+    const oldTarget = target(oldPath);
+    const nextTarget = target(nextPath);
+    if (nextTarget !== (translate(oldTarget, 'old') ?? oldTarget)) {
+      return { conflict: `moving the directory symlink '${oldPath}' would change its target` };
+    }
+    directoryLinks.push({ move, target: nextTarget });
+  }
+
   const physicalMoves = await Promise.all(moves.filter((move) => !move.info.isSymbolicLink())
     .map(async (move) => ({ ...move, old: await resolver.physicalKey(move.old) })));
   async function physicalMove(uri: string): Promise<{ old: string; next: string } | undefined> {
@@ -155,13 +173,15 @@ export async function planFileRename(
       if (!original && translate(candidate, 'old')) continue;
       const previous = original ?? candidate;
       const moved = await physicalMove(previous);
-      if (moved && candidate !== moved.next) {
+      const directoryLink = directoryLinks.find(({ move }) => covers(move, 'next', candidate));
+      const throughLink = directoryLink && directoryLink.target + candidate.slice(directoryLink.move.next.length);
+      if (moved && candidate !== moved.next && throughLink !== moved.next) {
         // A retained symlink still points at the old location. A symlink that
         // moves with its relative target can stay in use.
         const link = original && await readlink(fileURLToPath(original)).catch(() => undefined);
         if (!link || isAbsolute(link) ||
-            documentKey(pathToFileURL(resolve(dirname(fileURLToPath(candidate)), link)).href) !== moved.next) continue;
-      } else if (original && dirname(fileURLToPath(original)) !== dirname(fileURLToPath(candidate))) {
+            documentKey(pathToFileURL(resolve(dirname(fileURLToPath(throughLink ?? candidate)), link)).href) !== moved.next) continue;
+      } else if (!directoryLink && original && dirname(fileURLToPath(original)) !== dirname(fileURLToPath(candidate))) {
         const link = await readlink(fileURLToPath(original)).catch(() => undefined);
         if (link && !isAbsolute(link) && resolve(dirname(fileURLToPath(original)), link) !==
             resolve(dirname(fileURLToPath(candidate)), link)) continue;

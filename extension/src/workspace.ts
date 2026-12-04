@@ -1,8 +1,8 @@
 import { readdir, realpath, stat } from 'node:fs/promises';
-import { extname, isAbsolute, join, relative, sep } from 'node:path';
+import { extname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken } from 'vscode-languageserver/node';
-import { documentKey } from './documents';
+import { documentKey, workspaceRoot } from './documents';
 
 const ignored = new Set(['.git', '.hg', '.svn', 'node_modules']);
 
@@ -11,12 +11,11 @@ export function isThriftFile(path: string): boolean {
 }
 
 export function isWorkspacePath(path: string, folders: readonly string[]): boolean {
-  return folders.some((uri) => {
-    if (!uri.startsWith('file:')) return false;
-    const local = relative(fileURLToPath(uri), path);
-    return local !== '..' && !local.startsWith(`..${sep}`) && !isAbsolute(local) &&
-      !local.split(sep).some((part) => ignored.has(part));
-  });
+  return containingWorkspaceRoot(path, folders) !== undefined;
+}
+
+export function containingWorkspaceRoot(path: string, folders: readonly string[]): string | undefined {
+  return workspaceRoot(path, folders, (local) => !local.split(sep).some((part) => ignored.has(part)));
 }
 
 export async function workspaceThriftFiles(
