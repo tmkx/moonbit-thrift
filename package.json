@@ -2,7 +2,8 @@
   "name": "moonbit-thrift",
   "displayName": "MoonBit Thrift",
   "description": "Thrift language support powered by a MoonBit parser.",
-  "version": "0.0.0",
+  "icon": "assets/logo.png",
+  "version": "0.1.0",
   "publisher": "tmk",
   "license": "MIT",
   "repository": {
@@ -221,7 +222,7 @@
     "test:core": "moon test --target js --deny-warn",
     "test:grammar": "node --test tests/grammar.test.mjs",
     "test": "npm run check && npm run test:core && npm run build && node --test tests/*.test.mjs",
-    "test:extension": "npm run build && node scripts/test-extension.mjs",
+    "test:extension": "npm run package && node scripts/test-extension.mjs",
     "package": "vsce package --no-dependencies --out dist/moonbit-thrift.vsix",
     "vscode:prepublish": "npm run build"
   },

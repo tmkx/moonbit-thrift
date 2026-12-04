@@ -27,15 +27,15 @@ The build compiles the MoonBit core to JavaScript and bundles the VS Code extens
 | `npm run test:core` | MoonBit lexer and parser tests |
 | `npm run test:grammar` | Thrift syntax highlighting using the actual TextMate and Oniguruma tokenizer |
 | `npm test` | Formatting and types, MoonBit core tests, compiled JavaScript tests, TextMate grammar tests, and LSP integration tests |
-| `npm run test:extension` | Automatic activation, outline, diagnostics, navigation, documentation hover, and completion in VS Code |
+| `npm run test:extension` | Builds and installs the VSIX, then tests activation, outline, diagnostics, navigation, hover, and completion in VS Code |
 
 The LSP tests start the actual language server over stdio. They focus on request and response behavior, document versions and cleanup, configuration, and cross-file changes. The MoonBit tests cover grammar, error recovery, and documentation ownership. The extension host smoke test checks that VS Code activates the extension and wires up the editor providers.
 
-The extension host tests use an isolated VS Code profile and open a temporary VS Code window. On macOS, they use an installed copy of VS Code when available; otherwise, the test runner downloads VS Code. Set `VSCODE_EXECUTABLE_PATH` to use a specific executable.
+The extension host tests install the VSIX into an isolated VS Code profile and launch a temporary window. Set `VSCODE_TEST_VERSION` to a version such as `1.91.0` or `stable` to select a download, or `VSCODE_EXECUTABLE_PATH` to use a specific executable. By default, the runner uses an installed copy on macOS if available and downloads stable VS Code otherwise.
 
 The grammar tests verify method names, field IDs and requiredness, enum members, constant names, typedef aliases, and modern fbthrift package, interaction, performs, stream, and sink syntax using the actual TextMate tokenizer. They cover multiline signatures and type expressions, and check that comments, strings, and annotation keys are not mistaken for method names. The tokenizer packages are development dependencies; VS Code supplies the tokenizer at runtime.
 
-The GitHub Actions CI workflow runs `npm test` and the VS Code extension host test on pull requests. When the tests pass, it builds a VSIX and uploads it as the `moonbit-thrift-vsix` artifact. It does not publish to the Marketplace.
+On pull requests and pushes to `master`, GitHub Actions runs `npm test`, builds one VSIX, and installs that package on both VS Code 1.91.0 and the latest stable version. A passing workflow uploads the tested package as `moonbit-thrift-vsix`. Marketplace publishing is a separate step.
 
 ## Debugging in VS Code
 

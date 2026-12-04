@@ -30,6 +30,7 @@ import {
   type SymbolInformation,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
+import { version } from '../../package.json';
 import { complete, completeImports, supportsModernThrift } from './completion';
 import { foldingFor, isInteractionFactoryReference, queryCompletion } from './core';
 import { IncludeDependencies, validateReferences, type SemanticDiagnostic, type ThriftDialect } from './diagnostics';
@@ -236,7 +237,7 @@ connection.onInitialize((params) => {
         } : undefined,
       },
     },
-    serverInfo: { name: 'MoonBit Thrift', version: '0.0.0' },
+    serverInfo: { name: 'MoonBit Thrift', version },
   };
 });
 
@@ -976,14 +977,21 @@ connection.onRequest('moonbitThrift/validateWorkspaceWithCompiler', async (_para
   }
 });
 
-connection.onRequest('moonbitThrift/organizeIncludes', async ({ uri }: { uri: string }, cancellation) => {
-  const document = documents.get(uri);
-  if (!document || cancellation.isCancellationRequested) return [];
-  const version = document.version;
-  const source = { document, analysis: store.analyze(document) };
-  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
-  const edits = await organizeIncludes(source, resolver, cancellation);
+async function organizeCurrentIncludes(
+  document: TextDocument, version: number, cancellation: CancellationToken, settingsFor = cachedDiagnosticSettings(),
+): Promise<TextEdit[]> {
+  if (!store.isCurrent(document, version, cancellation)) return [];
+  const { dialect } = await settingsFor(document.uri);
+  if (!store.isCurrent(document, version, cancellation)) return [];
+  const resolver = new ReferenceResolver(store, (uri) => configuredDirectories(uri, settingsFor), cancellation, undefined,
+    (uri) => loadForDialect(uri, dialect));
+  const edits = await organizeIncludes({ document, analysis: store.analyze(document, dialect) }, resolver, cancellation);
   return store.isCurrent(document, version, cancellation) ? edits : [];
+}
+
+connection.onRequest('moonbitThrift/organizeIncludes', ({ uri }: { uri: string }, cancellation) => {
+  const document = documents.get(uri);
+  return document ? organizeCurrentIncludes(document, document.version, cancellation) : [];
 });
 
 documents.onWillSaveWaitUntil(async ({ document }, cancellation) => {
@@ -991,10 +999,7 @@ documents.onWillSaveWaitUntil(async ({ document }, cancellation) => {
   const enabled = supportsConfiguration
     ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift.organizeIncludes.onSave' }) === true
     : false;
-  if (!enabled || !store.isCurrent(document, version, cancellation)) return [];
-  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
-  const edits = await organizeIncludes({ document, analysis: store.analyze(document) }, resolver, cancellation);
-  return store.isCurrent(document, version, cancellation) ? edits : [];
+  return enabled ? organizeCurrentIncludes(document, version, cancellation) : [];
 });
 
 connection.onWorkspaceSymbol(({ query }, cancellation) => {
@@ -1248,9 +1253,9 @@ connection.onSelectionRanges(({ textDocument, positions }, cancellation) => {
   return documentSelectionRanges({ document, analysis: store.analyze(document) }, positions);
 });
 
-async function configuredDirectories(uri: string): Promise<string[]> {
+async function configuredDirectories(uri: string, settingsFor = diagnosticSettingsFor): Promise<string[]> {
   if (!uri.startsWith('file:')) return [];
-  return includeDirectories(uri, workspaceFolders, (await diagnosticSettingsFor(uri)).includePaths);
+  return includeDirectories(uri, workspaceFolders, (await settingsFor(uri)).includePaths);
 }
 
 async function directoriesFor(document: TextDocument, cancellation: CancellationToken): Promise<string[] | null> {
@@ -1531,10 +1536,10 @@ connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
   if (!organize && !selected.length) return [];
   const version = document.version;
   const snapshots = documentSnapshots();
+  const settingsFor = cachedDiagnosticSettings();
   const result: CodeAction[] = [];
   if (organize) {
-    const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, undefined, (uri) => loadForDialect(uri, initialDialect));
-    const edits = await organizeIncludes({ document, analysis: store.analyze(document) }, resolver, cancellation);
+    const edits = await organizeCurrentIncludes(document, version, cancellation, settingsFor);
     if (!store.isCurrent(document, version, cancellation)) return [];
     if (edits.length) result.push({
       title: 'Organize Thrift includes', kind: CodeActionKind.SourceOrganizeImports,
@@ -1542,9 +1547,10 @@ connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
     });
   }
   if (!selected.length) return result;
-  const dialect = await dialectFor(document.uri);
+  const { dialect } = await settingsFor(document.uri);
   if (!store.isCurrent(document, version, cancellation)) return [];
-  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, undefined, (uri) => loadForDialect(uri, dialect));
+  const resolver = new ReferenceResolver(store, (uri) => configuredDirectories(uri, settingsFor), cancellation, undefined,
+    (uri) => loadForDialect(uri, dialect));
   const source = { document, analysis: store.analyze(document, dialect) };
   const diagnostics = [...source.analysis.diagnostics, ...await validateReferences(source, resolver, cancellation, dialect)];
   if (!store.isCurrent(document, version, cancellation)) return [];

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const vscode = require('vscode');
-const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises');
-const { join } = require('node:path');
+const { mkdir, mkdtemp, realpath, rm, writeFile } = require('node:fs/promises');
+const { dirname, join } = require('node:path');
 
 async function waitUntil(check, message) {
   const deadline = Date.now() + 10000;
@@ -19,7 +19,9 @@ async function hoverText(document, offset) {
 
 exports.run = async () => {
   const extension = vscode.extensions.getExtension('tmk.moonbit-thrift');
-  assert.ok(extension, 'The extension is discovered by VS Code.');
+  assert.ok(extension, 'The packaged extension is discovered by VS Code.');
+  assert.equal(dirname(await realpath(extension.extensionPath)), await realpath(process.env.MOONBIT_THRIFT_TEST_EXTENSIONS));
+  assert.equal(extension.packageJSON.version, process.env.MOONBIT_THRIFT_TEST_VERSION);
   const document = await vscode.workspace.openTextDocument({
     language: 'thrift',
     content: '// 中文 😀\r\nstruct User {\r\n  /** Display name. */\r\n  1: string name\r\n  /** Marketplace namespace. */\r\n  2: string namespace\r\n}',
@@ -49,6 +51,7 @@ exports.run = async () => {
     await writeFile(join(directory, 'base.thrift'), 'typedef i64 Id');
     await writeFile(join(directory, 'types.thrift'), types);
     const service = await vscode.workspace.openTextDocument(vscode.Uri.file(join(directory, 'service.thrift')));
+    assert.equal(service.languageId, 'thrift');
     await vscode.window.showTextDocument(service);
     const targetUri = vscode.Uri.file(join(directory, 'types.thrift'));
     for (const [needle, shift, line, character] of [['types.Req', 0, 0, 0], ['types.Req', 'types.'.length, 2, 7], ['types.LIMIT', 'types.'.length, 4, 10]]) {
@@ -145,7 +148,7 @@ exports.run = async () => {
     await vscode.commands.executeCommand(implementationLens.command.command, ...implementationLens.command.arguments);
     await vscode.commands.executeCommand('closeReferenceSearch');
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
-    console.log('Extension host smoke test passed: activation, outline, definition, hover, completion, and dependent diagnostics.');
+    console.log(`VS Code ${vscode.version} VSIX smoke test passed: activation, outline, definition, hover, completion, and dependent diagnostics.`);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -26,7 +26,7 @@ The parser and highlighter support modern fbthrift syntax including `package`, `
 
 ## Installation
 
-Install MoonBit Thrift in VS Code and open a `.thrift` file to enable syntax highlighting, diagnostics, snippets, and the document outline. If you have a VSIX package, use **Extensions: Install from VSIX...** in the Command Palette to install it.
+Install MoonBit Thrift in VS Code Desktop 1.91 or later and open a `.thrift` file to enable syntax highlighting, diagnostics, snippets, and the document outline. If you have a VSIX package, use **Extensions: Install from VSIX...** in the Command Palette to install it.
 
 The extension bundles the MoonBit core compiled to JavaScript. Users do not need to install MoonBit or a separate Node.js runtime.
 

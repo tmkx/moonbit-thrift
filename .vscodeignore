@@ -3,6 +3,7 @@
 !README.md
 !LICENSE
 !language-configuration.json
+!assets/logo.png
 !syntaxes/**
 !snippets/**
 !dist/extension.cjs

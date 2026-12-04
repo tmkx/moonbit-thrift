@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -26,8 +28,15 @@ jobs:
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
       - run: npm ci
       - run: npm test
-      - run: xvfb-run -a npm run test:extension
       - run: npm run package
+      - name: Test the VSIX on VS Code 1.91.0
+        run: xvfb-run -a node scripts/test-extension.mjs
+        env:
+          VSCODE_TEST_VERSION: '1.91.0'
+      - name: Test the VSIX on VS Code stable
+        run: xvfb-run -a node scripts/test-extension.mjs
+        env:
+          VSCODE_TEST_VERSION: stable
       - uses: actions/upload-artifact@v7
         with:
           name: moonbit-thrift-vsix

@@ -3072,10 +3072,11 @@ test('LSP diagnoses and organizes redundant includes conservatively', { timeout:
     'api.thrift': source, 'z.thrift': 'struct Z {}', 'a.thrift': 'struct A {}', 'State.thrift': 'const i32 READY = 2',
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  let dialect = 'compatible';
   const { connection, diagnostics } = await startServer(t, {
     capabilities: { workspace: { configuration: true, workspaceEdit: { documentChanges: true } } },
   },
-    ({ items }) => items.map(({ section }) => section === 'moonbitThrift.organizeIncludes.onSave' ? true : {}));
+    ({ items }) => items.map(({ section }) => section === 'moonbitThrift.organizeIncludes.onSave' ? true : { dialect }));
   await open(connection, uri, source);
   const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
   assert.deepEqual(found.map(({ code }) => code), ['redundant-include', 'unused-include']);
@@ -3127,6 +3128,16 @@ test('LSP diagnoses and organizes redundant includes conservatively', { timeout:
   assert.deepEqual(await organize(), []);
   assert.deepEqual(await organizeOnSave(), []);
   assert.deepEqual(await fixes(report.diagnostics), []);
+
+  dialect = 'fbthrift';
+  const invalid = 'include "a.thrift"\npackage "example.com/api"\nconst i32 PORT = 0o10';
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 7 }, contentChanges: [{ text: invalid }] });
+  const strict = await diagnostics((item) => item.uri === uri && item.version === 7);
+  assert.deepEqual(strict.diagnostics.map(({ code }) => code), ['invalid-number']);
+  const organizeAction = () => connection.sendRequest('textDocument/codeAction', {
+    textDocument: { uri }, range: strict.diagnostics[0].range, context: { diagnostics: [], only: ['source.organizeImports'] },
+  });
+  assert.deepEqual(await Promise.all([organize(), organizeOnSave(), organizeAction()]), [[], [], []]);
 });
 
 test('LSP includes and imported req/resp resolve unopened files with spaces and UTF-16 ranges', { timeout: 15000 }, async (t) => {

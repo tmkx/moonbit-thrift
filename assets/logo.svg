@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="background" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#253954"/>
+      <stop offset="1" stop-color="#0C1529"/>
+    </linearGradient>
+    <linearGradient id="moonlight" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#EDFFF7"/>
+      <stop offset="1" stop-color="#7DE5CE"/>
+    </linearGradient>
+    <mask id="crescent" x="0" y="0" width="256" height="256" maskUnits="userSpaceOnUse">
+      <circle cx="126" cy="128" r="56" fill="#FFF"/>
+      <circle cx="150" cy="106" r="49" fill="#000"/>
+    </mask>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#background)"/>
+  <rect x="9" y="9" width="238" height="238" rx="55" fill="none" stroke="#89B9DB" stroke-opacity=".24" stroke-width="2"/>
+  <path d="M65 96 42 128 65 160M191 96l23 32-23 32" fill="none" stroke="#7BB7DA" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="126" cy="128" r="56" fill="url(#moonlight)" mask="url(#crescent)"/>
+  <rect x="144" y="105" width="14" height="14" rx="3" transform="rotate(45 151 112)" fill="#B8F6E4"/>
+</svg>
