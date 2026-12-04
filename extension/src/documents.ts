@@ -151,6 +151,14 @@ export class DocumentStore {
       });
   }
 
+  async openDocumentsForPhysicalPath(physical: string): Promise<TextDocument[]> {
+    if (!this.openPaths.size) return [];
+    const candidates = (await this.openAliases()).get(physical) ?? [];
+    const matches = await Promise.all(candidates.map(async (document) =>
+      (documentKey(document.uri) === physical || await physicalDocumentKey(document.uri) === physical) && this.openPaths.has(document)));
+    return candidates.filter((_, index) => matches[index]);
+  }
+
   analyze(document: TextDocument, dialect: ThriftDialect = 'compatible'): Analysis {
     let cache = this.open.get(document);
     if (cache?.version !== document.version) this.open.set(document, cache = { version: document.version });

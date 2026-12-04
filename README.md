@@ -74,7 +74,7 @@ Relative search paths are resolved against the workspace folder containing the c
 
 ## Go to Type Definition
 
-Use **Go to Type Definition** on a type name, constant declaration or use, RPC method name, field name, RPC parameter name (including `throws`), or typed record literal key to jump to its declared type. Method names use their return type. This follows `typedef` aliases to the final named declaration, including across included files. **Go to Definition** (F12) still opens the alias itself on a type reference, the referenced constant on a constant use, and the field declaration on a record key. Built-in types, container types, and unresolved or cyclic aliases have no type-definition target.
+Use **Go to Type Definition** on a type name, constant, enum member, RPC method name, field name, RPC parameter name (including `throws`), or typed record literal key. Method names use their return type, and enum members open the enclosing enum. The command follows `typedef` aliases to the final named declaration across included files. **Go to Definition** (F12) opens the referenced alias, constant, enum member, or field declaration directly. Built-in types, container types, and unresolved or cyclic aliases have no type-definition target.
 
 ## Go to Implementation
 
@@ -84,7 +84,7 @@ Services also participate in VS Code's **Show Type Hierarchy** view. Supertypes 
 
 For generated Java, Go, C++, Python, or other source, configure `moonbitThrift.generatedSources.mappings` with explicit `generatedRoot` and `thriftRoot` directories, then run **Thrift: Go to Definition from Generated Source** on a class or method name. The command uses the watched workspace-symbol index for workspace IDL directories. It refreshes external mapped directories on demand and reuses cached symbols for unchanged files. The optional `language` profile translates common generated service, client, processor, argument, and result names back to top-level declarations or their methods. `auto` infers the profile from the generated file extension. Multiple matches are shown in a picker.
 
-Java RPC helpers such as `getStatus_args` and `getStatus_result` use the service name from the source filename or qualified helper name. Go constants such as `OrderState_READY` open the corresponding Thrift enum member.
+Java RPC method names and helpers such as `getStatus_args` and `getStatus_result` use the service name from the source filename or qualified helper name. Go methods such as `GetStatus` open the corresponding RPC, and constants such as `OrderState_READY` open the corresponding Thrift enum member.
 
 ## Intelligent Completion
 
@@ -126,7 +126,7 @@ A record-typed constant cannot be assigned to a different record type, even if t
 
 A `union` member marked `required` gets a warning because union members are implicitly optional. A `union` may give only one member a default value; diagnostics on extra defaults link back to the first one. In a union literal, assigning more than one distinct declared member warns on each extra member and links to the first. Empty literals are allowed.
 
-The `fbthrift` profile warns about repeated set elements and map entries that repeat the same key and value. Reusing a map key for a different value is an error. These checks follow typed constants across includes and link each duplicate to the first occurrence. The profile also resolves constants used for `ids` and `id_ranges` in `@thrift.ReserveIds`, checks the signed 16-bit bounds for reserved field IDs, and treats range ends as exclusive. It requires explicit enum values and `void` returns for `oneway` RPCs, and validates the canonical `@thrift.Box` and `@thrift.InternBox` field annotations.
+The `fbthrift` profile warns about repeated set elements and map entries that repeat the same key and value. Reusing a map key for a different value is an error. These checks follow typed constants across includes and link each duplicate to the first occurrence. The profile also resolves constants used for `ids` and `id_ranges` in `@thrift.ReserveIds`, checks the signed 16-bit bounds for reserved field IDs, and treats range ends as exclusive. It requires explicit enum values and `void` returns for `oneway` RPCs, and validates the canonical `@thrift.Box`, `@thrift.InternBox`, `@thrift.Mixin`, and `@thrift.ExceptionMessage` field annotations. Union fields must be unqualified. Mixin conflicts are checked through typedefs and nested mixins, including across files.
 
 Set `moonbitThrift.dialect` to `compatible` (the default), `apache`, `thriftgo`, or `fbthrift`. The default accepts the supported union of common syntax. Apache and thriftgo profiles report modern constructs they do not support, while thriftgo also recommends a Go namespace. The `compatible` and `fbthrift` profiles support the primitive type `float`. The fbthrift profile decodes hexadecimal byte and Unicode escapes in string literals, including paths and map keys. Apache mode reports escapes that its compiler rejects. The fbthrift profile additionally checks package universal names, explicit field IDs, reserved and zero IDs, deprecated `required` fields, unsafe optional and union defaults, unqualified enum values, qualifiers in `throws`, exception and nested-interaction returns, `performs` inside interactions, and stream/sink ordering and final-response rules. Canonical `AllowUnsafe…` annotations suppress the corresponding field-policy warning.
 
@@ -136,7 +136,7 @@ The `apache` profile accepts decimal and `0x` hexadecimal integers. The `thriftg
 
 To add the real compiler as a second validation layer, set `moonbitThrift.compiler.path` and optionally `arguments`, `cwd`, and `timeout`. The arguments and working directory support `${file}` and `${workspaceFolder}` placeholders. The compiler runs after save, or explicitly through **Thrift: Run Configured Compiler** and **Thrift: Validate Workspace with Configured Compiler**. Diagnostics refer to saved content. Changes to the compiler input or diagnostic target clear stale results, including watched edits made outside VS Code. The workspace command reports the number of files compiled, the number of files with diagnostics, and the number of distinct diagnostics. For command failures without a source location, see **MoonBit Thrift Compiler** in the Output panel. `compiler.outputFormat` accepts conventional text, native Apache Thrift messages, or common JSON diagnostic objects. Use `compiler.outputPattern` to parse custom text through named `file`, `line`, `column`, `severity`, and `message` groups.
 
-Changing workspace folders cancels an active workspace compiler run. Structured JSON diagnostics can supply a zero-based `range` and LSP severity values.
+Changing workspace folders or settings cancels an active workspace compiler run. When a compiler reports the real path of a symlinked file, diagnostics go to open editor views whose contents match the saved file. Structured JSON diagnostics can supply a zero-based `range` and LSP severity values.
 
 ## Workspace Symbols
 

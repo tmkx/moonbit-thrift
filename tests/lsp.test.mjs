@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { watch } from 'node:fs';
-import { access, mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -2920,7 +2920,9 @@ test('LSP supports modern interactions performs and streaming returns', { timeou
 
 test('LSP diagnoses and organizes redundant includes conservatively', { timeout: 15000 }, async (t) => {
   const source = 'include "z.thrift"\ninclude "./z.thrift"\ninclude "a.thrift"\nstruct Use { 1: z.Z value }\n';
-  const root = await fixture(t, { 'api.thrift': source, 'z.thrift': 'struct Z {}', 'a.thrift': 'struct A {}' });
+  const root = await fixture(t, {
+    'api.thrift': source, 'z.thrift': 'struct Z {}', 'a.thrift': 'struct A {}', 'State.thrift': 'const i32 READY = 2',
+  });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, diagnostics } = await startServer(t, {
     capabilities: { workspace: { configuration: true, workspaceEdit: { documentChanges: true } } },
@@ -2962,6 +2964,13 @@ test('LSP diagnoses and organizes redundant includes conservatively', { timeout:
       assert.ok(report.diagnostics.some(({ code }) => code === 'expected-identifier'));
       assert.ok(!report.diagnostics.some(({ code }) => code === 'unused-include'));
     }
+  }
+  const shadowed = 'include "State.thrift"\nenum State { READY = 1 }\nconst i32 LOCAL = State.READY';
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 5 }, contentChanges: [{ text: shadowed }] });
+  assert.deepEqual((await diagnostics((item) => item.version === 5 && item.uri === uri)).diagnostics.map(({ code }) => code), ['unused-include']);
+  for (const organizeIncludes of [organize, organizeOnSave]) {
+    assert.equal(TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 5, shadowed), await organizeIncludes()),
+      shadowed.slice(shadowed.indexOf('\n') + 1));
   }
 });
 
@@ -3038,6 +3047,7 @@ test('LSP typedef navigation works across cyclic includes without recursive file
 test('LSP type definition follows typedef chains without changing ordinary definition', { timeout: 15000 }, async (t) => {
   const source = [
     'include "layers/alias.thrift"',
+    'include "model.thrift"',
     'struct Local {}',
     'typedef Local LocalAlias',
     'typedef i32 Id',
@@ -3055,6 +3065,7 @@ test('LSP type definition follows typedef chains without changing ordinary defin
     'const Holder SAMPLE = {"request": {}, mode: ACTIVE}',
     'const map<string, Local> PLAIN = {"request": {}}',
     'const alias.PublicMode MODE_KEY = ACTIVE',
+    'const model.Mode QUALIFIED = model.Mode.ACTIVE',
     'const map<alias.PublicMode, string> BY_MODE = { MODE_KEY: "ok" }',
     'const alias.PublicRequest DEFAULT = {}',
     'const alias.PublicRequest COPY = DEFAULT',
@@ -3094,6 +3105,19 @@ test('LSP type definition follows typedef chains without changing ordinary defin
     assert.deepEqual(result[0].originSelectionRange, { start, end: { ...start, character: start.character + name.length } });
   }
   assertTarget(await typeDefinition('mode: ACTIVE'), modelUri, model, 'Mode');
+  assertTarget(await typeDefinition('MODE_KEY = ACTIVE', 'MODE_KEY = '.length), modelUri, model, 'Mode');
+  const qualified = await typeDefinition('model.Mode.ACTIVE', 'model.Mode.'.length);
+  assertTarget(qualified, modelUri, model, 'Mode');
+  const qualifier = position(source, 'model.Mode.ACTIVE');
+  const member = { ...qualifier, character: qualifier.character + 'model.Mode.'.length };
+  assert.deepEqual(qualified[0].originSelectionRange, {
+    start: member, end: { ...member, character: member.character + 'ACTIVE'.length },
+  });
+  const onMember = position(model, 'ACTIVE');
+  await open(connection, modelUri, model);
+  assertTarget(await connection.sendRequest('textDocument/typeDefinition', {
+    textDocument: { uri: modelUri }, position: onMember,
+  }), modelUri, model, 'Mode');
   assertTarget(await typeDefinition('MODE_KEY:'), modelUri, model, 'Mode');
   assertTarget(await typeDefinition('issue)'), uri, source, 'Failure');
   assertTarget(await typeDefinition('DEFAULT ='), modelUri, model, 'Request');
@@ -3111,7 +3135,9 @@ test('LSP type definition follows typedef chains without changing ordinary defin
     assert.deepEqual(await typeDefinition(needle), []);
   }
   const edited = model.replace('typedef Request Inner', 'typedef Replacement Inner');
-  await open(connection, modelUri, edited);
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri: modelUri, version: 2 }, contentChanges: [{ text: edited }],
+  });
   assertTarget(await typeDefinition('input)'), modelUri, edited, 'Replacement');
   assertTarget(await typeDefinition('DEFAULT ='), modelUri, edited, 'Replacement');
   assertTarget(await typeDefinition('make()'), modelUri, edited, 'Replacement');
@@ -3577,11 +3603,11 @@ test('LSP maps configured compiler output and generated symbols back to Thrift',
   assert.equal(methodLocations.length, 1);
   assert.equal(methodLocations[0].uri, thrift);
   assert.equal(methodLocations[0].range.start.character, 'service Customer { void '.length);
-  for (const name of ['fetch_args', 'Customer$Processor$fetch_result']) {
+  for (const name of ['fetch', 'fetch_args', 'Customer$Processor$fetch_result']) {
     assert.deepEqual(await connection.sendRequest('moonbitThrift/generatedDefinition', { uri: generated, name }), methodLocations);
   }
   for (const [name, method] of [
-    ['CustomerFetchArgs', 'fetch'], ['OrderAPIGetIDResult', 'get_id'], ['HTTPRequest', 'http_request'],
+    ['CustomerFetchArgs', 'fetch'], ['OrderAPIGetIDResult', 'get_id'], ['GetID', 'get_id'], ['HTTPRequest', 'http_request'],
     ['NewHTTPRequest', 'http_request'], ['OrderState_READY', 'READY'],
   ]) {
     const found = await connection.sendRequest('moonbitThrift/generatedDefinition', {
@@ -3683,9 +3709,6 @@ test('compiler startup discards configuration requested before a change', { time
   const root = await fixture(t, { 'api.thrift': 'struct Api {}' });
   const file = join(root, 'api.thrift');
   const uri = pathToFileURL(file).href;
-  const waiting = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const reconciled = Promise.withResolvers();
   const obsoleteMarker = join(root, 'obsolete');
   const settings = (message, marker = '') => ({
     compiler: { path: process.execPath, arguments: [
@@ -3695,31 +3718,74 @@ test('compiler startup discards configuration requested before a change', { time
       ].join('\n'), file, message, marker,
     ] },
   });
-  let requests = 0;
+  let attempt;
   const { connection, published } = await startServer(t, {
     rootUri: pathToFileURL(root).href, capabilities: { workspace: { configuration: true } },
   }, async ({ items }) => {
-    if (++requests === 1) {
-      waiting.resolve();
-      await release.promise;
+    if (attempt && !attempt.waiting) {
+      attempt.waiting = true;
+      attempt.started.resolve();
+      await attempt.release.promise;
       return items.map(() => settings('obsolete compiler ran', obsoleteMarker));
     }
-    reconciled.resolve();
+    attempt?.reconciled.resolve();
     return items.map(() => settings('current compiler ran'));
   });
   const run = () => connection.sendRequest('moonbitThrift/runCompiler', { uri });
-  const obsolete = run();
-  try {
-    await waiting.promise;
-    await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
-    await reconciled.promise;
-  } finally {
-    release.resolve();
+  for (const request of [run, () => connection.sendRequest('moonbitThrift/validateWorkspaceWithCompiler', {})]) {
+    attempt = { started: Promise.withResolvers(), release: Promise.withResolvers(), reconciled: Promise.withResolvers(), waiting: false };
+    const obsolete = request();
+    try {
+      await attempt.started.promise;
+      await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
+      await attempt.reconciled.promise;
+    } finally {
+      attempt.release.resolve();
+    }
+    assert.deepEqual(await obsolete, { files: 0, configured: false, diagnosedFiles: 0, diagnostics: 0, cancelled: true });
+    await assert.rejects(access(obsoleteMarker), { code: 'ENOENT' });
   }
-  assert.deepEqual(await obsolete, { files: 0, configured: false, diagnosedFiles: 0, diagnostics: 0, cancelled: true });
-  await assert.rejects(access(obsoleteMarker), { code: 'ENOENT' });
+  attempt = undefined;
   assert.equal((await run()).diagnostics, 1);
   assert.deepEqual(published.flatMap(({ diagnostics }) => diagnostics.map(({ message }) => message)), ['current compiler ran']);
+});
+
+test('compiler diagnostics follow the saved text across open symlink views', { timeout: 15000 }, async (t) => {
+  const source = 'struct Saved {}';
+  const root = await fixture(t, { 'physical/api.thrift': source });
+  await symlink('physical', join(root, 'alias'), 'dir');
+  await symlink('physical', join(root, 'clean'), 'dir');
+  const uri = (path) => pathToFileURL(join(root, path)).href;
+  const physical = pathToFileURL(await realpath(join(root, 'physical/api.thrift'))).href;
+  const dirty = uri('alias/api.thrift');
+  const clean = uri('clean/api.thrift');
+  const { connection, diagnostics, published, nextDiagnostics } = await startServer(t, {
+    rootUri: uri(''), initializationOptions: { compiler: { path: process.execPath, arguments: [
+      '-e', [
+        'const file = process.argv[1]',
+        'for (const path of [require("node:fs").realpathSync(file), file])',
+        '  console.error(path + ":1:8: warning: saved file")',
+      ].join('\n'), '${file}',
+    ] } },
+  });
+  const hasReport = (item) => item.diagnostics.some(({ source }) => source === 'thrift-compiler');
+  const run = (resource) => connection.sendRequest('moonbitThrift/runCompiler', { uri: resource });
+  assert.equal((await run(uri('physical/api.thrift'))).diagnosedFiles, 1);
+  await diagnostics((item) => item.uri === physical && hasReport(item));
+  const cleared = nextDiagnostics((item) => item.uri === physical && !hasReport(item));
+  await open(connection, dirty, 'struct DirtyBuffer {}');
+  await cleared;
+  assert.equal((await run(dirty)).diagnostics, 0);
+  await open(connection, clean, source);
+  const shown = nextDiagnostics((item) => item.uri === clean && item.version === 1 && hasReport(item));
+  assert.deepEqual(await run(dirty), { files: 1, configured: true, diagnosedFiles: 1, diagnostics: 1 });
+  assert.equal((await shown).diagnostics.length, 1);
+  assert.ok(!published.some((item) => item.uri === dirty && hasReport(item)));
+  const clearedOnEdit = nextDiagnostics((item) => item.uri === clean && item.version === 2 && !hasReport(item));
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri: clean, version: 2 }, contentChanges: [{ text: 'struct AlsoDirty {}' }],
+  });
+  await clearedOnEdit;
 });
 
 test('compiler runs cancel stale saves, clear failed results, and accept JSON diagnostics', { timeout: 20000 }, async (t) => {
@@ -4201,6 +4267,51 @@ test('fbthrift validates canonical boxing annotations and rejects non-void onewa
     ['oneway-nonvoid-return', 1, 'i32'],
     ['missing-enum-value', 1, 'IMPLICIT'],
   ]);
+});
+
+test('fbthrift checks transitive mixins, exception message fields and union qualifiers', { timeout: 15000 }, async (t) => {
+  const shared = [
+    'package "example.dev/shared"',
+    'include "thrift.thrift"',
+    'struct Leaf { 1: string shared }',
+    'typedef Leaf LeafAlias',
+    'struct Middle { @thrift.Mixin 1: LeafAlias leaf }',
+    'typedef Middle Mixed',
+  ].join('\n');
+  const source = [
+    'package "example.dev/api"',
+    'include "thrift.thrift"',
+    'include "shared.thrift"',
+    'struct Outer { @thrift.Mixin 1: shared.Mixed middle; 2: string shared }',
+    'struct BadMixin { @thrift.Mixin 1: optional i32 number }',
+    'union Choice { @thrift.Mixin 1: shared.Leaf leaf; 2: optional i32 opt; 3: required string req }',
+    'struct Plain { @thrift.ExceptionMessage 1: string text }',
+    'exception Bad { @thrift.ExceptionMessage 1: i32 code; @thrift.ExceptionMessage 2: string text }',
+    'typedef binary MessageText',
+    'exception Valid { @thrift.ExceptionMessage 1: MessageText text }',
+  ].join('\n');
+  const root = await fixture(t, {
+    'api.thrift': source, 'shared.thrift': shared,
+    'thrift.thrift': 'package "facebook.com/thrift/annotation"\nstruct Mixin {}\nstruct ExceptionMessage {}',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, {
+    initializationOptions: { dialect: 'fbthrift' }, capabilities: { textDocument: { publishDiagnostics: { relatedInformation: true } } },
+  });
+  await open(connection, uri, source);
+  const found = (await diagnostics((event) => event.uri === uri)).diagnostics;
+  const doc = TextDocument.create(uri, 'thrift', 1, source);
+  const actual = found.map(({ code, severity, range }) => [code, severity, doc.getText(range)]);
+  assert.deepEqual(actual, [
+    ['union-field-qualifier', 1, 'optional'], ['union-field-qualifier', 1, 'required'],
+    ['mixin-field-conflict', 1, 'shared'], ['invalid-mixin-type', 1, 'i32'], ['optional-mixin', 1, 'optional'],
+    ['mixin-in-union', 1, 'thrift.Mixin'], ['exception-message-outside-exception', 1, 'thrift.ExceptionMessage'],
+    ['invalid-exception-message-type', 1, 'i32'], ['duplicate-exception-message', 1, 'thrift.ExceptionMessage'],
+  ]);
+  const [conflict] = found.find(({ code }) => code === 'mixin-field-conflict').relatedInformation;
+  const sharedUri = pathToFileURL(join(root, 'shared.thrift')).href;
+  assert.equal(conflict.location.uri, sharedUri);
+  assert.equal(TextDocument.create(sharedUri, 'thrift', 0, shared).getText(conflict.location.range), 'shared');
 });
 
 test('LSP decodes compiler escapes and validates UUID values including references', { timeout: 15000 }, async (t) => {

@@ -1,7 +1,7 @@
 import type { CancellationToken, TextEdit } from 'vscode-languageserver/node';
-import type { Span } from './core';
+import type { CoreReference, Span } from './core';
 import { documentEol, documentKey, documentRange, type DocumentAnalysis } from './documents';
-import type { ReferenceResolver } from './navigation';
+import type { ReferenceResolver, ResolvedReference } from './navigation';
 
 interface IncludeLine {
   line: number;
@@ -13,6 +13,13 @@ interface IncludeLine {
 
 export function canIdentifyUnusedIncludes({ analysis }: DocumentAnalysis): boolean {
   return analysis.diagnostics.every(({ severity }) => severity === 'warning');
+}
+
+export function referencedInclude(reference: CoreReference, resolved: ResolvedReference | string): string | undefined {
+  const imported = reference.imported;
+  // A qualified spelling can still bind to a local enum member. Keep imports
+  // for unresolved references so organizing cannot discard a potential fix.
+  if (imported && (typeof resolved === 'string' || resolved.span === imported.name_span)) return imported.path;
 }
 
 function plainIncludeLine(source: DocumentAnalysis, span: Span) {
@@ -38,7 +45,13 @@ export async function organizeIncludes(
   if (!canIdentifyUnusedIncludes(source)) return [];
   const newline = documentEol(document.getText());
   const scope = resolver.scope(source);
-  const usedPaths = new Set(analysis.references.map((reference) => reference.imported?.path).filter((path): path is string => !!path));
+  const usedPaths = new Set<string>();
+  for (const reference of analysis.references) {
+    if (cancellation.isCancellationRequested) return [];
+    if (!reference.imported) continue;
+    const path = referencedInclude(reference, await resolver.resolve(scope, reference));
+    if (path) usedPaths.add(path);
+  }
   const lines: IncludeLine[] = [];
   for (const entry of analysis.includes) {
     if (cancellation.isCancellationRequested) return [];

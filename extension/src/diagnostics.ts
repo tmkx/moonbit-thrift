@@ -7,7 +7,8 @@ import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedRef
 import { declarationCycles } from './declaration-cycles';
 import { ValueDiagnostics } from './value-diagnostics';
 import { annotationsOn, annotationScopeInfo, annotationTarget, annotationTargetScopes, isCanonicalAnnotationPackage } from './metadata';
-import { canIdentifyUnusedIncludes } from './includes';
+import { canIdentifyUnusedIncludes, referencedInclude } from './includes';
+import { recordFieldAnnotation, validateFbthriftFields, type FieldAnnotations } from './fbthrift-fields';
 
 export interface SemanticDiagnostic extends CoreDiagnostic {
   relatedInformation?: DiagnosticRelatedInformation[];
@@ -206,7 +207,7 @@ async function dialectDiagnostics(
       if (field.kind === 'throw' && field.qualifier_span) diagnostics.push({
         code: 'throws-field-qualifier', message: `The '${field.qualifier}' qualifier is not allowed in a throws clause.`, span: field.qualifier_span,
       });
-      if (field.kind === 'field' && field.qualifier === 'required' && field.qualifier_span &&
+      if (field.kind === 'field' && symbol.kind !== 'union' && field.qualifier === 'required' && field.qualifier_span &&
           !await hasCanonicalAnnotation(root, field, 'AllowUnsafeRequiredFieldQualifier', resolver)) diagnostics.push({
         code: 'deprecated-required-field', severity: 'warning',
         message: "The 'required' qualifier is deprecated and ignored by most language implementations.", span: field.qualifier_span,
@@ -407,11 +408,16 @@ async function serviceInheritance(root: ReferenceScope, resolver: ReferenceResol
   return diagnostics.sort((a, b) => a.span.start - b.span.start);
 }
 
-function unionFields({ document }: DocumentAnalysis, union: CoreSymbol): SemanticDiagnostic[] {
+function unionFields({ document }: DocumentAnalysis, union: CoreSymbol, dialect: ThriftDialect): SemanticDiagnostic[] {
   const diagnostics: SemanticDiagnostic[] = [];
   let firstDefault: CoreSymbol | undefined;
   for (const field of union.children) {
-    if (field.required_span) {
+    if (dialect === 'fbthrift' && field.qualifier_span) {
+      diagnostics.push({
+        code: 'union-field-qualifier', message: `Remove the '${field.qualifier}' qualifier from this union field.`,
+        span: field.qualifier_span,
+      });
+    } else if (field.required_span) {
       diagnostics.push({
         code: 'union-required-field',
         message: `Union members are implicitly optional; 'required' is ignored.`,
@@ -447,10 +453,12 @@ export async function validateReferences(
   const values = new ValueDiagnostics(resolver, cancellation, dialect);
   const diagnostics: SemanticDiagnostic[] = [];
   const annotationApplications = new Map<CoreSymbol, ResolvedReference[]>();
+  const fieldAnnotations: FieldAnnotations = new Map();
   const performs = new Set(root.analysis.symbols.flatMap(({ children }) =>
     children.flatMap(({ kind, type_span }) => kind === 'performs' && type_span ? [type_span.start] : [])));
   const resolvedIncludes = new Set<string>();
   const redundantIncludes = new Set<number>();
+  const usedIncludes = new Set<string>();
   if (source.document.uri.startsWith('file:')) {
     const included = new Map<string, typeof root.analysis.includes[number]>();
     for (const entry of root.analysis.includes) {
@@ -504,6 +512,8 @@ export async function validateReferences(
   for (const reference of root.analysis.references) {
     if (cancellation.isCancellationRequested) return [];
     const resolved = await resolver.resolve(root, reference);
+    const usedPath = referencedInclude(reference, resolved);
+    if (usedPath) usedIncludes.add(usedPath);
     if (resolved === 'unresolved') {
       if (reference.kind === 'type' && reference.name === 'float' && !reference.annotation && !performs.has(reference.span.start)) {
         if (dialect === 'apache' || dialect === 'thriftgo') diagnostics.push({
@@ -540,8 +550,9 @@ export async function validateReferences(
           });
           break;
         }
-        const box = declaration.symbol.name;
+        const annotationName = declaration.symbol.name;
         const canonical = isCanonicalAnnotationPackage(declaration.scope);
+        if (dialect === 'fbthrift' && canonical) recordFieldAnnotation(fieldAnnotations, target, annotationName, reference.span);
         applications.push(declaration);
         const allowed = await annotationScopeInfo(declaration, resolver, cancellation, dialect);
         if (allowed.scopes.size && !allowed.scopes.has(targetScope)) {
@@ -550,12 +561,12 @@ export async function validateReferences(
             message: `Annotation '${reference.name}' cannot be applied to a ${target.kind}; allowed scopes: ${[...allowed.scopes].join(', ')}.`,
             span: reference.span,
           });
-        } else if (dialect === 'fbthrift' && canonical && target.kind === 'field' && (box === 'Box' || box === 'InternBox')) {
-          const other = box === 'Box' ? 'InternBox' : 'Box';
+        } else if (dialect === 'fbthrift' && canonical && target.kind === 'field' && (annotationName === 'Box' || annotationName === 'InternBox')) {
+          const other = annotationName === 'Box' ? 'InternBox' : 'Box';
           if (applications.some(({ scope, symbol }) => symbol.name === other && isCanonicalAnnotationPackage(scope))) diagnostics.push({
             code: 'conflicting-box-annotations', message: '@thrift.Box and @thrift.InternBox cannot be used together.', span: reference.span,
           });
-          diagnostics.push(...await validateBoxAnnotation(root, target, box, reference.span, resolver));
+          diagnostics.push(...await validateBoxAnnotation(root, target, annotationName, reference.span, resolver));
         } else if (dialect === 'fbthrift' && !allowed.scopes.size && !canonical) {
           diagnostics.push({
             code: 'missing-annotation-scope',
@@ -576,7 +587,6 @@ export async function validateReferences(
       if (diagnostic) diagnostics.push(diagnostic);
     }
   }
-  const usedIncludes = new Set(root.analysis.references.map((reference) => reference.imported?.path).filter((path): path is string => !!path));
   if (canIdentifyUnusedIncludes(source)) {
     for (const entry of root.analysis.includes) {
       const group = root.includesByPrefix.get(entry.prefix);
@@ -591,7 +601,7 @@ export async function validateReferences(
   for (const symbol of root.analysis.symbols) {
     if (cancellation.isCancellationRequested) return [];
     if (dialect === 'fbthrift') diagnostics.push(...await reservedIds(root, symbol, resolver, values));
-    if (symbol.kind === 'union') diagnostics.push(...unionFields(root, symbol));
+    if (symbol.kind === 'union') diagnostics.push(...unionFields(root, symbol, dialect));
     if (symbol.kind !== 'service' && symbol.kind !== 'interaction') continue;
     for (const method of symbol.children) {
       if (cancellation.isCancellationRequested) return [];
@@ -626,6 +636,7 @@ export async function validateReferences(
     }
   }
   diagnostics.push(...await serviceInheritance(root, resolver, cancellation));
+  diagnostics.push(...await validateFbthriftFields(root, fieldAnnotations, resolver, cancellation));
   diagnostics.push(...await declarationCycles(root, 'typedef', resolver, cancellation));
   diagnostics.push(...await declarationCycles(root, 'const', resolver, cancellation));
   diagnostics.push(...await dialectDiagnostics(root, resolver, dialect, cancellation));

@@ -177,16 +177,27 @@ export class Navigation {
             return [{ originSelectionRange: documentRange(source, imported.prefix_span), targetUri: included.document.uri,
               targetRange: documentRange(included.document, fileStart), targetSelectionRange: documentRange(included.document, fileStart) }];
           }
-          if (typeof value === 'string' || value.symbol.kind !== 'const' ||
-              (imported && !contains(imported.name_span, offset))) return [];
-          origin = value.span;
-          target = (await resolver.declaredType(value.scope, value.symbol))?.declaration;
+          if (typeof value === 'string') return [];
+          const owner = enumOwner(value);
+          if (owner) {
+            const qualifier = enumQualifier(valueReference, value, owner);
+            origin = qualifier && contains(qualifier.span, offset) ? qualifier.span : enumMemberSpan(valueReference, value.symbol);
+            if (!contains(origin, offset)) return [];
+            target = { scope: value.scope, symbol: owner, span: owner.selection };
+          } else {
+            if (value.symbol.kind !== 'const' || !contains(value.span, offset)) return [];
+            origin = value.span;
+            target = (await resolver.declaredType(value.scope, value.symbol))?.declaration;
+          }
         } else {
           const symbol = symbolAt(analysis.symbols, offset);
           if (!symbol) return [];
           origin = symbol.selection;
           if (symbol.reference_kind === 'type') {
             target = await resolver.underlyingDeclaration({ scope, symbol, span: origin });
+          } else if (symbol.kind === 'enum-member') {
+            const owner = enumOwner({ scope, symbol, span: origin });
+            if (owner) target = { scope, symbol: owner, span: owner.selection };
           } else if (symbol.kind === 'field' || symbol.kind === 'parameter' || symbol.kind === 'throw' || symbol.kind === 'const' || symbol.kind === 'method') {
             target = (await resolver.declaredType(scope, symbol))?.declaration;
           }

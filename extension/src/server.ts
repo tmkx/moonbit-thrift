@@ -49,6 +49,7 @@ import { compile, compilerIncludeDirectories, mergeCompilerDiagnostics, type Com
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
 const openFiles = new Map<string, string>();
+let openFilesRevision = 0;
 const workspaceSymbols = new WorkspaceSymbols();
 interface DiagnosticTask {
   timer?: ReturnType<typeof setTimeout>;
@@ -58,6 +59,7 @@ const pending = new Map<string, DiagnosticTask>();
 const workspaceDiagnosticUris = new Set<string>();
 const languageDiagnostics = new Map<string, Diagnostic[]>();
 const compilerDiagnostics = new Map<string, Diagnostic[]>();
+const compilerTargetPaths = new Map<string, string>();
 const compilerRuns = new Map<string, Map<string, Diagnostic[]>>();
 const compilerRunInputs = new Map<string, CompilerInput>();
 const justOpened = new WeakSet<TextDocument>();
@@ -350,6 +352,7 @@ async function reconcileWorkspaceDiagnostics(): Promise<void> {
 
 connection.onDidChangeConfiguration(({ settings }) => {
   cancelWorkspaceValidation();
+  workspaceCompilerValidation?.cancel();
   const previousCompiler = initialCompiler;
   if (!supportsConfiguration && settings?.moonbitThrift) {
     initialIncludePaths = configuredPaths(settings.moonbitThrift);
@@ -437,15 +440,13 @@ function isWorkspaceThriftUri(uri: string): boolean {
 documents.onDidOpen(({ document }) => {
   const uri = documentKey(document.uri);
   openFiles.set(uri, document.uri);
+  if (uri.startsWith('file:')) openFilesRevision++;
   store.opened(document);
   justOpened.add(document);
-  if (compilerDiagnostics.has(uri)) {
+  if (uri.startsWith('file:') && compilerDiagnostics.size) {
     const version = document.version;
-    compilerOpenChecks.set(document, matchesCompilerInput(document, uri).then((matches) => {
+    compilerOpenChecks.set(document, reconcileOpenedCompilerDiagnostics(document, uri, version).finally(() => {
       compilerOpenChecks.delete(document);
-      if (matches || documents.get(document.uri) !== document || document.version !== version) return;
-      clearCompilerRun(uri);
-      clearCompilerTarget(uri);
     }));
   }
   if (workspaceDiagnosticsEnabled && isWorkspaceThriftUri(document.uri)) workspaceDiagnosticUris.add(document.uri);
@@ -472,6 +473,7 @@ documents.onDidChangeContent(({ document }) => {
 documents.onDidClose(({ document }) => {
   const key = documentKey(document.uri);
   if (openFiles.get(key) === document.uri) openFiles.delete(key);
+  if (key.startsWith('file:')) openFilesRevision++;
   store.closed(document);
   clearPending(document.uri);
   dependencies.keep(document.uri, new Set());
@@ -506,9 +508,48 @@ function compilerSummary({ files, configured, entries, failed, cancelled }: Comp
 }
 
 async function matchesCompilerInput(document: TextDocument, uri: string): Promise<boolean> {
-  const saved = await readFile(fileURLToPath(uri), 'utf8').catch(() => undefined);
+  return matchesCompilerText(document, await readFile(fileURLToPath(uri), 'utf8').catch(() => undefined));
+}
+
+function matchesCompilerText(document: TextDocument, saved: string | undefined): boolean {
   const text = document.getText();
   return saved === text || (saved?.charCodeAt(0) === 0xfeff && saved.slice(1) === text);
+}
+
+async function reconcileOpenedCompilerDiagnostics(document: TextDocument, uri: string, version: number): Promise<void> {
+  const physical = await physicalDocumentKey(uri);
+  if (![...compilerTargetPaths.values()].includes(physical)) return;
+  const matches = await matchesCompilerInput(document, uri);
+  if (documents.get(document.uri) !== document || document.version !== version) return;
+  if (!matches) {
+    clearCompilerRun(uri);
+    clearCompilerTarget(uri);
+  }
+  // Reuse reports for the same disk content and remove closed path spellings.
+  const peers = [...compilerTargetPaths].filter(([target, path]) => target !== uri && path === physical).map(([target]) => target);
+  const affected = new Set<string>();
+  for (const run of compilerRuns.values()) {
+    for (const target of peers) {
+      const items = run.get(target);
+      if (!items) continue;
+      if (!openFiles.has(target)) {
+        run.delete(target);
+        affected.add(target);
+      }
+      if (!matches) continue;
+      mergeCompilerDiagnostics(run, uri, items);
+      compilerTargetPaths.set(uri, physical);
+      affected.add(uri);
+    }
+  }
+  refreshCompilerDiagnostics(affected);
+}
+
+async function compilerDiagnosticViews(target: string, physical: string): Promise<{ document: TextDocument; version: number }[] | undefined> {
+  const opened = await store.openDocumentsForPhysicalPath(physical);
+  if (!opened.length) return;
+  const saved = await readFile(fileURLToPath(target), 'utf8').catch(() => undefined);
+  return opened.filter((document) => matchesCompilerText(document, saved)).map((document) => ({ document, version: document.version }));
 }
 
 async function compilerDiskState(uri: string): Promise<{ stamp: string; changedAt: number } | undefined> {
@@ -568,14 +609,12 @@ async function runCompiler(resource: string, parent?: CancellationToken): Promis
 
     // Compiler ranges refer to disk content. Check opened targets, including
     // included files, and invalidate any targets edited while this run was active.
-    const entries = new Map<string, Diagnostic[]>();
+    const reports: { target: string; physical: string; diagnostics: Diagnostic[] }[] = [];
     for (const [target, diagnostics] of result) {
       if (!current()) return { files, configured: true, cancelled: true };
       if (compilerTargetInvalidated(task, target)) continue;
       if (target !== uri && ((await compilerDiskState(target))?.changedAt ?? 0) >= input.startedAt + 1) continue;
-      const document = documents.get(openFiles.get(target) ?? target);
-      if (document && !await matchesCompilerInput(document, target)) continue;
-      mergeCompilerDiagnostics(entries, target, diagnostics);
+      reports.push({ target, physical: await resolver.physicalKey(target), diagnostics });
     }
     for (const [target, stamp] of input.stamps) {
       if (!current()) return { files, configured: true, cancelled: true };
@@ -585,11 +624,33 @@ async function runCompiler(resource: string, parent?: CancellationToken): Promis
       }
     }
     if (!current()) return { files, configured: true, cancelled: true };
-    for (const target of entries.keys()) if (compilerTargetInvalidated(task, target)) entries.delete(target);
+    let openRevision: number;
+    let views: Awaited<ReturnType<typeof compilerDiagnosticViews>>[];
+    do {
+      openRevision = openFilesRevision;
+      views = await Promise.all(reports.map(({ target, physical }) => compilerDiagnosticViews(target, physical)));
+      if (!current()) return { files, configured: true, cancelled: true };
+    } while (openRevision !== openFilesRevision);
+    const entries = new Map<string, Diagnostic[]>();
+    const published = new Map<string, Diagnostic[]>();
+    const closedTargets = new Map<string, string>();
+    for (const [index, { target, physical, diagnostics }] of reports.entries()) {
+      if (compilerTargetInvalidated(task, target) || compilerTargetInvalidated(task, physical)) continue;
+      const opened = views[index];
+      if (!opened && !closedTargets.has(physical)) closedTargets.set(physical, target);
+      const targets = opened?.filter(({ document, version }) => store.isCurrent(document, version, cancellation.token))
+        .map(({ document }) => documentKey(document.uri)) ?? [closedTargets.get(physical)!];
+      for (const display of targets) {
+        if (compilerTargetInvalidated(task, display)) continue;
+        mergeCompilerDiagnostics(published, display, diagnostics);
+        mergeCompilerDiagnostics(entries, physical, diagnostics);
+        compilerTargetPaths.set(display, physical);
+      }
+    }
     const previous = compilerRuns.get(uri);
-    compilerRuns.set(uri, entries);
+    compilerRuns.set(uri, published);
     compilerRunInputs.set(uri, input);
-    refreshCompilerDiagnostics(new Set([...(previous?.keys() ?? []), ...entries.keys()]));
+    refreshCompilerDiagnostics(new Set([...(previous?.keys() ?? []), ...published.keys()]));
     const failed = compilerFailure && `${fileURLToPath(uri)}\n${compilerFailure}`;
     if (failed) connection.console.warn(`Failed to run the configured Thrift compiler: ${failed}`);
     return { files, configured: true, entries, failed };
@@ -659,21 +720,29 @@ async function invalidateCompilerDiskChange(uri: string, onlySource?: string): P
     const task = compilerTasks.get(source);
     return { source, task, taskInput: task?.input, previous: compilerRunInputs.get(source) };
   });
-  const state = await compilerDiskState(uri);
+  const [state, physical] = await Promise.all([compilerDiskState(uri), physicalDocumentKey(uri)]);
   for (const { source, task, taskInput, previous } of snapshots) {
     if (task && taskInput && compilerTasks.get(source) === task) {
       if (taskInput.stamps.has(uri)) {
         if (taskInput.stamps.get(uri) !== state?.stamp) cancelCompilerTask(source);
       } else if (!state || state.changedAt >= taskInput.startedAt + 1) {
         task.invalidatedTargets.add(uri);
+        task.invalidatedTargets.add(physical);
       }
     }
     const input = compilerRunInputs.get(source);
     if (!input || (input !== previous && input !== taskInput)) continue;
     if (input.stamps.has(uri)) {
       if (input.stamps.get(uri) !== state?.stamp) clearCompilerResult(source);
-    } else if ((!state || state.changedAt >= input.startedAt + 1) && compilerRuns.get(source)?.delete(uri)) {
-      refreshCompilerDiagnostics(new Set([uri]));
+    } else if (!state || state.changedAt >= input.startedAt + 1) {
+      const run = compilerRuns.get(source);
+      const removed = new Set<string>();
+      for (const target of run?.keys() ?? []) {
+        if (uri !== target && compilerTargetPaths.get(target) !== physical) continue;
+        run?.delete(target);
+        removed.add(target);
+      }
+      refreshCompilerDiagnostics(removed);
     }
   }
 }
@@ -700,7 +769,7 @@ function clearRemovedCompilerPaths(uri: string): void {
       continue;
     }
     for (const target of diagnostics.keys()) {
-      if (removed(target)) {
+      if (removed(target) || removed(compilerTargetPaths.get(target) ?? target)) {
         diagnostics.delete(target);
         affected.add(target);
       }
@@ -752,7 +821,10 @@ function refreshCompilerDiagnostics(uris: ReadonlySet<string>): void {
     }
     const diagnostics = merged.get(uri);
     if (diagnostics) compilerDiagnostics.set(uri, diagnostics);
-    else compilerDiagnostics.delete(uri);
+    else {
+      compilerDiagnostics.delete(uri);
+      compilerTargetPaths.delete(uri);
+    }
     const resource = openFiles.get(uri) ?? uri;
     const document = documents.get(resource);
     if (document && compilerOpenChecks.has(document)) continue;
@@ -866,6 +938,7 @@ connection.onRequest('moonbitThrift/validateWorkspaceWithCompiler', async (_para
     const failures: string[] = [];
     for (let index = 0; index < files.length && !cancellation.isCancellationRequested; index += 4) {
       const results = await Promise.all(files.slice(index, index + 4).map((uri) => runCompiler(uri, cancellation)));
+      if (results.some(({ cancelled }) => cancelled)) return cancelled;
       for (const result of results) {
         compiledFiles += result.files;
         configured ||= result.configured;
@@ -935,6 +1008,7 @@ function goExportedName(name: string, initialisms: boolean, helper = false): str
 
 function generatedGoMethod(name: string, symbol: SymbolInformation): boolean {
   if (symbol.kind !== SymbolKind.Method || !symbol.containerName) return false;
+  if ([true, false].some((initialisms) => goExportedName(symbol.name, initialisms, true) === name)) return true;
   const suffix = name.endsWith('Args') ? '_args' : name.endsWith('Result') ? '_result' : undefined;
   if (!suffix) return false;
   const service = symbol.containerName;
@@ -969,6 +1043,10 @@ function generatedLanguage(path: string, configured: unknown): GeneratedLanguage
   return 'auto';
 }
 
+function javaServiceName(name: string): string {
+  return name.replace(/(?:Service|Client|Handler|Processor|Iface)$/, '');
+}
+
 function generatedCandidates(name: string, language: GeneratedLanguage, sourcePath: string): GeneratedCandidate[] {
   const result: GeneratedCandidate[] = [{ name }];
   const addTopLevel = (candidate: string | undefined): void => {
@@ -986,7 +1064,7 @@ function generatedCandidates(name: string, language: GeneratedLanguage, sourcePa
     const helper = nested?.match(/^([A-Za-z_]\w*)_(?:args|result)$/);
     if (helper) {
       const container = parts.length > 1 ? parts[0] : basename(sourcePath, extname(sourcePath));
-      const fallback = container.replace(/(?:Service|Client|Handler|Processor|Iface)$/, '');
+      const fallback = javaServiceName(container);
       result.unshift({
         name: helper[1], kind: SymbolKind.Method, container,
         fallbackContainer: fallback && fallback !== container ? fallback : undefined,
@@ -1034,6 +1112,14 @@ connection.onRequest('moonbitThrift/generatedDefinition', async ({ uri, name }: 
   const extraMatches = lookups.some(({ language }) => go(language)) ? (symbol: SymbolInformation) => generatedGoSymbol(name, symbol) : undefined;
   const symbols = await workspaceSymbols.find(new Set(lookups.flatMap(({ candidates }) => candidates.map(({ name }) => name))),
     [...new Set(roots.map((root) => root.uri))], documents.keys(), store, cancellation, { extraMatches });
+  const javaRoots = roots.filter(({ language }) => language === 'java').map(({ uri }) => uri);
+  let javaOwner: string | undefined;
+  if (javaRoots.length && /^[A-Za-z_]\w*$/.test(name) && !/_(?:args|result)$/.test(name)) {
+    const methods = symbols.filter((symbol) => symbol.kind === SymbolKind.Method && symbol.name === name &&
+      symbol.location.uri.startsWith('file:') && isWorkspacePath(fileURLToPath(symbol.location.uri), javaRoots));
+    const filename = basename(sourcePath, extname(sourcePath));
+    javaOwner = [filename, javaServiceName(filename)].find((owner) => methods.some(({ containerName }) => containerName === owner));
+  }
   const result: Location[] = [];
   const seen = new Set<string>();
   for (const root of lookups) {
@@ -1042,6 +1128,8 @@ connection.onRequest('moonbitThrift/generatedDefinition', async ({ uri, name }: 
       for (const symbol of symbols) {
         if (!symbol.location.uri.startsWith('file:') || !isWorkspacePath(fileURLToPath(symbol.location.uri), [root.uri]) ||
             !matches(symbol)) continue;
+        if (root.language === 'java' && javaOwner && symbol.kind === SymbolKind.Method && symbol.name === name &&
+            symbol.containerName !== javaOwner) continue;
         matched = true;
         const key = `${symbol.location.uri}:${symbol.location.range.start.line}:${symbol.location.range.start.character}`;
         if (seen.has(key)) continue;
