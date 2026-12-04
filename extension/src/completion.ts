@@ -47,6 +47,7 @@ async function includePaths(
   const separator = /\/|\\(?:\\|x(?:2[fF]|5[cC])|u00(?:2[fF]|5[cC]))/.exec(remaining);
   const end = separator ? offset + separator.index + separator[0].length : query.span.end;
   const range = documentRange(source, { start: query.span.start, end });
+  if (range.start.line !== range.end.line) return [];
   const closed = text[query.span.end] === query.quote;
   const items = new Map<string, CompletionItem>();
   for (const directory of parents) {
@@ -106,6 +107,8 @@ export async function complete(
     return includePaths(document, offset, query, directories, cancellation, query.kind === 'include');
   }
   const range = documentRange(document, query.span);
+  // LSP completion edits must stay on the line that contains the cursor.
+  if (range.start.line !== range.end.line) return [];
   const prefix = query.prefix.toLowerCase();
   const scope = resolver.scope(source);
   const values = new ValueDiagnostics(resolver, cancellation, dialect);
@@ -115,6 +118,7 @@ export async function complete(
     const record = parent?.declaration?.symbol;
     if (isRecord(record)) {
       const text = document.getText();
+      const rawPrefix = text.slice(query.span.start, offset);
       const closed = !!query.quote && text[query.span.end] === query.quote;
       let next = query.span.end + (closed ? 1 : 0);
       for (const { span } of source.analysis.comments) {
@@ -140,6 +144,7 @@ export async function complete(
         kind: CompletionItemKind.Field,
         detail: field.detail,
         documentation: field.documentation || undefined,
+        filterText: query.quote ? rawPrefix + field.name.slice(query.prefix.length) : undefined,
         textEdit: { range: keyRange, newText: assignment
           ? field.name + (hasSeparator ? '' : ' = ')
           : query.quote

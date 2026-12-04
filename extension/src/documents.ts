@@ -68,6 +68,35 @@ export interface DocumentAnalysis {
   analysis: Analysis;
 }
 
+export function qualifiedNameEdits({ document, analysis }: DocumentAnalysis, span: Span, previous: string, next: string): TextEdit[] | undefined {
+  const text = document.getText();
+  const whole = { range: documentRange(document, span), newText: next };
+  if (text.slice(span.start, span.end) === previous) return [whole];
+
+  const segments: { name: string; span: Span }[] = [];
+  let offset = span.start;
+  function collect(end: number): void {
+    for (const match of text.slice(offset, end).matchAll(/[A-Za-z_]\w*/g)) {
+      const start = offset + match.index;
+      segments.push({ name: match[0], span: { start, end: start + match[0].length } });
+    }
+  }
+  for (const { span: comment } of analysis.comments) {
+    if (comment.end <= offset) continue;
+    if (comment.start >= span.end) break;
+    collect(comment.start);
+    offset = comment.end;
+  }
+  collect(span.end);
+  if (segments.map(({ name }) => name).join('.') !== previous) return;
+  const replacements = next.split('.');
+  // Changing the number of segments can discard comments between them.
+  if (segments.length !== replacements.length) return offset === span.start ? [whole] : undefined;
+  return segments.flatMap(({ name, span }, index) => name === replacements[index] ? [] : [{
+    range: documentRange(document, span), newText: replacements[index],
+  }]);
+}
+
 export function documentEol(text: string): string {
   return text.match(/\r\n|\r|\n/)?.[0] ?? '\n';
 }

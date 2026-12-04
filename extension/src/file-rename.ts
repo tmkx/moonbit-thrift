@@ -3,8 +3,7 @@ import { lstat, readlink, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken, FileRename, TextEdit } from 'vscode-languageserver/node';
-import type { Span } from './core';
-import { documentKey, documentRange, escapeIncludePath, includeCandidateUris, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
+import { documentKey, documentRange, escapeIncludePath, includeCandidateUris, includeFilePrefix, includePrefix, includePrefixesOverlap, qualifiedNameEdits } from './documents';
 import type { ReferenceResolver, ReferenceScope } from './navigation';
 import { isThriftFile, workspaceThriftFiles } from './workspace';
 
@@ -21,35 +20,6 @@ type Endpoint = 'old' | 'next';
 
 function pathName(path: string): string {
   return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
-}
-
-function editPrefix({ document, analysis }: DocumentAnalysis, span: Span, previous: string, next: string): TextEdit[] | undefined {
-  const text = document.getText();
-  const whole = { range: documentRange(document, span), newText: next };
-  if (text.slice(span.start, span.end) === previous) return [whole];
-
-  const segments: { name: string; span: Span }[] = [];
-  let offset = span.start;
-  function collect(end: number): void {
-    for (const match of text.slice(offset, end).matchAll(/[A-Za-z_]\w*/g)) {
-      const start = offset + match.index;
-      segments.push({ name: match[0], span: { start, end: start + match[0].length } });
-    }
-  }
-  for (const { span: comment } of analysis.comments) {
-    if (comment.end <= offset) continue;
-    if (comment.start >= span.end) break;
-    collect(comment.start);
-    offset = comment.end;
-  }
-  collect(span.end);
-  if (segments.map(({ name }) => name).join('.') !== previous) return;
-  const replacements = next.split('.');
-  // Replacing the whole prefix is safe only when there are no comments to preserve.
-  if (segments.length !== replacements.length) return offset === span.start ? [whole] : undefined;
-  return segments.flatMap(({ name, span }, index) => name === replacements[index] ? [] : [{
-    range: documentRange(document, span), newText: replacements[index],
-  }]);
 }
 
 function insideWorkspace(path: string, folders: readonly string[]): boolean {
@@ -283,7 +253,7 @@ export async function planFileRename(
       if (typeof current === 'string' ? current !== 'unresolved' : current.span !== imported.name_span) continue;
       const qualified = `${prefix.next}.${imported.name}`;
       if (scope.find(ref.kind, qualified)) return { conflict: `'${qualified}' already names a local declaration in '${document.uri}'` };
-      const replacements = editPrefix(scope, imported.prefix_span, prefix.old, prefix.next);
+      const replacements = qualifiedNameEdits(scope, imported.prefix_span, prefix.old, prefix.next);
       if (!replacements) return { conflict: `a qualified prefix in '${document.uri}' cannot be safely updated without changing its comments` };
       changes.push(...replacements);
     }

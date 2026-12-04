@@ -2,7 +2,7 @@ import { basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
 import { isDeclarationName, isInteractionFactoryReference, type CoreSymbol, type Span } from './core';
-import { documentEol, documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
+import { documentEol, documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, qualifiedNameEdits, type DocumentAnalysis } from './documents';
 import { compatibleTypes, fieldKeyReplacement, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import { canIdentifyUnusedIncludes, redundantIncludeEdit } from './includes';
 import { annotationScopeFilter } from './metadata';
@@ -100,10 +100,17 @@ export async function quickFixes(
     if (diagnostic.code === 'unresolved-include') {
       const entry = analysis.includes.find(({ span }) => span.start === start && span.end === end);
       if (!entry || !entry.path || !document.uri.startsWith('file:')) continue;
+      const { targets } = await resolver.includeTargets(scope, entry.prefix);
+      if (targets.size > 1) continue;
+      const existing = targets.keys().next().value;
+      const members = analysis.references.flatMap(({ imported, kind, name }) =>
+        imported && name.slice(0, -imported.name.length - 1) === entry.prefix && !scope.find(kind, name)
+          ? [{ kind, name: imported.name }] : []);
       const name = entry.path.slice(Math.max(entry.path.lastIndexOf('/'), entry.path.lastIndexOf('\\')) + 1);
       const from = dirname(fileURLToPath(document.uri));
       files ??= workspaceThriftFiles(folders, opened, cancellation);
       const candidates: CodeAction[] = [];
+      const matching: CodeAction[] = [];
       for (const uri of await files) {
         if (cancellation.isCancellationRequested) return [];
         if (!uri.startsWith('file:') || documentKey(uri) === documentKey(document.uri)) continue;
@@ -112,13 +119,16 @@ export async function quickFixes(
         const replacement = relative(from, path).split(sep).join('/');
         const target = await resolver.include(scope, replacement);
         if (!target || documentKey(target.document.uri) !== documentKey(uri)) continue;
+        if (existing && !await resolver.sameScope(existing, target)) continue;
         const quote = document.getText()[entry.span.start - 1] || '"';
-        candidates.push({
+        const action: CodeAction = {
           title: `Change include to '${replacement}'`, kind: CodeActionKind.QuickFix, diagnostics: [diagnostic],
           edit: { changes: { [document.uri]: [edit(source, entry.span, escapeIncludePath(replacement, quote))] } },
-        });
+        };
+        candidates.push(action);
+        if (members.every(({ kind, name }) => target.find(kind, name))) matching.push(action);
       }
-      if (candidates.length === 1) candidates[0].isPreferred = true;
+      if (matching.length === 1) matching[0].isPreferred = true;
       actions.push(...candidates);
       continue;
     }
@@ -184,7 +194,8 @@ export async function quickFixes(
       if (!replacement) return;
       const span = imported?.name_span ?? ref.span;
       const value = qualifier + replacement;
-      candidates.push(action(`Change to '${value}'`, source, [edit(source, span, value)]));
+      const edits = qualifiedNameEdits(source, span, name, value);
+      if (edits?.length) candidates.push(action(`Change to '${value}'`, source, edits));
     };
     if (createIn) await suggest(createIn);
     if (!ref.imported && document.uri.startsWith('file:')) {

@@ -902,6 +902,7 @@ test('LSP completes record keys without duplicating quotes or commented separato
   const source = [
     'struct Config { 1: string name, 2: string option }',
     'const Config CLOSED = {"na"}',
+    'const Config ESCAPED = {"\\u006ea": "x"}',
     'const Config COMMENTED = {na /* keep */ : "x"}',
     '@Config{na /* keep */ = "x"} struct Annotated {}',
     '@Config{na = "x", option = "y"} struct WithOption {}',
@@ -913,6 +914,10 @@ test('LSP completes record keys without duplicating quotes or commented separato
   const completeName = async (needle, shift) => (await completion(connection, uri, source, needle, shift)).find(({ label }) => label === 'name').textEdit;
   const apply = (edit) => TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, source), [edit]);
   assert.match(apply(await completeName('"na"', 3)), /CLOSED = \{"name": \}/);
+  const escaped = '"\\u006ea';
+  const [escapedKey] = await completion(connection, uri, source, escaped, escaped.length);
+  assert.equal(escapedKey.filterText, '\\u006eame');
+  assert.ok(apply(escapedKey.textEdit).includes('ESCAPED = {"name": "x"}'));
   assert.match(apply(await completeName('na \/\* keep \*\/ :', 2)), /COMMENTED = \{"name" \/\* keep \*\/ : "x"\}/);
   assert.match(apply(await completeName('@Config{na', '@Config{na'.length)), /@Config\{name \/\* keep \*\/ = "x"\}/);
   assert.deepEqual((await completion(connection, uri, source, '@Config{na =', '@Config{'.length)).map(({ label }) => label), ['name']);
@@ -921,7 +926,8 @@ test('LSP completes record keys without duplicating quotes or commented separato
 
 test('LSP completes include paths from local and configured directories without losing suffixes or quotes', { timeout: 15000 }, async (t) => {
   const escapedPath = 'id\\u002fpath.thrift';
-  const source = `include "id"\ninclude 'idl/paStale.thrift'\ninclude "idl/"\ninclude "id/path.thrift"\ninclude "${escapedPath}"\ninclude 'idl/pa`;
+  const continuedPath = 'idl/pa\\' + '\n' + 'th.thrift';
+  const source = `include "id"\ninclude 'idl/paStale.thrift'\ninclude "idl/"\ninclude "id/path.thrift"\ninclude "${escapedPath}"\ninclude "${continuedPath}"\ninclude 'idl/pa`;
   const root = await fixture(t, {
     'client/api.thrift': source,
     'client/idl/path.thrift': '',
@@ -956,6 +962,7 @@ test('LSP completes include paths from local and configured directories without 
     const [folder] = await completion(connection, uri, source, path, 'id'.length);
     assert.equal(apply(folder.textEdit), source.replace(`"${path}"`, '"idl/path.thrift"'));
   }
+  assert.deepEqual(await completion(connection, uri, source, continuedPath, 'idl/pa'.length), []);
   const point = TextDocument.create(uri, 'thrift', 1, source).positionAt(source.length);
   const incomplete = await connection.sendRequest('textDocument/completion', { textDocument: { uri }, position: point });
   const file = incomplete.find(({ label }) => label === 'idl/path.thrift');
@@ -1033,6 +1040,7 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
     'const i32 LIMIT = 1',
     'struct Use { 1: Confg local; 2: meta.Confg imported }',
     'const i32 CURRENT = LIMT',
+    'const i32 ENUM = meta.State /* keep qualifier */ .REAY',
     'const Config BAD = {"retrCount": "x", namespce: "name"}',
     'const Config OCCUPIED = {"retryCount": "x", "retryCont": "y"}',
     'union Choice { 1: i32 count, 2: string name }',
@@ -1040,7 +1048,7 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
     'const Choice BAD_VALUE = {"cout": "text"}',
     'service Api { MissingSession, i32 start() }',
   ].join('\n');
-  const root = await fixture(t, { 'api.thrift': source, 'meta.thrift': 'struct Config {}' });
+  const root = await fixture(t, { 'api.thrift': source, 'meta.thrift': 'struct Config {}\nenum State { READY }' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, diagnostics } = await startServer(t);
   await open(connection, uri, source);
@@ -1058,6 +1066,8 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
   assert.equal(TextDocument.applyEdits(document, imported.find(({ title }) => title === "Change to 'Config'").edit.changes[uri]),
     source.replace('meta.Confg', 'meta.Config'));
   assert.ok((await actions('LIMT', 'unresolved-value')).some(({ title }) => title === "Change to 'LIMIT'"));
+  const [enumFix] = await actions('meta.State /* keep qualifier */ .REAY', 'unresolved-value');
+  assert.equal(TextDocument.applyEdits(document, enumFix.edit.changes[uri]), source.replace('.REAY', '.READY'));
   const [field] = await actions('"retrCount"', 'unknown-record-field');
   assert.equal(field.title, "Change to 'retryCount'");
   assert.equal(TextDocument.applyEdits(document, field.edit.changes[uri]), source.replace('retrCount', 'retryCount'));
@@ -1898,12 +1908,13 @@ test('LSP quick fixes add and qualify includes or create a declaration in the co
 });
 
 test('LSP quick fixes replace missing include paths with same-named workspace files', { timeout: 15000 }, async (t) => {
-  const source = "include 'old/types.thrift'\ninclude \"old/common.thrift\"";
+  const source = "include 'old/types.thrift'\ninclude \"old/common.thrift\"\ninclude \"new/common.thrift\"";
   const root = await fixture(t, {
     'api.thrift': source,
     'new/types.thrift': 'struct User {}',
     'other/types.thrift': 'struct Other {}',
     'new/common.thrift': 'struct Common {}',
+    'other/common.thrift': 'struct Different {}',
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, diagnostics } = await startServer(t, { workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'root' }] });
@@ -1917,10 +1928,19 @@ test('LSP quick fixes replace missing include paths with same-named workspace fi
   assert.deepEqual(types.map(({ title }) => title).sort(), ["Change include to 'new/types.thrift'", "Change include to 'other/types.thrift'"]);
   assert.ok(types.every(({ isPreferred }) => isPreferred === undefined));
   assert.deepEqual(types.map(({ edit }) => edit.changes[uri][0].newText).sort(), ['new/types.thrift', 'other/types.thrift']);
-  const [common] = await actions(found[1]);
+  const commonFixes = await actions(found[1]);
+  assert.equal(commonFixes.length, 1);
+  const [common] = commonFixes;
   assert.equal(common.title, "Change include to 'new/common.thrift'");
   assert.equal(common.isPreferred, true);
   assert.equal(common.edit.changes[uri][0].newText, 'new/common.thrift');
+
+  const qualified = source + '\nstruct Api { 1: types.User user }';
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: qualified }] });
+  const current = (await diagnostics((item) => item.uri === uri && item.version === 2)).diagnostics;
+  const ranked = await actions(current.find(({ code, message }) => code === 'unresolved-include' && message.includes('old/types.thrift')));
+  assert.equal(ranked.length, 2);
+  assert.deepEqual(ranked.filter(({ isPreferred }) => isPreferred).map(({ title }) => title), ["Change include to 'new/types.thrift'"]);
 });
 
 test('LSP diagnoses oneway RPCs at the correct severity and span', { timeout: 15000 }, async (t) => {
