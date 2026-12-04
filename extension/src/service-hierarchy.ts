@@ -51,7 +51,7 @@ export class ServiceHierarchy {
     const local = [...this.opened, target.scope.document.uri];
     const uris = indexed
       ? [...new Map([...local, ...indexed].map((uri) => [documentKey(uri), uri])).values()]
-      : await workspaceThriftFiles(this.folders, local, this.cancellation);
+      : await workspaceThriftFiles(this.folders, local, this.cancellation, true);
     const result: TypeHierarchyItem[] = [];
     for (const uri of await this.resolver.reachableUris(uris)) {
       if (this.cancellation.isCancellationRequested) return [];

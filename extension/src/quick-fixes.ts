@@ -1,7 +1,7 @@
 import { basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
-import { isDeclarationName, type CoreSymbol, type Span } from './core';
+import { isDeclarationName, isInteractionFactoryReference, type CoreSymbol, type Span } from './core';
 import { documentEol, documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
 import { compatibleTypes, fieldKeyReplacement, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import { canIdentifyUnusedIncludes, redundantIncludeEdit } from './includes';
@@ -130,7 +130,7 @@ export async function quickFixes(
       if (record?.symbol.kind === 'union' && record.symbol.children.some(({ name }) => occupied.has(name))) continue;
       const replacement = field && record && closestName(field.name,
         record.symbol.children.map(({ name }) => name).filter((name) => !occupied.has(name)));
-      if (field && replacement) {
+      if (literal && field && replacement && await values.acceptsFieldReplacement(scope, literal, field, replacement)) {
         const { span, text } = fieldKeyReplacement(document, field, replacement);
         actions.push({
           title: `Change to '${replacement}'`, kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
@@ -147,14 +147,15 @@ export async function quickFixes(
     const isThrow = rpcThrows.some(({ type_span }) => type_span?.start === start);
     const isPerforms = analysis.symbols.some((symbol) => symbol.kind === 'service' &&
       symbol.children.some((child) => child.kind === 'performs' && child.type_span?.start === start));
-    const declaration = ref.kind === 'service' ? 'service' : isPerforms ? 'interaction' : isThrow ? 'exception' : 'struct';
+    const interaction = isPerforms || isInteractionFactoryReference(analysis, start);
+    const declaration = ref.kind === 'service' ? 'service' : interaction ? 'interaction' : isThrow ? 'exception' : 'struct';
     const allowAnnotation = ref.annotation && annotationScopeFilter(source, ref.span, resolver, cancellation, dialect);
     const expected = await resolver.expectedType(scope, ref.value_context);
     const canUse = async (target: ReferenceScope, symbol: CoreSymbol): Promise<boolean> => {
       if (ref.initializer) return (dialect === 'compatible' || dialect === 'fbthrift') &&
         resolver.acceptsInitializerType(target, symbol, expected);
       if (isThrow && await resolver.isExceptionType(target, symbol) !== true) return false;
-      if (isPerforms && symbol.kind !== 'interaction') return false;
+      if (interaction && symbol.kind !== 'interaction') return false;
       if (expected) {
         const actual = symbol.kind === 'const' ? await resolver.declaredType(target, symbol) : undefined;
         if (actual && await compatibleTypes(resolver, expected, actual) === false) return false;

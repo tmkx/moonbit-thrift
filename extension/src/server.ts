@@ -30,7 +30,7 @@ import {
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { complete, completeImports, supportsModernThrift } from './completion';
-import { foldingFor, queryCompletion } from './core';
+import { foldingFor, isInteractionFactoryReference, queryCompletion } from './core';
 import { IncludeDependencies, validateReferences, type SemanticDiagnostic, type ThriftDialect } from './diagnostics';
 import { DocumentStore, documentKey, documentRange, includeDirectories, physicalDocumentKey } from './documents';
 import { planFileRename } from './file-rename';
@@ -76,10 +76,12 @@ interface CompilerInput {
   stamps: Map<string, string | undefined>;
 }
 const compilerTasks = new Map<string, CompilerTask>();
+let compilerConfigurationRevision = 0;
 const compilerDependencies = new IncludeDependencies((source, target) => {
   void invalidateCompilerDiskChange(target, source);
 });
 let workspaceDiagnosticsEnabled = false;
+let activeValidation: Set<string> | undefined;
 let workspaceDiagnosticsRefresh: CancellationTokenSource | undefined;
 const dependencies = new IncludeDependencies((uri) => {
   scheduleDiagnostics(uri);
@@ -122,6 +124,12 @@ async function dialectFor(uri: string): Promise<ThriftDialect> {
   return supportsConfiguration
     ? configuredDialect(await connection.workspace.getConfiguration({ scopeUri: uri, section: 'moonbitThrift' }))
     : initialDialect;
+}
+
+async function loadForDialect(uri: string, dialect: ThriftDialect) {
+  const loaded = await store.load(uri);
+  return loaded && dialect === 'fbthrift'
+    ? { document: loaded.document, analysis: store.analyze(loaded.document, false, true) } : loaded;
 }
 
 function formatPreferences(settings: { formatting?: { maxLineLength?: unknown; wrapParameters?: unknown; wrapCollections?: unknown; wrapAnnotations?: unknown } } | undefined): FormatPreferences {
@@ -200,7 +208,7 @@ connection.onInitialize((params) => {
         workspaceFolders: { supported: true, changeNotifications: true },
         fileOperations: params.capabilities.workspace?.fileOperations?.willRename ? {
           willRename: { filters: [
-            { scheme: 'file', pattern: { glob: '**/*.thrift', matches: FileOperationPatternKind.file, options: { ignoreCase: true } } },
+            { scheme: 'file', pattern: { glob: '**/*', matches: FileOperationPatternKind.file } },
             { scheme: 'file', pattern: { glob: '**/*', matches: FileOperationPatternKind.folder } },
           ] },
         } : undefined,
@@ -247,7 +255,8 @@ async function runDiagnosticTask(uri: string, task: DiagnosticTask, parent?: Can
   try {
     if (parent?.isCancellationRequested || cancellation.token.isCancellationRequested) return 0;
     const opened = documents.get(uri);
-    const document = opened ?? (workspaceDiagnosticUris.has(uri) ? (await store.loadDisk(uri))?.document : undefined);
+    const document = opened ?? (workspaceDiagnosticUris.has(uri) || activeValidation?.has(uri)
+      ? (await store.loadDisk(uri))?.document : undefined);
     if (cancellation.token.isCancellationRequested || pending.get(uri) !== task) return 0;
     if (!document) {
       clearWorkspaceDiagnostics(uri);
@@ -344,18 +353,19 @@ async function publishDiagnostics(document: TextDocument, opened: boolean, cance
     return false;
   };
   const candidates = new Set<string>();
+  let dialect = initialDialect;
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, (uri) => {
     if (!current()) return;
     candidates.add(uri);
     dependencies.watch(document.uri, uri);
-  });
+  }, (uri) => loadForDialect(uri, dialect));
   try {
     const compilerCheck = compilerOpenChecks.get(document);
     if (compilerCheck) await compilerCheck;
     if (!current()) return 0;
-    const dialect = await dialectFor(document.uri);
+    dialect = await dialectFor(document.uri);
     if (!current()) return 0;
-    const analysis = store.analyze(document, dialect === 'apache');
+    const analysis = store.analyze(document, dialect === 'apache', dialect === 'fbthrift');
     const semantic = await validateReferences({ document, analysis }, resolver, cancellation, dialect);
     if (!await currentSnapshot() || !current()) return 0;
     dependencies.keep(document.uri, candidates);
@@ -524,7 +534,7 @@ async function runCompiler(resource: string, parent?: CancellationToken): Promis
     if (!current()) return { files, configured: true, cancelled: true };
     input.startedAt = Date.now();
     files = 1;
-    const result = await compile(uri, configuration, workspace, cancellation.token);
+    const { diagnostics: result, failed: compilerFailure } = await compile(uri, configuration, workspace, cancellation.token);
     if (!current()) return { files, configured: true, cancelled: true };
 
     // Compiler ranges refer to disk content. Check opened targets, including
@@ -551,7 +561,9 @@ async function runCompiler(resource: string, parent?: CancellationToken): Promis
     compilerRuns.set(uri, entries);
     compilerRunInputs.set(uri, input);
     refreshCompilerDiagnostics(new Set([...(previous?.keys() ?? []), ...entries.keys()]));
-    return { files, configured: true, entries };
+    const failed = compilerFailure && `${fileURLToPath(uri)}\n${compilerFailure}`;
+    if (failed) connection.console.warn(`Failed to run the configured Thrift compiler: ${failed}`);
+    return { files, configured: true, entries, failed };
   } catch (error) {
     if (!current()) return { files, configured: true, cancelled: true };
     clearCompilerResult(uri);
@@ -672,14 +684,17 @@ function clearRemovedCompilerPaths(uri: string): void {
 }
 
 async function reconcileCompilerConfigurations(): Promise<void> {
+  const revision = ++compilerConfigurationRevision;
   const uris = new Set([...compilerRuns.keys(), ...compilerTasks.keys()]);
   for (const uri of uris) {
-    const settings = await connection.workspace.getConfiguration({ scopeUri: uri, section: 'moonbitThrift' });
-    const key = compilerConfigurationKey(compilerConfiguration(settings));
     const task = compilerTasks.get(uri);
-    if (task?.configuration !== undefined && task.configuration !== key) task.cancellation.cancel();
     const input = compilerRunInputs.get(uri);
-    if (input && input.configuration !== key) clearCompilerResult(uri);
+    const settings = await connection.workspace.getConfiguration({ scopeUri: uri, section: 'moonbitThrift' });
+    if (revision !== compilerConfigurationRevision) return;
+    const key = compilerConfigurationKey(compilerConfiguration(settings));
+    if (task?.configuration !== undefined && task === compilerTasks.get(uri) && task.configuration !== key) task.cancellation.cancel();
+    const current = compilerRunInputs.get(uri);
+    if (current && (current === input || current === task?.input) && current.configuration !== key) clearCompilerResult(uri);
   }
 }
 
@@ -717,13 +732,21 @@ function refreshCompilerDiagnostics(uris: ReadonlySet<string>): void {
   }
 }
 
-connection.onDidChangeWatchedFiles(({ changes }) => {
+connection.onDidChangeWatchedFiles(async ({ changes }) => {
   workspaceSymbols.changed(changes);
-  let changedDirectory = false;
+  const directories = changes.filter(({ uri, type }) => uri.startsWith('file:') &&
+    type !== FileChangeType.Changed && !isThriftFile(fileURLToPath(uri)));
+  const changedDirectory = Promise.all(directories.map(async ({ uri, type }) => {
+    if (type === FileChangeType.Created) return (await stat(fileURLToPath(uri)).catch(() => undefined))?.isDirectory() === true;
+    const prefix = documentKey(uri).replace(/\/?$/, '/');
+    return workspaceSymbols.hasDescendant(uri) ||
+      [...workspaceDiagnosticUris, ...(activeValidation ?? []), ...documents.keys()].some((file) => documentKey(file).startsWith(prefix));
+  }));
   for (const change of changes) {
-    if (change.type === FileChangeType.Deleted && change.uri.startsWith('file:')) clearRemovedCompilerPaths(documentKey(change.uri));
-    if (!change.uri.startsWith('file:') || !isThriftFile(fileURLToPath(change.uri))) {
-      changedDirectory ||= change.type !== FileChangeType.Changed;
+    if (!change.uri.startsWith('file:')) continue;
+    if (change.type === FileChangeType.Deleted) clearRemovedCompilerPaths(documentKey(change.uri));
+    if (!isThriftFile(fileURLToPath(change.uri))) {
+      refreshIncludeDependents(change.uri);
       continue;
     }
     refreshIncludeDependents(change.uri);
@@ -731,33 +754,47 @@ connection.onDidChangeWatchedFiles(({ changes }) => {
     if (change.type !== FileChangeType.Deleted) void invalidateCompilerDiskChange(documentKey(change.uri));
     if (change.type === FileChangeType.Deleted && workspaceDiagnosticUris.has(change.uri)) {
       clearWorkspaceDiagnostics(change.uri);
-    } else if (workspaceDiagnosticsEnabled && change.type === FileChangeType.Created && isWorkspaceThriftUri(change.uri)) {
-      workspaceDiagnosticUris.add(change.uri);
+    } else if (change.type === FileChangeType.Created && isWorkspaceThriftUri(change.uri) && (workspaceDiagnosticsEnabled || activeValidation)) {
+      if (workspaceDiagnosticsEnabled) workspaceDiagnosticUris.add(change.uri);
+      activeValidation?.add(change.uri);
       scheduleDiagnostics(change.uri);
-    } else if (workspaceDiagnosticUris.has(change.uri)) {
+    } else if (workspaceDiagnosticUris.has(change.uri) || activeValidation?.has(change.uri)) {
       scheduleDiagnostics(change.uri);
     }
+    if (change.type === FileChangeType.Deleted) activeValidation?.delete(change.uri);
   }
-  if (changedDirectory) scheduleCodeLensRefresh();
-  if (workspaceDiagnosticsEnabled && changedDirectory) void reconcileWorkspaceDiagnostics();
+  if ((await changedDirectory).some(Boolean)) {
+    scheduleCodeLensRefresh();
+    if (workspaceDiagnosticsEnabled) void reconcileWorkspaceDiagnostics();
+  }
 });
 
 connection.onRequest('moonbitThrift/validateWorkspace', async (_params, cancellation) => {
   const files = (await workspaceThriftFiles(workspaceFolders, documents.keys(), cancellation)).filter(isWorkspaceThriftUri);
-  if (cancellation.isCancellationRequested) return { files: 0, diagnostics: 0 };
-  workspaceDiagnosticsEnabled = true;
+  const cancelled = { files: 0, diagnostics: 0, cancelled: true };
+  if (cancellation.isCancellationRequested) return cancelled;
   const found = new Set(files);
-  for (const uri of workspaceDiagnosticUris) {
-    if (found.has(uri)) continue;
-    clearWorkspaceDiagnostics(uri);
-  }
-  for (const uri of found) workspaceDiagnosticUris.add(uri);
+  activeValidation = found;
   let diagnostics = 0;
-  for (let index = 0; index < files.length && !cancellation.isCancellationRequested; index += 8) {
+  for (let index = 0; index < files.length && activeValidation === found && !cancellation.isCancellationRequested; index += 8) {
     const batch = files.slice(index, index + 8);
-    diagnostics += (await Promise.all(batch.map((uri) => workspaceDiagnosticUris.has(uri)
+    diagnostics += (await Promise.all(batch.map((uri) => found.has(uri)
       ? runDiagnosticTask(uri, startDiagnosticTask(uri), cancellation) : 0))).reduce((sum, count) => sum + count, 0);
   }
+  if (cancellation.isCancellationRequested || activeValidation !== found) {
+    if (activeValidation === found) activeValidation = undefined;
+    for (const uri of found) {
+      if (workspaceDiagnosticUris.has(uri) || activeValidation?.has(uri) || documents.get(uri)) continue;
+      clearPending(uri);
+      dependencies.keep(uri, new Set());
+      if (languageDiagnostics.delete(uri)) void connection.sendDiagnostics({ uri, diagnostics: compilerDiagnostics.get(documentKey(uri)) ?? [] });
+    }
+    return cancelled;
+  }
+  activeValidation = undefined;
+  workspaceDiagnosticsEnabled = true;
+  for (const uri of workspaceDiagnosticUris) if (!found.has(uri)) clearWorkspaceDiagnostics(uri);
+  for (const uri of found) workspaceDiagnosticUris.add(uri);
   return { files: files.length, diagnostics };
 });
 
@@ -842,6 +879,17 @@ function generatedGoMethod(name: string, symbol: SymbolInformation): boolean {
   return [true, false].some((initialisms) => goExportedName(service, initialisms) + goExportedName(helper, initialisms, true) === name);
 }
 
+function generatedGoSymbol(name: string, symbol: SymbolInformation): boolean {
+  if (symbol.containerName) return generatedGoMethod(name, symbol);
+  return [true, false].some((initialisms) => {
+    const exported = goExportedName(symbol.name, initialisms);
+    if (name === exported) return true;
+    if (symbol.kind === SymbolKind.Interface) return ['Client', 'Processor', 'Handler'].some((suffix) =>
+      name === exported + suffix || name === 'New' + exported + suffix);
+    return (symbol.kind === SymbolKind.Struct || symbol.kind === SymbolKind.Class) && name === 'New' + exported;
+  });
+}
+
 function generatedLanguage(path: string, configured: unknown): GeneratedLanguage {
   if (configured === 'java' || configured === 'go' || configured === 'cpp' || configured === 'python') return configured;
   const extension = extname(path).toLowerCase();
@@ -904,7 +952,7 @@ connection.onRequest('moonbitThrift/generatedDefinition', async ({ uri, name }: 
   if (!roots.length) return [];
   const lookups = roots.map((root) => ({ ...root, candidates: generatedCandidates(name, root.language) }));
   const go = (language: GeneratedLanguage) => language === 'go' || language === 'auto';
-  const extraMatches = lookups.some(({ language }) => go(language)) ? (symbol: SymbolInformation) => generatedGoMethod(name, symbol) : undefined;
+  const extraMatches = lookups.some(({ language }) => go(language)) ? (symbol: SymbolInformation) => generatedGoSymbol(name, symbol) : undefined;
   const symbols = await workspaceSymbols.find(new Set(lookups.flatMap(({ candidates }) => candidates.map(({ name }) => name))),
     [...new Set(roots.map((root) => root.uri))], documents.keys(), store, cancellation, { extraMatches });
   const result: Location[] = [];
@@ -1056,12 +1104,17 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   if (!query) return [];
   const directories = query.kind === 'include' || query.kind === 'cpp-include' ? await directoriesFor(document, cancellation) : [];
   if (!directories) return [];
-  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
-  const source = { document, analysis: store.analyze(document) };
   const dialect = query.kind === 'type' || query.kind === 'annotation' || query.kind === 'value' ||
       query.kind === 'map-key' || query.kind === 'keyword' || query.kind === 'void-streaming-continuation' ||
       query.kind === 'return-continuation' || query.kind === 'interaction' || query.kind === 'initializer'
     ? await dialectFor(document.uri) : initialDialect;
+  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, undefined, (uri) => loadForDialect(uri, dialect));
+  const source = { document, analysis: store.analyze(document, false, dialect === 'fbthrift') };
+  if (query.kind === 'type') {
+    const { span: selection } = query;
+    const ref = source.analysis.references.find(({ span }) => span.start <= selection.start && span.end >= selection.end);
+    if (ref && isInteractionFactoryReference(source.analysis, ref.span.start)) query = { ...query, kind: 'interaction', keywords: [] };
+  }
   if ((query.kind === 'interaction' || query.kind === 'initializer') && !supportsModernThrift(dialect)) return [];
   if (query.kind === 'return-continuation') {
     const first = query.return_prefix && supportsModernThrift(dialect)
@@ -1076,7 +1129,7 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   if (!store.isCurrent(document, version, cancellation)) return [];
   const items = await complete(source, offset, query, resolver, directories, cancellation, { allowAnnotation, dialect });
   if (!store.isCurrent(document, version, cancellation)) return [];
-  const imported = await completeImports(source, query, workspaceSymbols, workspaceFolders, documents.keys(), store, resolver, cancellation, allowAnnotation);
+  const imported = await completeImports(source, query, workspaceSymbols, workspaceFolders, documents.keys(), store, resolver, cancellation, dialect, allowAnnotation);
   return store.isCurrent(document, version, cancellation) ? [...items, ...imported] : [];
 });
 
@@ -1107,7 +1160,7 @@ connection.languages.inlayHint.on(async ({ textDocument, range }, cancellation) 
   const version = document.version;
   const dialect = await dialectFor(document.uri);
   if (!store.isCurrent(document, version, cancellation)) return [];
-  return inlayHints({ document, analysis: store.analyze(document, dialect === 'apache') }, range);
+  return inlayHints({ document, analysis: store.analyze(document, dialect === 'apache', dialect === 'fbthrift') }, range);
 });
 
 function serviceHierarchy(cancellation: CancellationToken): ServiceHierarchy {
@@ -1245,7 +1298,8 @@ connection.workspace.onWillRenameFiles(async ({ files }, cancellation) => {
     void connection.sendNotification(ShowMessageNotification.type, { type: MessageType.Warning, message: `Thrift references were not updated: ${plan.conflict}.` });
     return null;
   }
-  return plan.edits.size ? workspaceEdit(plan.edits, snapshots) : null;
+  return plan.edits.size && await resolver.diskEditsAreCurrent(plan.edits.keys()) && snapshotsAreCurrent(snapshots, cancellation)
+    ? workspaceEdit(plan.edits, snapshots) : null;
 });
 
 connection.onRenameRequest(async ({ textDocument, position, newName }, cancellation) => {
@@ -1253,7 +1307,8 @@ connection.onRenameRequest(async ({ textDocument, position, newName }, cancellat
   if (!document) return null;
   const version = document.version;
   const snapshots = documentSnapshots();
-  const search = referenceSearch(cancellation);
+  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
+  const search = new ReferenceSearch(resolver, cancellation);
   const target = await search.target({ document, analysis: store.analyze(document) }, position);
   if (!target || !store.isCurrent(document, version, cancellation)) return null;
   search.ensureRename(target, newName);
@@ -1265,6 +1320,7 @@ connection.onRenameRequest(async ({ textDocument, position, newName }, cancellat
     if (!documentEdits) edits.set(uri, documentEdits = []);
     documentEdits.push({ range, newText: replacement ?? newName });
   }
+  if (!await resolver.diskEditsAreCurrent(edits.keys()) || !snapshotsAreCurrent(snapshots, cancellation)) return null;
   return workspaceEdit(edits, snapshots);
 });
 
@@ -1273,7 +1329,8 @@ connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
   if (!document || cancellation.isCancellationRequested) return [];
   const version = document.version;
   const snapshots = documentSnapshots();
-  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
+  let dialect = initialDialect;
+  const resolver = new ReferenceResolver(store, configuredDirectories, cancellation, undefined, (uri) => loadForDialect(uri, dialect));
   if (context.only?.some((kind) => CodeActionKind.SourceOrganizeImports.startsWith(kind) || kind.startsWith(CodeActionKind.SourceOrganizeImports))) {
     const edits = await organizeIncludes({ document, analysis: store.analyze(document) }, resolver, cancellation);
     return edits.length && store.isCurrent(document, version, cancellation) ? [{
@@ -1284,9 +1341,9 @@ connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
   if (context.only && !context.only.includes(CodeActionKind.QuickFix)) return [];
   const selected = context.diagnostics.filter(isFixableDiagnostic);
   if (!selected.length) return [];
-  const dialect = await dialectFor(document.uri);
+  dialect = await dialectFor(document.uri);
   if (!store.isCurrent(document, version, cancellation)) return [];
-  const source = { document, analysis: store.analyze(document, dialect === 'apache') };
+  const source = { document, analysis: store.analyze(document, dialect === 'apache', dialect === 'fbthrift') };
   const diagnostics = [...source.analysis.diagnostics, ...await validateReferences(source, resolver, cancellation, dialect)];
   if (!store.isCurrent(document, version, cancellation)) return [];
   const current = selected.filter((diagnostic) => {
@@ -1296,7 +1353,11 @@ connection.onCodeAction(async ({ textDocument, context }, cancellation) => {
       code === diagnostic.code && message === diagnostic.message && span.start === start && span.end === end);
   });
   if (!current.length) return [];
-  const result = await quickFixes(source, current, workspaceFolders, documents.keys(), resolver, cancellation, dialect);
+  const actions = await quickFixes(source, current, workspaceFolders, documents.keys(), resolver, cancellation, dialect);
+  const result = [];
+  for (const action of actions) {
+    if (!action.edit?.changes || await resolver.diskEditsAreCurrent(Object.keys(action.edit.changes))) result.push(action);
+  }
   if (!snapshotsAreCurrent(snapshots, cancellation)) return [];
   return result.map((action) => action.edit?.changes
     ? { ...action, edit: workspaceEdit(new Map(Object.entries(action.edit.changes)), snapshots) }

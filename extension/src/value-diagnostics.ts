@@ -9,17 +9,22 @@ const enumBits = 32n;
 const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
 const uuidLiteral = new RegExp('^(?:' + uuid + '|\\{' + uuid + '\\})$', 'i');
 
-function integerValue(text: string): bigint | undefined {
-  const parsed = /^([+-]?)(0[xX][0-9a-fA-F]+|0o[0-7]+|\d+)$/.exec(text);
+function integerValue(text: string, dialect: ThriftDialect): bigint | undefined {
+  const parsed = /^([+-]?)(0[xX][0-9a-fA-F]+|0[bB][01]+|0o[0-7]+|\d+)$/.exec(text);
   if (!parsed) return;
-  const magnitude = BigInt(parsed[2]);
+  let digits = parsed[2];
+  if (dialect === 'fbthrift' && /^0\d/.test(digits)) {
+    if (!/^0[0-7]+$/.test(digits)) return;
+    digits = '0o' + digits.slice(1);
+  }
+  const magnitude = BigInt(digits);
   return parsed[1] === '-' ? -magnitude : magnitude;
 }
 
-function doubleValue(kind: string, text: string): number | undefined {
+function doubleValue(kind: string, text: string, dialect: ThriftDialect): number | undefined {
   if (kind === 'double') return Number(text);
   if (kind !== 'integer') return;
-  const value = integerValue(text);
+  const value = integerValue(text, dialect);
   if (value !== undefined) return Number(value);
 }
 
@@ -60,8 +65,8 @@ function checkable(symbol?: CoreSymbol): boolean {
   return !symbol || isRecord(symbol) || symbol.kind === 'enum';
 }
 
-function checkIntegerRange({ text, span }: ValueLiteral, bits: bigint, target: string): CoreDiagnostic | undefined {
-  const value = integerValue(text);
+function checkIntegerRange({ text, span }: ValueLiteral, bits: bigint, target: string, dialect: ThriftDialect): CoreDiagnostic | undefined {
+  const value = integerValue(text, dialect);
   if (value !== undefined && !fitsInteger(value, bits)) {
     return { code: 'integer-out-of-range', message: `Integer literal is out of range for ${target}.`, span };
   }
@@ -82,7 +87,7 @@ function checkLiteral(literal: ValueLiteral, type: ValueType, declaration: CoreS
     }
     if (isEnum(declaration)) {
       // Integers are accepted, but enum values are written as signed 32-bit integers.
-      if (kind === 'integer') return checkIntegerRange(literal, enumBits, `enum '${declaration.name}'`);
+      if (kind === 'integer') return checkIntegerRange(literal, enumBits, `enum '${declaration.name}'`, dialect);
       return { code: 'value-type-mismatch', message: `Expected an enum member or integer for '${declaration.name}', got a ${kind} literal.`, span };
     }
     if (declaration.kind === 'enum' && declaration.detail === 'senum') {
@@ -93,19 +98,19 @@ function checkLiteral(literal: ValueLiteral, type: ValueType, declaration: CoreS
   }
   let matches: boolean;
   const bits = integerBits.get(type.name);
-  if (bits !== undefined && kind === 'integer') return checkIntegerRange(literal, bits, type.name);
+  if (bits !== undefined && kind === 'integer') return checkIntegerRange(literal, bits, type.name, dialect);
   switch (type.name) {
     case 'byte': case 'i8': case 'i16': case 'i32': case 'i64':
       matches = kind === 'integer'; break;
     case 'bool': matches = kind === 'integer' || kind === 'boolean'; break;
     case 'float': case 'double': {
-      const number = doubleValue(kind, text);
+      const number = doubleValue(kind, text, dialect);
       if (number !== undefined) {
         const converted = type.name === 'float' ? Math.fround(number) : number;
         if (!Number.isFinite(converted)) {
           return { code: `${type.name}-out-of-range`, message: `Numeric literal is out of range for ${type.name}.`, span };
         }
-        if (dialect === 'fbthrift' && kind === 'integer' && BigInt(converted) !== integerValue(text)) {
+        if (dialect === 'fbthrift' && kind === 'integer' && BigInt(converted) !== integerValue(text, dialect)) {
           return { code: 'lossy-integer-conversion', message: `Integer literal cannot be represented exactly as ${type.name}.`, span };
         }
       }
@@ -168,9 +173,50 @@ export class ValueDiagnostics {
     private readonly dialect: ThriftDialect,
   ) {}
 
+  async acceptsFieldReplacement(scope: ReferenceScope, literal: ValueLiteral,
+    field: { name: string; span: Span }, replacement: string): Promise<boolean> {
+    const range = literal.elements?.find(({ key }) => key?.start === field.span.start && key.end === field.span.end)?.value;
+    if (!range) return true;
+    const position = literal.context.path.length;
+    for (const entry of this.entries(scope)) {
+      if (this.cancellation.isCancellationRequested) return false;
+      if (entry.span.start < range.start) continue;
+      if (entry.span.start >= range.end) break;
+      const original = 'literal' in entry ? entry.literal.outer_context ?? entry.context : entry.context;
+      if (original.path[position] !== 'field:' + field.name) continue;
+      const context: ValueContext = { ...original, path: [...original.path] };
+      context.path[position] = `field:${replacement}`;
+      const expected = await this.resolver.expectedType(scope, context);
+      if (!expected) continue;
+      if ('literal' in entry) {
+        if (entry.literal.outer_context) {
+          const actual = await this.resolver.expectedType(scope, entry.literal.context);
+          if (actual && await compatibleTypes(this.resolver, expected, actual) === false) return false;
+        }
+        if (checkLiteral(entry.literal, expected.type, expected.declaration?.symbol, this.dialect)) return false;
+      } else {
+        const ref = { ...entry.reference, value_context: context };
+        const value = await this.resolver.resolve(scope, ref);
+        if (typeof value !== 'string') {
+          const problem = await this.reference(scope, ref, value);
+          if (problem && problem.severity !== 'warning') return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  async integerAt(scope: ReferenceScope, span: Span): Promise<bigint | undefined> {
+    const entry = this.entryAt(scope, span);
+    if (!entry) return;
+    const input = 'literal' in entry ? entry.literal : { kind: 'reference', text: entry.reference.name, span };
+    const value = await this.scalar(scope, input);
+    return value?.kind === 'integer' ? integerValue(value.text, this.dialect) : undefined;
+  }
+
   private enumMembership(value: Pick<ValueLiteral, 'kind' | 'text' | 'span'>, symbol?: CoreSymbol): CoreDiagnostic | undefined {
     if (this.dialect !== 'fbthrift' || !symbol || !isEnum(symbol) || value.kind !== 'integer') return;
-    const number = integerValue(value.text);
+    const number = integerValue(value.text, this.dialect);
     if (number === undefined || symbol.children.some(({ enum_value }) => enum_value != null && BigInt(enum_value) === number)) return;
     return { code: 'unknown-enum-value', message: `Enum '${symbol.name}' has no member with value ${number}.`,
       span: value.span, severity: 'warning' };
@@ -278,17 +324,17 @@ export class ValueDiagnostics {
     if (checkLiteral({ kind, text, span, context }, type, declaration?.symbol, this.dialect)) return;
     if (scalar.member && await checkEnumMember(this.resolver, { name: source.text, kind: 'value', span }, scalar.member, expected)) return;
     if (!declaration && type.name === 'bool') {
-      const value = kind === 'integer' || kind === 'boolean' ? integerValue(text) : undefined;
+      const value = kind === 'integer' || kind === 'boolean' ? integerValue(text, this.dialect) : undefined;
       if (value === 0n || value === 1n) return value;
     } else if (!declaration && (type.name === 'float' || type.name === 'double')) {
-      const value = doubleValue(kind, text);
+      const value = doubleValue(kind, text, this.dialect);
       if (value !== undefined && Number.isFinite(value)) return type.name === 'float' ? Math.fround(value) : value;
     } else {
       const bits = isEnum(declaration?.symbol) ? enumBits : integerBits.get(type.name);
       if (bits === undefined) {
         if (kind === 'string') return JSON.stringify(scalar.bytes ?? text);
       } else {
-        const value = kind === 'integer' ? integerValue(text) : undefined;
+        const value = kind === 'integer' ? integerValue(text, this.dialect) : undefined;
         if (value !== undefined && fitsInteger(value, bits)) return value;
       }
     }

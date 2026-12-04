@@ -52,11 +52,58 @@ function returnTypes(method: CoreSymbol): ValueType[] {
 
 function fieldIdSpan(root: ReferenceScope, field: CoreSymbol): Span {
   const text = root.document.getText().slice(field.span.start, field.selection.start);
-  const match = [...text.matchAll(/[+-]?(?:0[xX][0-9a-fA-F]+|\d+)\s*:/g)].at(-1);
+  const match = [...text.matchAll(/[+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)\s*:/g)].at(-1);
   if (!match) return field.span;
   const start = field.span.start + match.index;
   const end = start + match[0].search(/\s*:/);
   return { start, end };
+}
+
+async function reservedIds(
+  root: ReferenceScope, symbol: CoreSymbol, resolver: ReferenceResolver, values: ValueDiagnostics,
+): Promise<SemanticDiagnostic[]> {
+  if (!isRecord(symbol) && symbol.kind !== 'enum') return [];
+  const diagnostics: SemanticDiagnostic[] = [];
+  const ids = new Set<bigint>();
+  const ranges: [bigint, bigint][] = [];
+  const literals = root.analysis.value_literals;
+  for (const reference of annotationsOn(root, symbol)) {
+    const target = await resolver.resolve(root, reference);
+    if (typeof target === 'string') continue;
+    const declaration = await resolver.underlyingDeclaration(target);
+    if (typeof declaration === 'string' || declaration.symbol.name !== 'ReserveIds' ||
+        !isCanonicalAnnotationPackage(declaration.scope)) continue;
+    const literal = literals.find(({ context, span }) => context.annotation && !context.path.length &&
+      context.root.name === reference.name && span.start >= reference.span.end && span.end <= symbol.selection.start);
+    for (const { key, value } of literal?.elements ?? []) {
+      const field = literal?.fields?.find(({ span }) => span.start === key?.start);
+      if (field?.name !== 'ids' && field?.name !== 'id_ranges') continue;
+      const collection = literals.find(({ span }) => span.start === value.start && span.end === value.end);
+      for (const entry of collection?.elements ?? []) {
+        const end = await values.integerAt(root, entry.value);
+        if (end === undefined) continue;
+        if (field.name === 'ids') {
+          ids.add(end);
+        } else if (entry.key) {
+          const start = await values.integerAt(root, entry.key);
+          if (start === undefined) continue;
+          if (start < end) ranges.push([start, end]);
+          else diagnostics.push({ code: 'invalid-reserved-id-range', message: 'A reserved ID range must have its start below its end.',
+            span: { start: entry.key.start, end: entry.value.end } });
+        }
+      }
+    }
+  }
+  for (const member of symbol.children) {
+    const value = symbol.kind === 'enum' ? member.enum_value : member.field_id;
+    if (value == null) continue;
+    const id = BigInt(value);
+    if (!ids.has(id) && !ranges.some(([start, end]) => start <= id && id < end)) continue;
+    const type = symbol.kind === 'enum' ? 'Enum value' : 'Field ID';
+    diagnostics.push({ code: 'reserved-id-use', message: `${type} ${id} is reserved by @thrift.ReserveIds.`,
+      span: symbol.kind === 'enum' ? member.value_span ?? member.selection : member.implicit_value ? member.selection : fieldIdSpan(root, member) });
+  }
+  return diagnostics;
 }
 
 async function dialectDiagnostics(
@@ -485,6 +532,7 @@ export async function validateReferences(
   }
   for (const symbol of root.analysis.symbols) {
     if (cancellation.isCancellationRequested) return [];
+    if (dialect === 'fbthrift') diagnostics.push(...await reservedIds(root, symbol, resolver, values));
     if (symbol.kind === 'union') diagnostics.push(...unionFields(root, symbol));
     if (symbol.kind !== 'service' && symbol.kind !== 'interaction') continue;
     for (const method of symbol.children) {

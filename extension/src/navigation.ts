@@ -417,6 +417,19 @@ export class ReferenceResolver {
     return this.scopes.values();
   }
 
+  async diskEditsAreCurrent(uris: Iterable<string>): Promise<boolean> {
+    for (const uri of uris) {
+      if (this.cancellation.isCancellationRequested) return false;
+      if (this.store.loadOpen(uri)) continue;
+      const key = documentKey(uri);
+      const document = this.scopes.get(key)?.document;
+      if (!document || await this.store.diskText(uri) !== document.getText()) return false;
+      const physical = this.physicalFiles.get(key);
+      if (physical && await physical !== await physicalDocumentKey(uri)) return false;
+    }
+    return !this.cancellation.isCancellationRequested;
+  }
+
   async reachableUris(roots: Iterable<string>): Promise<string[]> {
     const uris = new Map<string, string>();
     for (const uri of roots) uris.set(documentKey(uri), uri);

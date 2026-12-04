@@ -23,21 +23,25 @@ export async function workspaceThriftFiles(
   folders: readonly string[],
   opened: Iterable<string>,
   cancellation: CancellationToken,
+  aliasViews = false,
 ): Promise<string[]> {
   const files = new Map<string, string>();
   for (const uri of opened) files.set(documentKey(uri), uri);
-  const pending = folders.filter((uri) => uri.startsWith('file:')).map((uri) => fileURLToPath(uri));
+  const pending = folders.filter((uri) => uri.startsWith('file:'))
+    .map((uri) => ({ directory: fileURLToPath(uri), ancestors: new Set<string>() }));
   const visited = new Set<string>();
   while (pending.length && !cancellation.isCancellationRequested) {
-    const directory = pending.pop()!;
+    const { directory, ancestors } = pending.pop()!;
     const identity = await realpath(directory).catch(() => undefined);
-    if (!identity || visited.has(identity)) continue;
-    visited.add(identity);
+    const key = aliasViews ? directory : identity;
+    if (!identity || !key || visited.has(key) || ancestors.has(identity)) continue;
+    visited.add(key);
+    const nextAncestors = aliasViews ? new Set([...ancestors, identity]) : ancestors;
     const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       const path = join(directory, entry.name);
       const target = entry.isSymbolicLink() ? await stat(path).catch(() => undefined) : entry;
-      if (target?.isDirectory() && !ignored.has(entry.name)) pending.push(path);
+      if (target?.isDirectory() && !ignored.has(entry.name)) pending.push({ directory: path, ancestors: nextAncestors });
       if (!target?.isFile() || !isThriftFile(entry.name)) continue;
       const uri = pathToFileURL(path).href;
       const key = documentKey(uri);

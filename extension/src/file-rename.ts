@@ -87,9 +87,8 @@ async function collectMoves(files: FileRename[], folders: readonly string[], can
     }
     const directory = info.isDirectory();
     if (!directory) {
-      if (!isThriftFile(oldPath) ||
-          !(info.isFile() || (info.isSymbolicLink() && (await stat(oldPath).catch(() => undefined))?.isFile()))) continue;
-      if (!isThriftFile(newPath)) {
+      if (!(info.isFile() || (info.isSymbolicLink() && (await stat(oldPath).catch(() => undefined))?.isFile()))) continue;
+      if (isThriftFile(oldPath) && !isThriftFile(newPath)) {
         if (files.length > 1) return { conflict: `'${basename(newPath)}' does not retain the .thrift extension` };
         continue;
       }
@@ -109,7 +108,8 @@ async function collectMoves(files: FileRename[], folders: readonly string[], can
       covers(other, 'next', move.next) || covers(move, 'next', other.next))) {
       return { conflict: `the move to '${name}' overlaps another source or destination` };
     }
-    if (!move.directory && basename(fileURLToPath(move.old)) !== name && !includePrefix.test(includeFilePrefix(name))) {
+    if (!move.directory && isThriftFile(fileURLToPath(move.old)) &&
+        basename(fileURLToPath(move.old)) !== name && !includePrefix.test(includeFilePrefix(name))) {
       return { conflict: `'${includeFilePrefix(name)}' is not a valid Thrift include prefix` };
     }
     const existing = await lstat(destination).catch(() => undefined);
@@ -171,10 +171,11 @@ export async function planFileRename(
   }
 
   const movedDirectories = moves.filter((move) => move.directory).map((move) => move.old);
-  const movedFiles = await workspaceThriftFiles(movedDirectories, moves.filter((move) => !move.directory).map((move) => move.old), cancellation);
-  if (!movedFiles.length || cancellation.isCancellationRequested) return;
+  const movedFiles = await workspaceThriftFiles(movedDirectories,
+    moves.filter((move) => !move.directory && isThriftFile(fileURLToPath(move.old))).map((move) => move.old), cancellation, true);
+  if (cancellation.isCancellationRequested) return;
   const plans = new Map<string, { uri: string; scope: ReferenceScope; changes: TextEdit[] }>();
-  const roots = await workspaceThriftFiles(folders, [...opened, ...movedFiles], cancellation);
+  const roots = await workspaceThriftFiles(folders, [...opened, ...movedFiles], cancellation, true);
   for (const uri of await resolver.reachableUris(roots)) {
     if (cancellation.isCancellationRequested) return;
     if (!uri.startsWith('file:')) continue;
@@ -193,7 +194,8 @@ export async function planFileRename(
     const updated = new Map<string, { path: string; prefix: string; target: string }>();
     const prefixChanges = new Map<string, { old: string; next: string }>();
     const changes: TextEdit[] = [];
-    for (const include of analysis.includes) {
+    const cppIncludes = new Set(analysis.cpp_includes);
+    for (const include of [...analysis.includes, ...cppIncludes]) {
       if (cancellation.isCancellationRequested) return;
       const name = pathName(include.path);
       if (!movedSource) {
@@ -215,7 +217,7 @@ export async function planFileRename(
       if (alias && await resolveAfter(include.path) !== destination) {
         const original = translate(alias.next, 'next');
         const canonical = original && await resolver.load(original);
-        if (!canonical || !await resolver.sameScope(current, canonical)) {
+        if (!canonical || (!cppIncludes.has(include) && !await resolver.sameScope(current, canonical))) {
           return { conflict: "moving the target of '" + include.path + "' would change its relative include context in '" + document.uri + "'" };
         }
         movedTarget = alias.next;
@@ -236,6 +238,7 @@ export async function planFileRename(
       if (path === include.path) continue;
       const quote = document.getText()[include.span.start - 1];
       changes.push({ range: documentRange(document, include.span), newText: escapeIncludePath(path, quote) });
+      if (cppIncludes.has(include)) continue;
       const prefix = includeFilePrefix(path);
       updated.set(include.path, { path, prefix, target: expected });
       if (prefix !== include.prefix) prefixChanges.set(include.path, { old: include.prefix, next: prefix });

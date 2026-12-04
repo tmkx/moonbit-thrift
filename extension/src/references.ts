@@ -80,7 +80,7 @@ export class ReferenceSearch {
     const local = [...opened, target.document.uri];
     const uris = candidates
       ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
-      : await workspaceThriftFiles(folders, local, this.cancellation);
+      : await workspaceThriftFiles(folders, local, this.cancellation, true);
     for (const uri of await this.resolver.reachableUris(uris)) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);
@@ -142,7 +142,7 @@ export class ReferenceSearch {
     const local = [...opened, target.scope.document.uri];
     const uris = candidates
       ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
-      : await workspaceThriftFiles(folders, local, this.cancellation);
+      : await workspaceThriftFiles(folders, local, this.cancellation, true);
     for (const uri of await this.resolver.reachableUris(uris)) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);
@@ -207,7 +207,7 @@ export class ReferenceSearch {
     // Rename must not omit a file just because its watcher event has not arrived.
     const uris = newName === undefined && candidates
       ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
-      : await workspaceThriftFiles(folders, local, this.cancellation);
+      : await workspaceThriftFiles(folders, local, this.cancellation, true);
     return this.occurrencesIn(target, await this.resolver.reachableUris(uris), includeDeclaration, newName);
   }
 

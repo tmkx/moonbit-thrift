@@ -10,6 +10,7 @@ import { isThriftFile } from './workspace';
 import type { WorkspaceSymbols } from './workspace-symbols';
 import { isDeprecatedResolved, type AnnotationFilter } from './metadata';
 import { allowsStreamingContinuation, type ThriftDialect } from './diagnostics';
+import { ValueDiagnostics } from './value-diagnostics';
 
 const modernKeywords = new Set(['float', 'readonly', 'idempotent', 'stream', 'sink', 'performs', 'interaction', 'package']);
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
@@ -101,6 +102,7 @@ export async function complete(
   const range = documentRange(document, query.span);
   const prefix = query.prefix.toLowerCase();
   const scope = resolver.scope(source);
+  const values = new ValueDiagnostics(resolver, cancellation, dialect);
   if (query.kind === 'map-key' && query.value_context) {
     const { path, annotation, initializer } = query.value_context;
     const parent = await resolver.expectedType(scope, { ...query.value_context, path: path.slice(0, -1) });
@@ -214,6 +216,9 @@ export async function complete(
           ? { scope: target, type: { name: entry.enumOwner.name, args: [] }, declaration: { scope: target, symbol: entry.enumOwner, span: entry.enumOwner.selection } }
           : await resolver.declaredType(target, entry.symbol);
         if (actual && await compatibleTypes(resolver, expected, actual) === false) continue;
+        const problem = await values.reference(scope, { kind: 'value', name: label, span: query.span, value_context: query.value_context },
+          { scope: target, symbol: entry.symbol, span: entry.symbol.selection });
+        if (problem && problem.severity !== 'warning') continue;
       }
       if (query.kind === 'exception' && !await resolver.isExceptionType(target, entry.symbol)) continue;
       add(label, kind, entry.symbol.documentation || undefined, await isDeprecatedResolved(target, entry.symbol, resolver));
@@ -251,6 +256,7 @@ export async function completeImports(
   store: DocumentStore,
   resolver: ReferenceResolver,
   cancellation: CancellationToken,
+  dialect: ThriftDialect,
   allowAnnotation?: AnnotationFilter,
 ): Promise<CompletionItem[]> {
   const { document, analysis } = source;
@@ -270,8 +276,9 @@ export async function completeImports(
   const symbols = await workspace.find(needle, folders, opened, store, cancellation, { prefix: true });
   const range = documentRange(document, query.span);
   const from = dirname(fileURLToPath(document.uri));
-  const expected = referenceKind === 'value' || query.kind === 'initializer'
-    ? await resolver.expectedType(resolver.scope(source), query.value_context) : undefined;
+  const scope = resolver.scope(source);
+  const expected = referenceKind === 'value' || query.kind === 'initializer' ? await resolver.expectedType(scope, query.value_context) : undefined;
+  const values = new ValueDiagnostics(resolver, cancellation, dialect);
   const candidates: CompletionItem[] = [];
   const seen = new Set<string>();
   for (const symbol of symbols) {
@@ -309,6 +316,9 @@ export async function completeImports(
         const actual = owner ? { scope: target, type: { name: owner.name, args: [] }, declaration: { scope: target, symbol: owner, span: owner.selection } }
           : await resolver.declaredType(target, declaration);
         if (actual && await compatibleTypes(resolver, expected, actual) === false) continue;
+        const problem = await values.reference(scope, { kind: 'value', name: label, span: query.span, value_context: query.value_context },
+          { scope: target, symbol: declaration, span: declaration.selection });
+        if (problem && problem.severity !== 'warning') continue;
       }
     }
     if (query.kind === 'exception') {

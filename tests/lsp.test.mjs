@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from 'vscode-jsonrpc/node';
+import { CancellationTokenSource, createMessageConnection, StreamMessageReader, StreamMessageWriter } from 'vscode-jsonrpc/node';
 
 async function startServer(t, initialize = {}, configuration) {
   const child = spawn(process.execPath, [fileURLToPath(new URL('../dist/server.cjs', import.meta.url)), '--stdio'], {
@@ -1014,6 +1014,8 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
     'const Config OCCUPIED = {"retryCount": "x", "retryCont": "y"}',
     'union Choice { 1: i32 count, 2: string name }',
     'const Choice CHOICE = {"count": 1, "nam": "x"}',
+    'const Choice BAD_VALUE = {"cout": "text"}',
+    'service Api { MissingSession, i32 start() }',
   ].join('\n');
   const root = await fixture(t, { 'api.thrift': source, 'meta.thrift': 'struct Config {}' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
@@ -1040,6 +1042,9 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
   assert.equal(TextDocument.applyEdits(document, keyword.edit.changes[uri]), source.replace('namespce', '"namespace"'));
   assert.deepEqual(await actions('"retryCont"', 'unknown-record-field'), []);
   assert.deepEqual(await actions('"nam"', 'unknown-record-field'), []);
+  assert.deepEqual(await actions('"cout"', 'unknown-record-field'), []);
+  assert.deepEqual((await actions('MissingSession', 'unresolved-type')).map(({ title }) => title),
+    ["Create interaction 'MissingSession'"]);
 });
 
 test('LSP resolves uppercase Thrift extensions without changing the include prefix', { timeout: 15000 }, async (t) => {
@@ -1177,11 +1182,14 @@ test('LSP filters value completions and imports explicitly qualified enum member
     'const list<string> OUTPUT = TE',
     'const i32 EXTERNAL = states /* keep */ . State /* member */ . RE',
     'const Local WRONG_ENUM = states.State.RE', 'const i32 BARE = RE',
+    'const i64 LIMIT_GOOD = 100', 'const i64 LIMIT_LARGE = 300', 'const byte LIMIT = LIM',
+    'const byte REMOTE_LIMIT = NU',
   ].join('\r\n');
   const root = await fixture(t, {
     'api.thrift': source,
     'known.thrift': 'const i32 INCLUDED_NUMBER = 1\nconst string INCLUDED_TEXT = "text"\nconst list<i32> INCLUDED_NUMBERS = []',
     'one/states.thrift': 'enum State { READY }', 'two/states.thrift': 'enum State { READY }',
+    'limits.thrift': 'const i64 NUMBER_GOOD = 1\nconst i64 NUMBER_TOO_BIG = 512',
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection } = await startServer(t, { rootUri: pathToFileURL(root).href });
@@ -1201,6 +1209,8 @@ test('LSP filters value completions and imports explicitly qualified enum member
   assert.ok(updated.includes('include "one/states.thrift"'));
   assert.deepEqual((await items('WRONG_ENUM = states.State.RE')).filter(({ additionalTextEdits }) => additionalTextEdits), []);
   assert.deepEqual((await items('BARE = RE')).filter(({ additionalTextEdits }) => additionalTextEdits), []);
+  assert.deepEqual((await items('LIMIT = LIM')).map(({ label }) => label), ['LIMIT_GOOD']);
+  assert.deepEqual((await items('REMOTE_LIMIT = NU')).map(({ label }) => label).sort(), ['NUMBER', 'limits.NUMBER_GOOD']);
 });
 
 test('LSP workspace symbols search unopened files and refresh disk and editor changes', { timeout: 15000 }, async (t) => {
@@ -1252,6 +1262,25 @@ test('LSP discovers Thrift files through symlinked directories without following
   assert.deepEqual(symbols.map(({ name, location }) => [name, location.uri]), [['Linked', linked]]);
   const imports = (await completion(connection, uri, source, 'Linked value', 'Linked'.length)).filter(({ additionalTextEdits }) => additionalTextEdits);
   assert.deepEqual(imports.map(({ label, detail }) => [label, detail]), [['types.Linked', 'Add include "vendor/types.thrift"']]);
+});
+
+test('LSP keeps directory aliases with different include bindings and rejects shared edits', { timeout: 15000 }, async (t) => {
+  const declaration = 'struct Payload {}';
+  const root = await fixture(t, {
+    'a/model/api.thrift': 'include "../types.thrift"\nstruct Api { 1: types.Payload item }',
+    'a/types.thrift': declaration, 'z/types.thrift': declaration,
+  });
+  await symlink('../a/model', join(root, 'z/link'));
+  const uri = (file) => pathToFileURL(join(root, file)).href;
+  const { connection } = await startServer(t, { rootUri: uri('.'), initializationOptions: { workspaceFileEvents: true } });
+  for (const directory of ['a', 'z']) {
+    const resource = uri(directory + '/types.thrift');
+    await open(connection, resource, declaration);
+    const point = { textDocument: { uri: resource }, position: position(declaration, 'Payload') };
+    const found = await connection.sendRequest('textDocument/references', { ...point, context: { includeDeclaration: false } });
+    assert.deepEqual(found.map(({ uri }) => uri), [uri(directory === 'a' ? 'a/model/api.thrift' : 'z/link/api.thrift')]);
+    await assert.rejects(connection.sendRequest('textDocument/rename', { ...point, newName: 'Request' }), /different contents or include resolution/);
+  }
 });
 
 test('LSP reuses the workspace index and refreshes watched files and moved directories', { timeout: 15000 }, async (t) => {
@@ -1353,8 +1382,8 @@ test('LSP finds and renames only references bound to the selected declaration', 
   const root = await fixture(t, { 'types.thrift': types, 'api.thrift': api, 'other.thrift': other, 'gate.thrift': 'include "types.thrift"' });
   const toUri = (file) => pathToFileURL(join(root, file)).href;
   const uri = toUri('api.thrift');
-  const entered = Promise.withResolvers();
-  const release = Promise.withResolvers();
+  let entered = Promise.withResolvers();
+  let release = Promise.withResolvers();
   let pause = false;
   const { connection } = await startServer(t, {
     workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
@@ -1405,6 +1434,19 @@ test('LSP finds and renames only references bound to the selected declaration', 
     release.resolve();
   }
   assert.equal(await staleRename, null);
+  const gate = join(root, 'gate.thrift');
+  const consumer = 'include "types.thrift"\nstruct Gate { 1: types.Entry value }';
+  await writeFile(gate, consumer);
+  entered = Promise.withResolvers();
+  release = Promise.withResolvers();
+  const staleDiskRename = connection.sendRequest('textDocument/rename', { ...point, newName: 'Record' });
+  try {
+    await entered.promise;
+    await writeFile(gate, '// Changed on disk\n' + consumer);
+  } finally {
+    release.resolve();
+  }
+  assert.equal(await staleDiskRename, null);
 });
 
 test('LSP highlights only references to the selected symbol in the current document', { timeout: 15000 }, async (t) => {
@@ -1887,6 +1929,7 @@ test('LSP safely updates bound references before a same-directory Thrift file re
   const source = [
     "include 'types.thrift'",
     'include "other/occupied.thrift"',
+    'cpp_include "native/api.h"',
     'struct Request { 1: types /* keep */ . User input }',
     'const i32 LIMIT = types.LIMIT',
     'const string TEXT = "types.User"',
@@ -1903,6 +1946,7 @@ test('LSP safely updates bound references before a same-directory Thrift file re
     'workspace/other/types.thrift': 'struct User {}',
     'workspace/other/peer.thrift': 'include "types.thrift"\nstruct Other { 1: types.User sameName }',
     'workspace/gate.thrift': 'include "../external/bridge.thrift"',
+    'workspace/native/api.h': '#pragma once',
     'external/bridge.thrift': 'include "peer.thrift"',
     'external/peer.thrift': external,
   });
@@ -1918,10 +1962,17 @@ test('LSP safely updates bound references before a same-directory Thrift file re
     capabilities: { workspace: { fileOperations: { willRename: true }, workspaceEdit: { documentChanges: true } } },
   });
   assert.deepEqual(capabilities.workspace.fileOperations.willRename.filters, [
-    { scheme: 'file', pattern: { glob: '**/*.thrift', matches: 'file', options: { ignoreCase: true } } },
+    { scheme: 'file', pattern: { glob: '**/*', matches: 'file' } },
     { scheme: 'file', pattern: { glob: '**/*', matches: 'folder' } },
   ]);
   await open(connection, uri, source, 4);
+  for (const [oldPath, newPath, expected] of [
+    ['native/api.h', 'native/schema.h', 'native/schema.h'], ['native', 'headers', 'headers/api.h'],
+  ]) {
+    const edits = await connection.sendRequest('workspace/willRenameFiles', { files: [{ oldUri: toUri(oldPath), newUri: toUri(newPath) }] });
+    assert.deepEqual(edits.documentChanges.map(({ textDocument, edits }) => [textDocument.uri, ...edits.map(({ newText }) => newText)]),
+      [[uri, expected]]);
+  }
   const request = (newUri) => connection.sendRequest('workspace/willRenameFiles', { files: [{ oldUri, newUri }] });
   const messages = [];
   connection.onNotification('window/showMessage', (message) => messages.push(message));
@@ -3351,12 +3402,12 @@ test('LSP offers standard organize imports and configurable parameter wrapping',
   assert.doesNotMatch((await hover(connection, uri, formatted, 'second')).contents.value, /First parameter/);
 });
 
-test('LSP refreshes unopened diagnostics for folder changes and newly created directories', { timeout: 15000 }, async (t) => {
+test('LSP refreshes unopened diagnostics for directory changes only when needed', { timeout: 15000 }, async (t) => {
   const root = await fixture(t, { 'first/bad.thrift': 'struct Bad { 1: Missing value }', 'second/good.thrift': 'struct Good {}' });
   const first = { uri: pathToFileURL(join(root, 'first')).href, name: 'first' };
   const second = { uri: pathToFileURL(join(root, 'second')).href, name: 'second' };
   const bad = pathToFileURL(join(root, 'first/bad.thrift')).href;
-  const { connection, diagnostics } = await startServer(t, {
+  const { connection, diagnostics, published } = await startServer(t, {
     workspaceFolders: [first], capabilities: { workspace: { workspaceFolders: true } },
   });
   await connection.sendRequest('moonbitThrift/validateWorkspace', {});
@@ -3370,14 +3421,21 @@ test('LSP refreshes unopened diagnostics for folder changes and newly created di
   await writeFile(join(directory, 'bad.thrift'), 'struct Added { 1: Missing value }');
   await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: pathToFileURL(directory).href, type: 1 }] });
   assert.deepEqual((await diagnostics((item) => item.uri === added)).diagnostics.map(({ code }) => code), ['unresolved-type']);
+  await connection.sendRequest('moonbitThrift/validateWorkspace', {});
+  const generated = join(directory, 'report.txt');
+  const count = published.length;
+  await writeFile(generated, 'output');
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: pathToFileURL(generated).href, type: 1 }] });
+  await new Promise((resolve) => setTimeout(resolve, 230));
+  assert.equal(published.length, count);
 });
 
 test('LSP discards a workspace diagnostic task superseded by a disk change', { timeout: 15000 }, async (t) => {
   const root = await fixture(t, { 'model.thrift': 'struct Model { 1: Missing value }' });
   const file = join(root, 'model.thrift');
   const uri = pathToFileURL(file).href;
-  const blocked = Promise.withResolvers();
-  const release = Promise.withResolvers();
+  let blocked = Promise.withResolvers();
+  let release = Promise.withResolvers();
   let first = true;
   const { connection, published, nextDiagnostics } = await startServer(t, {
     rootUri: pathToFileURL(root).href, capabilities: { workspace: { configuration: true } },
@@ -3389,6 +3447,20 @@ test('LSP discards a workspace diagnostic task superseded by a disk change', { t
     }
     return items.map(() => ({}));
   });
+  const cancel = new CancellationTokenSource();
+  const cancelled = connection.sendRequest('moonbitThrift/validateWorkspace', {}, cancel.token);
+  await blocked.promise;
+  cancel.cancel();
+  await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
+  release.resolve();
+  assert.deepEqual(await cancelled, { files: 0, diagnostics: 0, cancelled: true });
+  cancel.dispose();
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri, type: 2 }] });
+  await new Promise((resolve) => setTimeout(resolve, 230));
+  assert.equal(published.length, 0);
+  blocked = Promise.withResolvers();
+  release = Promise.withResolvers();
+  first = true;
   const validation = connection.sendRequest('moonbitThrift/validateWorkspace', {});
   try {
     await blocked.promise;
@@ -3404,7 +3476,7 @@ test('LSP discards a workspace diagnostic task superseded by a disk change', { t
 });
 
 test('LSP maps configured compiler output and generated symbols back to Thrift', { timeout: 15000 }, async (t) => {
-  const source = 'service Customer { void fetch() }\nservice order_api { string get_id() }';
+  const source = 'service Customer { void fetch() }\nservice order_api { string get_id() }\nstruct http_request {}';
   const root = await fixture(t, {
     'workspace/idl/api.thrift': source,
     'workspace/generated/CustomerService.java': 'class CustomerService {}',
@@ -3436,7 +3508,9 @@ test('LSP maps configured compiler output and generated symbols back to Thrift',
   assert.equal(methodLocations.length, 1);
   assert.equal(methodLocations[0].uri, thrift);
   assert.equal(methodLocations[0].range.start.character, 'service Customer { void '.length);
-  for (const [name, method] of [['CustomerFetchArgs', 'fetch'], ['OrderAPIGetIDResult', 'get_id']]) {
+  for (const [name, method] of [
+    ['CustomerFetchArgs', 'fetch'], ['OrderAPIGetIDResult', 'get_id'], ['HTTPRequest', 'http_request'], ['NewHTTPRequest', 'http_request'],
+  ]) {
     const found = await connection.sendRequest('moonbitThrift/generatedDefinition', {
       uri: pathToFileURL(join(root, 'workspace/generated/customer.go')).href, name,
     });
@@ -3476,10 +3550,21 @@ test('compiler runs cancel stale saves, clear failed results, and accept JSON di
   });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   let compiler = { path: process.execPath, arguments: [join(root, 'race.mjs'), join(root, 'started'), '${file}'] };
-  const { connection, diagnostics, nextDiagnostics } = await startServer(t, {
+  const pendingConfiguration = Promise.withResolvers();
+  const releaseConfiguration = Promise.withResolvers();
+  let holdConfiguration = false;
+  const { connection, diagnostics, nextDiagnostics, published } = await startServer(t, {
     workspaceFolders: [{ uri: pathToFileURL(root).href, name: 'workspace' }],
     capabilities: { workspace: { configuration: true } },
-  }, ({ items }) => items.map(() => ({ compiler })));
+  }, async ({ items }) => {
+    const snapshot = compiler;
+    if (holdConfiguration) {
+      holdConfiguration = false;
+      pendingConfiguration.resolve();
+      await releaseConfiguration.promise;
+    }
+    return items.map(() => ({ compiler: snapshot }));
+  });
   await open(connection, uri, 'struct Api {}');
   await diagnostics((item) => item.uri === uri && item.version === 1);
   await connection.sendNotification('textDocument/didSave', { textDocument: { uri } });
@@ -3504,6 +3589,28 @@ test('compiler runs cancel stale saves, clear failed results, and accept JSON di
   assert.equal((await connection.sendRequest('moonbitThrift/runCompiler', { uri })).diagnostics, 1);
   const patterned = await diagnostics((item) => item.uri === uri && item.diagnostics.some(({ message }) => message === 'patterned result'));
   assert.deepEqual(patterned.diagnostics.find(({ message }) => message === 'patterned result').range.start, { line: 1, character: 2 });
+
+  holdConfiguration = true;
+  await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
+  await pendingConfiguration.promise;
+  try {
+    compiler = { path: process.execPath, outputFormat: 'auto', arguments: ['-e', [
+      'const file = process.argv[1]',
+      'console.log(JSON.stringify({file, line: 1, severity: "warning", message: "JSON warning"}))',
+      'console.error(file + ":2:1: error: native stderr error")',
+      'console.error("fatal: generator cannot create output directory")',
+      'process.exitCode = 2',
+    ].join(';'), '${file}'] };
+    await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
+    const combined = await connection.sendRequest('moonbitThrift/runCompiler', { uri });
+    assert.equal(combined.diagnostics, 2);
+    assert.match(combined.failed, /exited with code 2[^]*cannot create output directory/);
+  } finally {
+    releaseConfiguration.resolve();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 230));
+  assert.deepEqual(published.at(-1).diagnostics.map(({ message, severity }) => [message, severity]),
+    [['JSON warning', 2], ['native stderr error', 1]]);
 
   const cleared = nextDiagnostics((item) => item.uri === uri && !item.diagnostics.some(({ source }) => source === 'thrift-compiler'));
   compiler = undefined;
@@ -3687,6 +3794,7 @@ test('fbthrift compares typed set members and map values before assigning duplic
   const source = [
     'package "example.dev/api"',
     'include "shared.thrift"',
+    'include "thrift.thrift"',
     'typedef set<i32> Numbers',
     'const Numbers DUPLICATE_SET = [shared.NUMBER, 0x1, 2]',
     'const set<list<i32>> NESTED_SET = [shared.VALUES, [1, 2], [2, 1]]',
@@ -3694,8 +3802,15 @@ test('fbthrift compares typed set members and map values before assigning duplic
     'struct Value { 1: i32 field }',
     'const map<string, Value> RECORDS = {"key": {field: 1}, \'key\': {"field": 1}, "key": {field: 2}}',
     'const list<i32> NOT_A_SET = [1, 1]',
+    'const map<i32, string> RADIX = {010: "first", 0b1000: "second"}',
+    'const i32 INVALID_OCTAL = 09',
+    '@thrift.ReserveIds{ids = [shared.NUMBER]} struct Payload { 1: i32 reserved; 2: i32 permitted }',
+    '@thrift.ReserveIds{id_ranges = {10: 15}} enum Status { RESERVED = 016; PERMITTED = 15 }',
   ].join('\n');
-  const root = await fixture(t, { 'api.thrift': source, 'shared.thrift': shared });
+  const root = await fixture(t, {
+    'api.thrift': source, 'shared.thrift': shared,
+    'thrift.thrift': 'package "facebook.com/thrift/annotation"\nstruct ReserveIds { 1: list<i32> ids; 2: map<i32, i32> id_ranges }',
+  });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, diagnostics } = await startServer(t, {
     capabilities: { workspace: { configuration: true }, textDocument: { publishDiagnostics: { relatedInformation: true } } },
@@ -3706,12 +3821,16 @@ test('fbthrift compares typed set members and map values before assigning duplic
   assert.deepEqual(found.map(({ code, severity, range, relatedInformation }) => [
     code, severity, document.getText(range), document.getText(relatedInformation?.[0]?.location.range),
   ]), [
+    ['invalid-number', 1, '09', source],
     ['duplicate-set-element', 2, '0x1', 'shared.NUMBER'],
     ['duplicate-set-element', 2, '[1, 2]', 'shared.VALUES'],
     ['duplicate-map-key', 2, '0x1', '1'],
     ['duplicate-map-key', 1, '+1', '1'],
     ['duplicate-map-key', 2, "'key'", '"key"'],
     ['duplicate-map-key', 1, '"key"', '"key"'],
+    ['duplicate-map-key', 1, '0b1000', '010'],
+    ['reserved-id-use', 1, '1', source],
+    ['reserved-id-use', 1, '016', source],
   ]);
 });
 

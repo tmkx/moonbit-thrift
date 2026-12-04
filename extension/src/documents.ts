@@ -111,7 +111,7 @@ export function includePrefixesOverlap(a: string, b: string): boolean {
 }
 
 export class DocumentStore {
-  private readonly open = new WeakMap<TextDocument, { version: number; standard?: Analysis; apache?: Analysis }>();
+  private readonly open = new WeakMap<TextDocument, { version: number; standard?: Analysis; apache?: Analysis; fbthrift?: Analysis }>();
   private readonly openPaths = new Map<TextDocument, Promise<string>>();
   private aliases?: Promise<Map<string, TextDocument[]>>;
   private readonly aliasViews = new WeakMap<TextDocument, { version: number; documents: Map<string, TextDocument> }>();
@@ -143,11 +143,11 @@ export class DocumentStore {
       });
   }
 
-  analyze(document: TextDocument, apacheFieldIds = false): Analysis {
+  analyze(document: TextDocument, apacheFieldIds = false, fbthriftNumbers = false): Analysis {
     let cache = this.open.get(document);
     if (cache?.version !== document.version) this.open.set(document, cache = { version: document.version });
-    const key = apacheFieldIds ? 'apache' : 'standard';
-    return cache[key] ??= analyzeDocument(document.getText(), apacheFieldIds);
+    const key = fbthriftNumbers ? 'fbthrift' : apacheFieldIds ? 'apache' : 'standard';
+    return cache[key] ??= analyzeDocument(document.getText(), apacheFieldIds, fbthriftNumbers);
   }
 
   isCurrent(document: TextDocument, version: number, cancellation: CancellationToken): boolean {
@@ -193,15 +193,18 @@ export class DocumentStore {
     return this.loadOpen(uri) ?? disk;
   }
 
-  async loadDisk(uri: string): Promise<DocumentAnalysis | null> {
-    let text: string;
+  async diskText(uri: string): Promise<string | undefined> {
     try {
       const path = fileURLToPath(uri);
-      if (!(await stat(path)).isFile()) return null;
-      text = await readFile(path, 'utf8');
+      if ((await stat(path)).isFile()) return await readFile(path, 'utf8');
     } catch {
-      return null;
+      return undefined;
     }
+  }
+
+  async loadDisk(uri: string): Promise<DocumentAnalysis | null> {
+    const text = await this.diskText(uri);
+    if (text === undefined) return null;
     const previous = this.disk.get(uri);
     if (previous?.document.getText() === text) return previous;
     const document = TextDocument.create(uri, 'thrift', 0, text);

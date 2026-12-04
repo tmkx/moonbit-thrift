@@ -1,4 +1,4 @@
-import { lstat, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { CancellationTokenSource, FileChangeType, SymbolKind, SymbolTag, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation, type Position, type SelectionRange } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
@@ -195,7 +195,7 @@ async function indexFile(index: SymbolIndex, uri: string, store: DocumentStore, 
 }
 
 async function scan(index: SymbolIndex, folders: readonly string[], store: DocumentStore, cancellation: CancellationToken, prefix = ''): Promise<void> {
-  const files = await workspaceThriftFiles(folders, [], cancellation);
+  const files = await workspaceThriftFiles(folders, [], cancellation, true);
   if (cancellation.isCancellationRequested) return;
   const found = new Set(files);
   for (const uri of index.keys()) if (uri.startsWith(prefix) && !found.has(uri)) index.delete(uri);
@@ -207,14 +207,19 @@ async function scan(index: SymbolIndex, folders: readonly string[], store: Docum
 async function applyChange(index: SymbolIndex, uri: string, type: FileChangeType, store: DocumentStore, cancellation: CancellationToken): Promise<void> {
   const prefix = directoryPrefix(uri);
   if (type === FileChangeType.Deleted) {
-    if (!index.delete(uri)) {
+    const physical = index.get(uri)?.physical;
+    if (index.delete(uri)) {
+      if (physical) for (const [alias, entry] of index) {
+        if (entry.physical === physical) await indexFile(index, alias, store, cancellation);
+      }
+    } else {
       for (const entry of index.keys()) if (entry.startsWith(prefix)) index.delete(entry);
     }
     return;
   }
   const path = fileURLToPath(uri);
   if (type === FileChangeType.Created) {
-    const info = await lstat(path).catch(() => null);
+    const info = await stat(path).catch(() => null);
     if (cancellation.isCancellationRequested) return;
     if (info?.isDirectory()) {
       index.delete(uri);
@@ -222,7 +227,16 @@ async function applyChange(index: SymbolIndex, uri: string, type: FileChangeType
       return;
     }
   }
-  if (isThriftFile(path)) await indexFile(index, uri, store, cancellation, true);
+  if (isThriftFile(path)) {
+    const previous = index.get(uri)?.physical;
+    await indexFile(index, uri, store, cancellation, true);
+    const current = index.get(uri)?.physical;
+    for (const [alias, entry] of index) {
+      if (alias !== uri && (entry.physical === previous || entry.physical === current)) {
+        await indexFile(index, alias, store, cancellation);
+      }
+    }
+  }
 }
 
 async function refreshWatched(state: WatchedIndex, store: DocumentStore): Promise<void> {
@@ -251,6 +265,15 @@ export class WorkspaceSymbols {
   private readonly index: SymbolIndex = new Map();
   private readonly mappedIndexes = new Map<string, SymbolIndex>();
   private watched?: WatchedIndex;
+
+  hasDescendant(uri: string): boolean {
+    const prefix = directoryPrefix(documentKey(uri));
+    for (const index of [this.watched?.index, this.index]) {
+      if (!index) continue;
+      for (const file of index.keys()) if (file.startsWith(prefix)) return true;
+    }
+    return false;
+  }
 
   watch(folders?: readonly string[]): void {
     this.watched?.cancellation.cancel();

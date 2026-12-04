@@ -6,6 +6,8 @@ pub fn analyze(String) -> String
 
 pub fn analyze_apache(String) -> String
 
+pub fn analyze_fbthrift(String) -> String
+
 pub fn completion_query(String, Int32) -> String
 
 pub fn definition_query(String, Int32) -> String

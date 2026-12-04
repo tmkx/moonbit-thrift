@@ -69,8 +69,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   context.subscriptions.push(vscode.commands.registerCommand('moonbitThrift.validateWorkspace', () =>
     vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Validating Thrift workspace…', cancellable: true }, async (_progress, token) => {
-      const result = await client?.sendRequest<{ files: number; diagnostics: number }>('moonbitThrift/validateWorkspace', {}, token);
-      if (result) void vscode.window.showInformationMessage(`Validated ${result.files} Thrift files; found ${result.diagnostics} diagnostics.`);
+      const result = await client?.sendRequest<{ files: number; diagnostics: number; cancelled?: boolean }>('moonbitThrift/validateWorkspace', {}, token);
+      if (result && !result.cancelled && !token.isCancellationRequested) {
+        void vscode.window.showInformationMessage(`Validated ${result.files} Thrift files; found ${result.diagnostics} diagnostics.`);
+      }
     })));
   context.subscriptions.push(vscode.commands.registerCommand('moonbitThrift.organizeIncludes', async () => {
     const editor = vscode.window.activeTextEditor;

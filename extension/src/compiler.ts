@@ -44,17 +44,18 @@ export async function compile(
   configuration: CompilerConfiguration,
   workspaceFolder: string,
   cancellation?: CancellationToken,
-): Promise<Map<string, Diagnostic[]>> {
+): Promise<{ diagnostics: Map<string, Diagnostic[]>; failed?: string }> {
   const { cwd, executable, args } = compilerInvocation(uri, configuration, workspaceFolder);
-  const { output, error } = await new Promise<{ output: string; error: ExecFileException | null }>((done) => {
+  const { streams, error } = await new Promise<{ streams: string[]; error: ExecFileException | null }>((done) => {
     const child = execFile(executable, args, { cwd, timeout: configuration.timeout, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
       subscription?.dispose();
-      done({ output: [stdout, stderr].filter(Boolean).join('\n'), error });
+      done({ streams: [stdout, stderr].filter(Boolean), error });
     });
     const subscription = cancellation?.onCancellationRequested(() => child.kill());
     if (cancellation?.isCancellationRequested) child.kill();
   });
-  if (cancellation?.isCancellationRequested) return new Map();
+  if (cancellation?.isCancellationRequested) return { diagnostics: new Map() };
+  const output = streams.join('\n');
   if (error && (typeof error.code !== 'number' || error.killed)) {
     const reason = error.killed ? `Compiler terminated (${error.signal ?? 'timeout'}).` : error.message;
     throw new Error(output.trim() ? `${reason}\n${output}` : reason);
@@ -76,21 +77,22 @@ export async function compile(
       message: entry.message.trim(), severity, source: 'thrift-compiler', code: 'external-compiler',
     });
   };
-  const json = configuration.outputFormat !== 'text' ? parseJsonDiagnostics(output) : [];
-  if (json.length) {
-    for (const entry of json) add(entry);
-    return diagnostics;
-  }
+  const json = configuration.outputFormat !== 'text' ? streams.map(parseJsonDiagnostics) : [];
+  for (const { entries } of json) for (const entry of entries) add(entry);
   const custom = configuration.outputPattern ? new RegExp(configuration.outputPattern) : undefined;
   const native = /^\[(error|warning|failure):(.+):(\d+)\]\s*(.*)$/i;
   const located = (line: string) => line.match(/^(.+?):(\d+)(?::(\d+))?:\s*(?:(error|fatal|warning|warn|note|info)\s*:\s*)?(.+)$/i)
     ?? line.match(/^\[(error|fatal|warning|warn|note|info)\]\s+(.+?):(\d+)(?::(\d+))?\s*:?\s*(.+)$/i);
-  const lines = output.split(/\r?\n/);
+  const acceptText = configuration.outputFormat !== 'json' || !diagnostics.size;
+  const textStreams = configuration.outputFormat === 'text' ? streams : streams.filter((stream) => !isJson(stream));
+  const lines = textStreams.join('\n').split(/\r?\n/);
+  let unlocatedFailure = json.some(({ unlocatedFailure }) => unlocatedFailure);
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
+    if (configuration.outputFormat !== 'text' && isJson(line)) continue;
     const groups = custom?.exec(line)?.groups;
     if (groups?.file && groups.message) {
-      add({ file: groups.file, line: number(groups.line), column: number(groups.column), severity: groups.severity, message: groups.message });
+      if (acceptText) add({ file: groups.file, line: number(groups.line), column: number(groups.column), severity: groups.severity, message: groups.message });
       continue;
     }
     const apache = native.exec(line);
@@ -99,23 +101,32 @@ export async function compile(
       const next = lines[index + 1]?.trim();
       const hasBody = (!header || header.startsWith('(last token was ')) && next &&
         !native.test(next) && !located(next) && !custom?.exec(next)?.groups?.file;
-      add({ file, line: number(row), severity, message: hasBody ? next : header || 'Thrift compiler error.' });
+      if (acceptText) add({ file, line: number(row), severity, message: hasBody ? next : header || 'Thrift compiler error.' });
       if (hasBody) index++;
       continue;
     }
+    if (!acceptText) continue;
     const match = located(line);
-    if (!match) continue;
+    if (!match) {
+      unlocatedFailure ||= /^\s*(?:\[(?:error|fatal|failure)\b|(?:error|fatal(?: error)?|failure|panic)\s*:)/i.test(line);
+      continue;
+    }
     if (match[1] && /^(?:error|fatal|warning|warn|note|info)$/i.test(match[1])) {
       add({ file: match[2], line: number(match[3]), column: number(match[4]), severity: match[1], message: match[5] });
     } else {
       add({ file: match[1], line: number(match[2]), column: number(match[3]), severity: match[4], message: match[5] });
     }
   }
-  if (error && !diagnostics.size) {
+  if (error && (!diagnostics.size || unlocatedFailure)) {
     const status = `Compiler exited with code ${error.code}.`;
-    throw new Error(output.trim() ? `${status}\n${output}` : status);
+    return { diagnostics, failed: output.trim() ? `${status}\n${output}` : status };
   }
-  return diagnostics;
+  return { diagnostics };
+}
+
+function isJson(text: string): boolean {
+  if (!/^\s*[[{]/.test(text)) return false;
+  try { JSON.parse(text); return true; } catch { return false; }
 }
 
 export function mergeCompilerDiagnostics(target: Map<string, Diagnostic[]>, uri: string, entries: readonly Diagnostic[]): void {
@@ -139,7 +150,7 @@ function number(value: unknown): number | undefined {
 
 interface ParsedDiagnostic { file: string; line?: number; column?: number; severity?: string | number; message: string }
 
-function parseJsonDiagnostics(output: string): ParsedDiagnostic[] {
+function parseJsonDiagnostics(output: string): { entries: ParsedDiagnostic[]; unlocatedFailure: boolean } {
   let value: unknown;
   try {
     value = JSON.parse(output.trim());
@@ -152,10 +163,10 @@ function parseJsonDiagnostics(output: string): ParsedDiagnostic[] {
         return [];
       }
     });
-    if (!(value as unknown[]).length) return [];
   }
   const pending: unknown[] = [value];
-  const result: ParsedDiagnostic[] = [];
+  const entries: ParsedDiagnostic[] = [];
+  let unlocatedFailure = false;
   while (pending.length) {
     const item = pending.shift();
     if (Array.isArray(item)) {
@@ -173,13 +184,18 @@ function parseJsonDiagnostics(output: string): ParsedDiagnostic[] {
     const start = startValue && typeof startValue === 'object' ? startValue as Record<string, unknown> : undefined;
     const file = entry.file ?? entry.path ?? entry.filename ?? entry.uri ?? location?.file ?? location?.path ?? location?.uri;
     const message = entry.message ?? entry.msg ?? entry.text;
-    if (typeof file !== 'string' || typeof message !== 'string') continue;
+    if (typeof message !== 'string') continue;
+    if (typeof file !== 'string' || !file) {
+      const level = entry.severity ?? entry.level ?? entry.kind;
+      unlocatedFailure ||= level === 1 || (typeof level === 'string' && /^(?:error|fatal|failure)$/i.test(level));
+      continue;
+    }
     const oneBasedLine = number(entry.line ?? location?.line);
     const zeroBasedRow = number(entry.row ?? start?.line);
     const oneBasedColumn = number(entry.column ?? entry.col ?? location?.column);
     const zeroBasedCharacter = number(entry.character ?? start?.character);
     const severity = entry.severity ?? entry.level ?? entry.kind;
-    result.push({
+    entries.push({
       file,
       line: oneBasedLine ?? (zeroBasedRow === undefined ? undefined : zeroBasedRow + 1),
       column: oneBasedColumn ?? (zeroBasedCharacter === undefined ? undefined : zeroBasedCharacter + 1),
@@ -187,5 +203,5 @@ function parseJsonDiagnostics(output: string): ParsedDiagnostic[] {
       message,
     });
   }
-  return result;
+  return { entries, unlocatedFailure };
 }

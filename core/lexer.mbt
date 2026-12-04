@@ -91,6 +91,7 @@ fn read_escape(source : String, start : Int32) -> (Escape, Int32) {
 fn lex(
   source : String,
   string_escapes~ : Array[StringEscape]? = None,
+  fbthrift_numbers~ : Bool = false,
 ) -> (Array[Token], Array[Diagnostic], Array[Comment]) {
   let tokens : Array[Token] = []
   let diagnostics : Array[Diagnostic] = []
@@ -183,6 +184,24 @@ fn lex(
             severity: None,
           })
         }
+      } else if c == 48 && (next == 98 || next == 66) {
+        i += 2
+        let digits_start = i
+        let mut invalid = false
+        while i < length && is_digit(source.code_unit_at(i).to_int()) {
+          if source.code_unit_at(i) > '1' {
+            invalid = true
+          }
+          i += 1
+        }
+        if invalid || i == digits_start {
+          diagnostics.push({
+            code: "invalid-number",
+            message: "Expected only binary digits (0–1) after '0b'.",
+            span: { start, end: i, },
+            severity: None,
+          })
+        }
       } else if c == 48 && next == 111 {
         i += 1
         let digits_start = i
@@ -193,10 +212,14 @@ fn lex(
           }
           i += 1
         }
-        if invalid || i == digits_start {
+        if fbthrift_numbers || invalid || i == digits_start {
           diagnostics.push({
             code: "invalid-number",
-            message: "Expected only octal digits (0–7) after '0o'.",
+            message: if fbthrift_numbers {
+              "fbthrift octal literals use a leading zero without 'o'."
+            } else {
+              "Expected only octal digits (0–7) after '0o'."
+            },
             span: { start, end: i, },
             severity: None,
           })
@@ -226,6 +249,20 @@ fn lex(
             diagnostics.push({
               code: "invalid-number",
               message: "Expected digits in the exponent.",
+              span: { start, end: i, },
+              severity: None,
+            })
+          }
+        }
+        if fbthrift_numbers && c == 48 && i > start + 1 {
+          let token = source[start:i].to_owned()
+          if !token.contains(".") &&
+            !token.contains("e") &&
+            !token.contains("E") &&
+            (token.contains("8") || token.contains("9")) {
+            diagnostics.push({
+              code: "invalid-number",
+              message: "Expected only octal digits (0–7) after a leading zero.",
               span: { start, end: i, },
               severity: None,
             })

@@ -650,6 +650,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
               None,
               [],
               documentation=entry_documentation,
+              value_span=literal.map(fn(literal) { literal.span }),
               deprecated~,
             )
             children.push({

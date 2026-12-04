@@ -1,4 +1,4 @@
-import { analyze, analyzeApache, completionQuery, definitionQuery, definitionTarget, foldingSpans, selectionSpans, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
+import { analyze, analyzeApache, analyzeFbthrift, completionQuery, definitionQuery, definitionTarget, foldingSpans, selectionSpans, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
 
 export function foldingFor(source: string): { span: Span; comment: boolean }[] {
   return JSON.parse(foldingSpans(source));
@@ -99,6 +99,14 @@ export interface Analysis {
   string_escapes?: { span: Span; extended: boolean }[] | null;
 }
 
+export function isInteractionFactoryReference(analysis: Analysis, start: number): boolean {
+  return analysis.symbols.some((symbol) => symbol.kind === 'service' && symbol.children.some((method) => {
+    const type = method.declared_type;
+    const response = type?.name === 'response' && type.args[1];
+    return method.type_span?.start === start && !!response && response.name !== 'stream' && response.name !== 'sink';
+  }));
+}
+
 export interface DefinitionTarget {
   span: Span;
   selection: Span;
@@ -140,8 +148,8 @@ export interface CompletionQuery {
   return_prefix?: string | null;
 }
 
-export function analyzeDocument(source: string, apacheFieldIds = false): Analysis {
-  return JSON.parse(apacheFieldIds ? analyzeApache(source) : analyze(source)) as Analysis;
+export function analyzeDocument(source: string, apacheFieldIds = false, fbthriftNumbers = false): Analysis {
+  return JSON.parse(fbthriftNumbers ? analyzeFbthrift(source) : apacheFieldIds ? analyzeApache(source) : analyze(source)) as Analysis;
 }
 
 export function isDeclarationName(name: string): boolean {

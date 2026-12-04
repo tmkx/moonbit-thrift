@@ -12,6 +12,7 @@ priv struct Parser {
   probe : CompletionProbe?
   check_semantics : Bool
   apache_field_ids : Bool
+  fbthrift_numbers : Bool
   mut comment_cursor : Int32
   mut cursor : Int32
   mut last_end : Int32
@@ -286,6 +287,8 @@ fn Parser::integer(
   let span = { start, end: token.span.end, }
   let radix = if token.text.has_prefix("0x") || token.text.has_prefix("0X") {
     16
+  } else if token.text.has_prefix("0b") || token.text.has_prefix("0B") {
+    2
   } else if token.text.has_prefix("0o") {
     if !allow_octal {
       self.diagnostics.push({
@@ -316,7 +319,14 @@ fn Parser::integer(
     })
     return None
   }
-  Some({ text: token.text, negative, radix, span, })
+  if self.fbthrift_numbers &&
+    radix == 10 &&
+    token.text.length() > 1 &&
+    token.text.has_prefix("0") {
+    Some({ text: "0o" + token.text[1:].to_owned(), negative, radix: 8, span, })
+  } else {
+    Some({ text: token.text, negative, radix, span, })
+  }
 }
 
 ///|
@@ -502,6 +512,7 @@ fn new_parser(
   probe~ : CompletionProbe? = None,
   check_semantics~ : Bool = false,
   apache_field_ids~ : Bool = false,
+  fbthrift_numbers~ : Bool = false,
 ) -> Parser {
   {
     source,
@@ -516,6 +527,7 @@ fn new_parser(
     probe,
     check_semantics,
     apache_field_ids,
+    fbthrift_numbers,
     comment_cursor: 0,
     cursor: 0,
     last_end: 0,
@@ -557,11 +569,13 @@ fn parse_document(
   source : String,
   check_semantics~ : Bool,
   apache_field_ids~ : Bool = false,
+  fbthrift_numbers~ : Bool = false,
 ) -> ParseResult {
   let string_escapes : Array[StringEscape] = []
   let (tokens, diagnostics, comments) = lex(
     source,
     string_escapes=Some(string_escapes),
+    fbthrift_numbers~,
   )
   let parser = new_parser(
     source,
@@ -570,6 +584,7 @@ fn parse_document(
     comments,
     check_semantics~,
     apache_field_ids~,
+    fbthrift_numbers~,
   )
   {
     nodes: parser.document(),
