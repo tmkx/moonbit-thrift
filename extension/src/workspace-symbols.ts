@@ -31,7 +31,7 @@ const symbolKinds: Record<CoreSymbol['kind'], SymbolKind> = {
 async function documentSymbol(source: DocumentAnalysis, symbol: CoreSymbol, resolver: ReferenceResolver): Promise<DocumentSymbol> {
   const { document } = source;
   return {
-    name: outlineName(symbol),
+    name: symbol.kind === 'package' ? symbol.string_value || 'package' : symbol.name,
     detail: symbol.detail,
     kind: symbolKinds[symbol.kind],
     range: documentRange(document, symbol.span),
@@ -39,15 +39,6 @@ async function documentSymbol(source: DocumentAnalysis, symbol: CoreSymbol, reso
     tags: await isDeprecatedResolved(source, symbol, resolver) ? [SymbolTag.Deprecated] : undefined,
     children: await Promise.all(symbol.children.map((child) => documentSymbol(source, child, resolver))),
   };
-}
-
-function outlineName(symbol: CoreSymbol): string {
-  if (symbol.kind !== 'package') return symbol.name;
-  const quote = symbol.name[0];
-  if (symbol.name.length < 2 || (quote !== '"' && quote !== "'") || symbol.name.at(-1) !== quote) return 'package';
-  return symbol.name.slice(1, -1).replace(/\\([\\'"nrt])/g, (_match, escaped: string) => ({
-    '\\': '\\', "'": "'", '"': '"', n: '\n', r: '\r', t: '\t',
-  })[escaped] ?? _match);
 }
 
 export async function documentSymbols({ document, analysis }: DocumentAnalysis, resolver: ReferenceResolver): Promise<DocumentSymbol[]> {

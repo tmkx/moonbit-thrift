@@ -83,6 +83,9 @@ let workspaceCompilerValidation: CancellationTokenSource | undefined;
 const compilerDependencies = new IncludeDependencies((source, target) => {
   void invalidateCompilerDiskChange(target, source);
 });
+const compilerReportDependencies = new IncludeDependencies((_uri, target) => {
+  void invalidateCompilerDiskChange(target);
+});
 let workspaceDiagnosticsEnabled = false;
 let activeValidation: { uris: Set<string>; cancellation: CancellationTokenSource } | undefined;
 let workspaceDiagnosticsRefresh: CancellationTokenSource | undefined;
@@ -808,6 +811,7 @@ function clearCompilerDiagnostics(): void {
   compilerRuns.clear();
   compilerRunInputs.clear();
   compilerDependencies.clear();
+  compilerReportDependencies.clear();
   compilerDiagnostics.clear();
   refreshCompilerDiagnostics(uris);
 }
@@ -815,10 +819,19 @@ function clearCompilerDiagnostics(): void {
 function refreshCompilerDiagnostics(uris: ReadonlySet<string>): void {
   for (const uri of uris) {
     const merged = new Map<string, Diagnostic[]>();
-    for (const run of compilerRuns.values()) {
+    const physical = compilerTargetPaths.get(uri) ?? uri;
+    const targets = new Set<string>();
+    for (const [source, run] of compilerRuns) {
       const entries = run.get(uri);
-      if (entries) mergeCompilerDiagnostics(merged, uri, entries);
+      if (!entries) continue;
+      mergeCompilerDiagnostics(merged, uri, entries);
+      // Compiler inputs are already watched. Some tools report on other files.
+      const inputs = compilerRunInputs.get(source)?.stamps;
+      if (!inputs?.has(uri)) targets.add(uri);
+      if (!inputs?.has(physical)) targets.add(physical);
     }
+    for (const target of targets) compilerReportDependencies.watch(uri, target);
+    compilerReportDependencies.keep(uri, targets);
     const diagnostics = merged.get(uri);
     if (diagnostics) compilerDiagnostics.set(uri, diagnostics);
     else {

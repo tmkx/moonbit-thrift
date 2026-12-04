@@ -79,8 +79,11 @@ export async function compile(
   const json = configuration.outputFormat !== 'text' ? streams.map(parseJsonDiagnostics) : [];
   for (const { entries } of json) for (const entry of entries) add(entry);
   const custom = configuration.outputPattern ? new RegExp(configuration.outputPattern) : undefined;
-  const located = (line: string) => line.match(/^(.+?):(\d+)(?::(\d+))?:\s*(?:(error|fatal|warning|warn|note|info)\s*:\s*)?(.+)$/i)
-    ?? line.match(/^\[(error|fatal|warning|warn|note|info)\]\s+(.+?):(\d+)(?::(\d+))?\s*:?\s*(.+)$/i);
+  // Parse a leading severity before the generic file pattern can consume it.
+  const located = (line: string) => (
+    /^\[(?<severity>error|fatal|warning|warn|note|info)\]\s+(?<file>.+?):(?<line>\d+)(?::(?<column>\d+))?\s*:?\s*(?<message>.+)$/i.exec(line) ??
+    /^(?<file>.+?):(?<line>\d+)(?::(?<column>\d+))?:\s*(?:(?<severity>error|fatal|warning|warn|note|info)\s*:\s*)?(?<message>.+)$/i.exec(line)
+  )?.groups;
   const globalFailure = /^\s*(?:\[(?:error|fatal|failure)\b|(?:error|fatal(?: error)?|failure|panic)\s*:)/i;
   const acceptText = configuration.outputFormat !== 'json' || !diagnostics.size;
   const textStreams = configuration.outputFormat === 'text' ? streams : streams.filter((stream) => !isJson(stream));
@@ -121,17 +124,12 @@ export async function compile(
       if (hasBody) index++;
       continue;
     }
-    if (!acceptText) continue;
     const match = located(line);
     if (!match) {
       unlocatedFailure ||= globalFailure.test(line);
       continue;
     }
-    if (match[1] && /^(?:error|fatal|warning|warn|note|info)$/i.test(match[1])) {
-      add({ file: match[2], line: number(match[3]), column: number(match[4]), severity: match[1], message: match[5] });
-    } else {
-      add({ file: match[1], line: number(match[2]), column: number(match[3]), severity: match[4], message: match[5] });
-    }
+    if (acceptText) add({ file: match.file, line: number(match.line), column: number(match.column), severity: match.severity, message: match.message });
   }
   if (error && (!diagnostics.size || unlocatedFailure)) {
     const status = `Compiler exited with code ${error.code}.`;

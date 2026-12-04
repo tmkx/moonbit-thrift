@@ -3986,6 +3986,13 @@ test('compiler runs cancel stale saves, clear failed results, and accept JSON di
   assert.deepEqual(published.at(-1).diagnostics.map(({ message, severity }) => [message, severity]),
     [['JSON warning', 2], ['native stderr error', 1]]);
 
+  compiler = { ...compiler, outputFormat: 'json' };
+  await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
+  const jsonWithFailure = await connection.sendRequest('moonbitThrift/runCompiler', { uri });
+  assert.equal(jsonWithFailure.diagnostics, 1);
+  assert.match(jsonWithFailure.failed, /exited with code 2[^]*cannot create output directory/);
+  assert.deepEqual(published.at(-1).diagnostics.map(({ message }) => message), ['JSON warning']);
+
   const cleared = nextDiagnostics((item) => item.uri === uri && !item.diagnostics.some(({ source }) => source === 'thrift-compiler'));
   compiler = undefined;
   await connection.sendNotification('workspace/didChangeConfiguration', { settings: null });
@@ -4033,15 +4040,18 @@ test('compiler workspace deduplicates disk diagnostics and reports unlocated fai
     'console.error("[WARNING:" + process.argv[1] + ":1] deprecated construct")',
     'console.error("[INFO:" + process.argv[1] + ":1] compiler information")',
     'console.error("[DEBUG:" + process.argv[1] + ":1] compiler detail")',
+    'console.error("[WARNING] " + process.argv[1] + ":1:2: bracketed warning")',
     'console.error("[ERROR:" + process.argv[1] + "] file-level error [context:7]")',
     'console.error("[INFO:" + process.argv[3] + "] included file [context:8]")',
     'process.exitCode = 1',
   ].join(';'), '${file}', '${workspaceFolder}', peerPath];
-  assert.equal((await connection.sendRequest('moonbitThrift/runCompiler', { uri: first })).diagnostics, 6);
+  assert.equal((await connection.sendRequest('moonbitThrift/runCompiler', { uri: first })).diagnostics, 7);
   const native = published.filter((item) => item.uri === first).at(-1).diagnostics;
   assert.deepEqual(native.map(({ message, severity }) => [message, severity]), [
-    ['syntax error', 1], ['deprecated construct', 2], ['compiler information', 3], ['compiler detail', 4], ['file-level error [context:7]', 1],
+    ['syntax error', 1], ['deprecated construct', 2], ['compiler information', 3], ['compiler detail', 4],
+    ['bracketed warning', 2], ['file-level error [context:7]', 1],
   ]);
+  assert.deepEqual(native.find(({ message }) => message === 'bracketed warning').range.start, { line: 0, character: 1 });
   const peerUri = pathToFileURL(join(root, peerPath)).href;
   assert.equal(published.filter((item) => item.uri === peerUri).at(-1)?.diagnostics[0].message, 'included file [context:8]');
 
@@ -4082,34 +4092,43 @@ test('compiler results track transitive includes on disk outside the workspace',
     'workspace/root.thrift': 'include "middle.thrift"\nstruct Root {}',
     'outside/middle.thrift': 'include "dependency.thrift"',
     'outside/dependency.thrift': dependency,
+    'outside/report.txt': 'external file\n',
     'compiler.mjs': [
       'import { writeFileSync, existsSync } from "node:fs";',
-      'const [file, flags, started, release] = process.argv.slice(2);',
+      'const [file, flags, report, started, release] = process.argv.slice(2);',
       'if (started) {',
       '  writeFileSync(started, "");',
       '  while (!existsSync(release)) await new Promise(resolve => setTimeout(resolve, 20));',
       '}',
       'process.stderr.write(file + ":2:1: warning: compiler snapshot\\n");',
+      'process.stderr.write(report + ":1:1: warning: external diagnostic\\n");',
     ].join('\n'),
   });
   const source = pathToFileURL(join(root, 'workspace/root.thrift')).href;
   const dependencyPath = join(root, 'outside/dependency.thrift');
   const dependencyUri = pathToFileURL(dependencyPath).href;
-  let compiler = { path: process.execPath, arguments: [join(root, 'compiler.mjs'), '${file}', '--include-dir=' + join(root, 'outside')] };
+  const reportPath = join(root, 'outside/report.txt');
+  const reportUri = pathToFileURL(reportPath).href;
+  let compiler = { path: process.execPath, arguments: [join(root, 'compiler.mjs'), '${file}', '--include-dir=' + join(root, 'outside'), reportPath] };
   const { connection, published, nextDiagnostics } = await startServer(t, {
     rootUri: pathToFileURL(join(root, 'workspace')).href, capabilities: { workspace: { configuration: true } },
   }, ({ items }) => items.map(() => ({ compiler })));
   const run = () => connection.sendRequest('moonbitThrift/runCompiler', { uri: source });
   const hasCompilerDiagnostic = (item) => item.uri === source && item.diagnostics.some(({ source }) => source === 'thrift-compiler');
   const warned = nextDiagnostics(hasCompilerDiagnostic);
-  assert.equal((await run()).diagnostics, 1);
+  assert.equal((await run()).diagnostics, 2);
   await warned;
+  assert.deepEqual(published.find((item) => item.uri === reportUri).diagnostics.map(({ message }) => message), ['external diagnostic']);
+  const clearedReport = nextDiagnostics((item) => item.uri === reportUri && !item.diagnostics.length);
+  await writeFile(reportPath, 'changed externally\n');
+  await clearedReport;
+  assert.ok(hasCompilerDiagnostic(published.filter((item) => item.uri === source).at(-1)));
 
   await open(connection, dependencyUri, dependency);
   await connection.sendNotification('textDocument/didChange', {
     textDocument: { uri: dependencyUri, version: 2 }, contentChanges: [{ text: 'struct Unsaved {}' }],
   });
-  assert.equal((await run()).diagnostics, 1);
+  assert.equal((await run()).diagnostics, 2);
   const cleared = nextDiagnostics((item) => item.uri === source && !hasCompilerDiagnostic(item));
   await writeFile(dependencyPath, 'struct Saved {}');
   await cleared;
@@ -4502,7 +4521,12 @@ test('LSP decodes compiler escapes and validates UUID values including reference
     ['duplicate-map-key', '"a"'], ['duplicate-map-key', '"é"'], ['duplicate-map-key', '"\\xff"'],
     ['invalid-string-escape', '\\uD800'],
   ]);
+  const outline = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri: uri('fb.thrift') } });
+  assert.equal(outline[0].name, 'example.dev/api');
   assertTarget(await definition(connection, uri('fb.thrift'), fb, 'types.VALUE', 'types.'.length), uri('types.thrift'), 'const i32 VALUE = 1', 'VALUE');
+  const textDocument = { uri: uri('fb.thrift') };
+  await connection.sendNotification('textDocument/didChange', { textDocument: { ...textDocument, version: 2 }, contentChanges: [{ text: 'package ""' }] });
+  assert.equal((await connection.sendRequest('textDocument/documentSymbol', { textDocument }))[0].name, 'package');
   assert.deepEqual(await inspect('apache.thrift', apache), [
     ['invalid-uuid', 'BAD'], ['invalid-uuid', '"bad"'], ['invalid-string-escape', '\\u0061'], ['invalid-string-escape', '\\q'],
   ]);
