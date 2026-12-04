@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import type { Location } from 'vscode-languageserver/node';
 import {
   FileChangeType,
   LanguageClient,
@@ -70,8 +71,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('moonbitThrift.organizeIncludes', async () => {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.languageId !== 'thrift') return;
+    const version = editor.document.version;
     const edits = await client?.sendRequest<{ range: vscode.Range; newText: string }[]>('moonbitThrift/organizeIncludes', { uri: editor.document.uri.toString() });
-    if (!edits?.length) return;
+    if (!edits?.length || editor.document.isClosed || editor.document.version !== version) return;
     const workspaceEdit = new vscode.WorkspaceEdit();
     for (const edit of edits) workspaceEdit.replace(editor.document.uri, new vscode.Range(edit.range.start, edit.range.end), edit.newText);
     await vscode.workspace.applyEdit(workspaceEdit);
@@ -102,16 +104,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const editor = vscode.window.activeTextEditor;
     const range = editor && editor.document.getWordRangeAtPosition(editor.selection.active);
     if (!editor || !range) return;
-    const locations = await client?.sendRequest<vscode.Location[]>('moonbitThrift/generatedDefinition', {
+    const locations = await client?.sendRequest<Location[]>('moonbitThrift/generatedDefinition', {
       uri: editor.document.uri.toString(), name: editor.document.getText(range),
     });
     if (!locations?.length) {
       void vscode.window.showInformationMessage('No mapped Thrift declaration was found. Configure moonbitThrift.generatedSources.mappings for generated source roots.');
       return;
     }
-    let target = locations[0];
-    if (locations.length > 1) {
-      const picked = await vscode.window.showQuickPick(locations.map((location) => ({
+    const targets = locations.map((location) => {
+      const { start, end } = location.range;
+      return new vscode.Location(vscode.Uri.parse(location.uri), new vscode.Range(start.line, start.character, end.line, end.character));
+    });
+    let target = targets[0];
+    if (targets.length > 1) {
+      const picked = await vscode.window.showQuickPick(targets.map((location) => ({
         label: vscode.workspace.asRelativePath(location.uri), description: `${location.range.start.line + 1}:${location.range.start.character + 1}`, location,
       })), { placeHolder: 'Select a Thrift declaration' });
       if (!picked) return;

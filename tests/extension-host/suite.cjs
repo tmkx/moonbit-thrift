@@ -111,6 +111,15 @@ exports.run = async () => {
     await writeFile(join(directory, 'watched.thrift'), 'struct WatcherDiscovered {}');
     await waitUntil(async () => (await workspaceSymbols('WatcherDiscovered')).some((symbol) => symbol.name === 'WatcherDiscovered'),
       'VS Code did not refresh the workspace index after a disk file was added.');
+    const generatedUri = vscode.Uri.file(join(directory, 'Resp.java'));
+    await writeFile(generatedUri.fsPath, 'class Resp {}');
+    await vscode.workspace.getConfiguration('moonbitThrift', generatedUri).update('generatedSources.mappings',
+      [{ generatedRoot: directory, thriftRoot: directory }], vscode.ConfigurationTarget.Workspace);
+    const generated = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(generatedUri));
+    generated.selection = new vscode.Selection(0, 7, 0, 7);
+    await vscode.commands.executeCommand('moonbitThrift.goToThriftDefinition');
+    assert.equal(vscode.window.activeTextEditor.document.uri.toString(), targetUri.toString());
+    assert.ok(vscode.window.activeTextEditor.selection.active.isEqual(new vscode.Position(3, 7)));
     await mkdir(join(directory, 'nested'));
     const movedUri = vscode.Uri.file(join(directory, 'nested', 'definitions.thrift'));
     const move = new vscode.WorkspaceEdit();

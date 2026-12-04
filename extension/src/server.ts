@@ -57,6 +57,7 @@ const justOpened = new WeakSet<TextDocument>();
 const compilerOpenChecks = new WeakMap<TextDocument, Promise<void>>();
 interface CompilerTask {
   invalidatedTargets: Set<string>;
+  removedPrefixes: Set<string>;
   cancellation: CancellationTokenSource;
   parentSubscription?: { dispose(): void };
   configuration?: string;
@@ -396,7 +397,7 @@ async function runCompiler(resource: string, parent?: CancellationToken): Promis
   previousTask?.cancellation.cancel();
   const cancellation = new CancellationTokenSource();
   const parentSubscription = parent?.onCancellationRequested(() => cancellation.cancel());
-  const task: CompilerTask = { invalidatedTargets: new Set(), cancellation, parentSubscription };
+  const task: CompilerTask = { invalidatedTargets: new Set(), removedPrefixes: new Set(), cancellation, parentSubscription };
   compilerTasks.set(uri, task);
   const current = () => compilerTasks.get(uri) === task && !cancellation.token.isCancellationRequested;
   let files = 0;
@@ -423,13 +424,13 @@ async function runCompiler(resource: string, parent?: CancellationToken): Promis
     const entries = new Map<string, Diagnostic[]>();
     for (const [target, diagnostics] of result) {
       if (!current()) return { files, configured: true, cancelled: true };
-      if (task.invalidatedTargets.has(target)) continue;
+      if (compilerTargetInvalidated(task, target)) continue;
       const document = documents.get(openFiles.get(target) ?? target);
       if (document && !await matchesCompilerInput(document, target)) continue;
       mergeCompilerDiagnostics(entries, target, diagnostics);
     }
     if (!current()) return { files, configured: true, cancelled: true };
-    for (const target of task.invalidatedTargets) entries.delete(target);
+    for (const target of entries.keys()) if (compilerTargetInvalidated(task, target)) entries.delete(target);
     const previous = compilerRuns.get(uri);
     compilerRuns.set(uri, entries);
     compilerRunConfigurations.set(uri, task.configuration);
@@ -448,12 +449,22 @@ async function runCompiler(resource: string, parent?: CancellationToken): Promis
   }
 }
 
-function clearCompilerRun(uri: string): void {
+function compilerTargetInvalidated(task: CompilerTask, uri: string): boolean {
+  if (task.invalidatedTargets.has(uri)) return true;
+  for (const prefix of task.removedPrefixes) if (uri.startsWith(prefix)) return true;
+  return false;
+}
+
+function cancelCompilerTask(uri: string): void {
   const task = compilerTasks.get(uri);
   task?.cancellation.cancel();
   task?.cancellation.dispose();
   task?.parentSubscription?.dispose();
   compilerTasks.delete(uri);
+}
+
+function clearCompilerRun(uri: string): void {
+  cancelCompilerTask(uri);
   clearCompilerResult(uri);
 }
 
@@ -470,6 +481,37 @@ function clearCompilerTarget(uri: string): void {
   let changed = compilerDiagnostics.has(uri);
   for (const run of compilerRuns.values()) changed = run.delete(uri) || changed;
   if (changed) refreshCompilerDiagnostics(new Set([uri]));
+}
+
+function clearRemovedCompilerPaths(uri: string): void {
+  const prefix = uri.endsWith('/') ? uri : `${uri}/`;
+  const removed = (candidate: string) => candidate === uri || candidate.startsWith(prefix);
+  for (const [source, task] of compilerTasks) {
+    if (removed(source)) cancelCompilerTask(source);
+    else {
+      task.invalidatedTargets.add(uri);
+      task.removedPrefixes.add(prefix);
+    }
+  }
+  const affected = new Set<string>();
+  for (const [source, diagnostics] of compilerRuns) {
+    if (removed(source)) {
+      compilerRuns.delete(source);
+      compilerRunConfigurations.delete(source);
+      for (const target of diagnostics.keys()) affected.add(target);
+      continue;
+    }
+    for (const target of diagnostics.keys()) {
+      if (removed(target)) {
+        diagnostics.delete(target);
+        affected.add(target);
+      }
+    }
+  }
+  for (const uri of affected) {
+    if (removed(uri) && !openFiles.has(uri)) languageDiagnostics.delete(uri);
+  }
+  refreshCompilerDiagnostics(affected);
 }
 
 async function reconcileCompilerConfigurations(): Promise<void> {
@@ -520,14 +562,10 @@ connection.onDidChangeWatchedFiles(({ changes }) => {
   workspaceSymbols.changed(changes);
   let changedDirectory = false;
   for (const change of changes) {
+    if (change.type === FileChangeType.Deleted && change.uri.startsWith('file:')) clearRemovedCompilerPaths(documentKey(change.uri));
     if (!change.uri.startsWith('file:') || !isThriftFile(fileURLToPath(change.uri))) {
       changedDirectory = true;
       continue;
-    }
-    if (change.type === FileChangeType.Deleted) {
-      const uri = documentKey(change.uri);
-      clearCompilerRun(uri);
-      clearCompilerTarget(uri);
     }
     if (change.type === FileChangeType.Deleted && workspaceDiagnosticUris.delete(change.uri)) {
       clearPending(change.uri);
@@ -596,12 +634,14 @@ connection.onRequest('moonbitThrift/organizeIncludes', async ({ uri }: { uri: st
 });
 
 documents.onWillSaveWaitUntil(async ({ document }, cancellation) => {
+  const version = document.version;
   const enabled = supportsConfiguration
     ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift.organizeIncludes.onSave' }) === true
     : false;
-  if (!enabled || cancellation.isCancellationRequested) return [];
+  if (!enabled || !store.isCurrent(document, version, cancellation)) return [];
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
-  return organizeIncludes({ document, analysis: store.analyze(document) }, resolver, cancellation);
+  const edits = await organizeIncludes({ document, analysis: store.analyze(document) }, resolver, cancellation);
+  return store.isCurrent(document, version, cancellation) ? edits : [];
 });
 
 connection.onWorkspaceSymbol(({ query }, cancellation) => {

@@ -4,7 +4,7 @@ import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnosti
 import { isDeclarationName, type Span } from './core';
 import { documentEol, documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
 import { fieldKeyNameSpan, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
-import { redundantIncludeEdit } from './includes';
+import { canIdentifyUnusedIncludes, redundantIncludeEdit } from './includes';
 import { workspaceThriftFiles } from './workspace';
 
 function edit({ document }: DocumentAnalysis, span: Span, newText: string): TextEdit {
@@ -63,6 +63,10 @@ export async function quickFixes(
   const actions: CodeAction[] = [];
   const scope = resolver.scope(source);
   const { analysis, document } = scope;
+  const rpcThrows = analysis.symbols
+    .filter(({ kind }) => kind === 'service' || kind === 'interaction')
+    .flatMap(({ children }) => children.flatMap((method) => method.children))
+    .filter(({ kind }) => kind === 'throw');
   let files: Promise<string[]> | undefined;
   for (const diagnostic of selected) {
     if (cancellation.isCancellationRequested) return [];
@@ -70,13 +74,17 @@ export async function quickFixes(
     const start = document.offsetAt(diagnostic.range.start);
     const end = document.offsetAt(diagnostic.range.end);
     if (diagnostic.code === 'redundant-include' || diagnostic.code === 'unused-include') {
+      if (diagnostic.code === 'unused-include' && !canIdentifyUnusedIncludes(source)) continue;
       const removal = redundantIncludeEdit(source, { start, end });
       if (removal) actions.push({ title: diagnostic.code === 'unused-include' ? 'Remove unused include' : 'Remove redundant include', kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
         edit: { changes: { [document.uri]: [removal] } } });
       continue;
     }
     if (diagnostic.code === 'optional-rpc-parameter' || diagnostic.code === 'throws-field-qualifier') {
-      if (!analysis.diagnostics.some((item) => item.code === diagnostic.code && item.span.start === start && item.span.end === end)) continue;
+      const active = diagnostic.code === 'throws-field-qualifier'
+        ? rpcThrows.some(({ qualifier_span }) => qualifier_span?.start === start && qualifier_span.end === end)
+        : analysis.diagnostics.some((item) => item.code === diagnostic.code && item.span.start === start && item.span.end === end);
+      if (!active) continue;
       const text = document.getText();
       let removeEnd = end;
       while (text[removeEnd] === ' ' || text[removeEnd] === '\t') removeEnd++;
@@ -127,8 +135,7 @@ export async function quickFixes(
     if (!ref || ref.span.end !== end || diagnostic.code !== unresolvedCode || scope.find(ref.kind, ref.name)) continue;
     const createIn = ref.imported ? await resolver.importedScope(scope, ref) : scope;
     if (typeof createIn === 'string') continue;
-    const isThrow = analysis.symbols.some((symbol) => symbol.kind === 'service' && symbol.children.some((method) =>
-      method.children.some((field) => field.kind === 'throw' && field.type_span?.start === start)));
+    const isThrow = rpcThrows.some(({ type_span }) => type_span?.start === start);
     const isPerforms = analysis.symbols.some((symbol) => symbol.kind === 'service' &&
       symbol.children.some((child) => child.kind === 'performs' && child.type_span?.start === start));
     const declaration = ref.kind === 'service' ? 'service' : isPerforms ? 'interaction' : isThrow ? 'exception' : 'struct';

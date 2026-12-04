@@ -78,6 +78,7 @@ export interface ValueLiteral {
   fields?: { name: string; span: Span; assignment?: boolean }[] | null;
   non_field_keys?: Span[] | null;
   literal_keys?: { kind: 'string' | 'integer' | 'double' | 'boolean' | 'reference'; text: string; span: Span }[] | null;
+  elements?: { key?: Span | null; value: Span }[] | null;
 }
 
 export interface Analysis {

@@ -1,6 +1,6 @@
 import type { CancellationToken } from 'vscode-languageserver/node';
 import type { CoreDiagnostic, CoreReference, CoreSymbol, Span, ValueContext, ValueLiteral, ValueType } from './core';
-import type { SemanticDiagnostic } from './diagnostics';
+import type { SemanticDiagnostic, ThriftDialect } from './diagnostics';
 import { documentRange } from './documents';
 import { compatibleTypes, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference, type ScopedType } from './navigation';
 
@@ -111,6 +111,14 @@ interface ScopedContext {
 
 type ValueEntry = { span: Span; context: ValueContext } & ({ literal: ValueLiteral } | { reference: CoreReference });
 
+type ScalarInput = { kind: string; text: string; span: Span };
+
+interface ValueComparison {
+  active: Set<CoreSymbol>;
+  remaining: number;
+  intern(value: readonly (string | number)[]): number;
+}
+
 function checkEntry(
   entry: ValueEntry, expected: ScopedType, value?: ResolvedReference,
 ): CoreDiagnostic | undefined {
@@ -129,7 +137,11 @@ function hasSyntaxError(scope: ReferenceScope, range: Span): boolean {
 export class ValueDiagnostics {
   private readonly byScope = new Map<ReferenceScope, ValueEntry[]>();
 
-  constructor(private readonly resolver: ReferenceResolver, private readonly cancellation: CancellationToken) {}
+  constructor(
+    private readonly resolver: ReferenceResolver,
+    private readonly cancellation: CancellationToken,
+    private readonly dialect: ThriftDialect,
+  ) {}
 
   private entries(scope: ReferenceScope): ValueEntry[] {
     let entries = this.byScope.get(scope);
@@ -145,8 +157,22 @@ export class ValueDiagnostics {
     return entries;
   }
 
+  private entryAt(scope: ReferenceScope, span: Span): ValueEntry | undefined {
+    const entries = this.entries(scope);
+    let start = 0;
+    let end = entries.length;
+    while (start < end) {
+      const mid = (start + end) >>> 1;
+      if (entries[mid].span.start < span.start) start = mid + 1;
+      else end = mid;
+    }
+    for (let index = start; entries[index]?.span.start === span.start; index++) {
+      if (entries[index].span.end === span.end) return entries[index];
+    }
+  }
+
   private async scalar(
-    scope: ReferenceScope, key: { kind: string; text: string; span: Span }, active = new Set<CoreSymbol>(),
+    scope: ReferenceScope, key: ScalarInput, active = new Set<CoreSymbol>(),
   ): Promise<(Pick<ValueLiteral, 'kind' | 'text'> & { member?: ResolvedReference; declared?: ScopedType }) | undefined> {
     if (this.cancellation.isCancellationRequested) return;
     if (key.kind === 'boolean') return { kind: 'integer', text: key.text };
@@ -160,7 +186,7 @@ export class ValueDiagnostics {
       return { kind: 'integer', text: String(symbol.enum_value), member: resolved };
     }
     if (symbol.kind !== 'const' || !symbol.value_span || active.has(symbol) || active.size >= 128 || hasSyntaxError(resolved.scope, symbol.value_span)) return;
-    const entry = this.entries(resolved.scope).find(({ span }) => span.start === symbol.value_span?.start && span.end === symbol.value_span?.end);
+    const entry = this.entryAt(resolved.scope, symbol.value_span);
     const expected = await this.resolver.declaredType(resolved.scope, symbol);
     if (!entry || !expected || !checkable(expected.declaration?.symbol)) return;
     active.add(symbol);
@@ -180,41 +206,17 @@ export class ValueDiagnostics {
     if (!keys || keys.length < 2) return [];
     const expected = await this.resolver.expectedType(scope, { ...literal.context, path: [...literal.context.path, 'key'] });
     if (!expected) return [];
-    const enumKey = isEnum(expected.declaration?.symbol);
-    if (expected.declaration && !enumKey) return [];
-    const boolKey = !expected.declaration && expected.type.name === 'bool';
-    const doubleKey = !expected.declaration && expected.type.name === 'double';
-    const bits = enumKey ? enumBits : integerBits.get(expected.type.name);
-    if (!boolKey && !doubleKey && expected.type.name !== 'string' && expected.type.name !== 'binary' && bits === undefined) return [];
+    const target = expected.declaration?.symbol;
+    if (target ? !isEnum(target) : !integerBits.has(expected.type.name) &&
+        !['bool', 'double', 'string', 'binary'].includes(expected.type.name)) return [];
 
     const diagnostics: SemanticDiagnostic[] = [];
     const seen = new Map<string | bigint | number, Span>();
     for (const key of keys) {
       if (this.cancellation.isCancellationRequested) return [];
-      const scalar = await this.scalar(scope, key);
-      if (!scalar) continue;
-      if (scalar.declared && await compatibleTypes(this.resolver, expected, scalar.declared) === false) continue;
-      const { kind, text } = scalar;
+      const value = await this.scalarKey(scope, key, expected, literal.context);
+      if (value === undefined) continue;
       const { span } = key;
-      if (checkLiteral({ kind, text, span, context: literal.context }, expected.type, expected.declaration?.symbol)) continue;
-      if (scalar.member && checkEnumMember({ name: key.text, kind: 'value', span }, scalar.member, expected)) continue;
-      let value: string | bigint | number;
-      if (boolKey) {
-        const number = kind === 'integer' ? integerValue(text) : undefined;
-        if (number !== 0n && number !== 1n) continue;
-        value = number;
-      } else if (doubleKey) {
-        const number = doubleValue(kind, text);
-        if (number === undefined || !Number.isFinite(number)) continue;
-        value = number;
-      } else if (bits === undefined) {
-        if (kind !== 'string') continue;
-        value = text;
-      } else {
-        const number = kind === 'integer' ? integerValue(text) : undefined;
-        if (number === undefined || !fitsInteger(number, bits)) continue;
-        value = number;
-      }
       const first = seen.get(value);
       if (!first) {
         seen.set(value, span);
@@ -231,6 +233,147 @@ export class ValueDiagnostics {
     return diagnostics;
   }
 
+  private async scalarKey(scope: ReferenceScope, source: ScalarInput, expected: ScopedType, context: ValueContext) {
+    const scalar = await this.scalar(scope, source);
+    if (!scalar || (scalar.declared && await compatibleTypes(this.resolver, expected, scalar.declared) === false)) return;
+    const { kind, text } = scalar;
+    const { span } = source;
+    const { type, declaration } = expected;
+    if (checkLiteral({ kind, text, span, context }, type, declaration?.symbol)) return;
+    if (scalar.member && checkEnumMember({ name: source.text, kind: 'value', span }, scalar.member, expected)) return;
+    if (!declaration && type.name === 'bool') {
+      const value = kind === 'integer' ? integerValue(text) : undefined;
+      if (value === 0n || value === 1n) return value;
+    } else if (!declaration && type.name === 'double') {
+      const value = doubleValue(kind, text);
+      if (value !== undefined && Number.isFinite(value)) return value;
+    } else {
+      const bits = isEnum(declaration?.symbol) ? enumBits : integerBits.get(type.name);
+      if (bits === undefined) {
+        if (kind === 'string') return text;
+      } else {
+        const value = kind === 'integer' ? integerValue(text) : undefined;
+        if (value !== undefined && fitsInteger(value, bits)) return value;
+      }
+    }
+  }
+
+  private async valueIdentity(scope: ReferenceScope, span: Span, expected: ScopedType, comparison: ValueComparison): Promise<number | undefined> {
+    if (comparison.remaining-- <= 0 || this.cancellation.isCancellationRequested) return;
+    const entry = this.entryAt(scope, span);
+    if (!entry) return;
+    const { type, declaration } = expected;
+    const record = declaration?.symbol;
+    if (!isRecord(record) && !type.args.length && type.name !== 'slist') {
+      const source = 'literal' in entry ? entry.literal : { kind: 'reference', text: entry.reference.name, span };
+      const value = await this.scalarKey(scope, source, expected, entry.context);
+      if (value !== undefined) return comparison.intern([typeof value, String(value)]);
+      return;
+    }
+    if ('reference' in entry) {
+      const resolved = await this.resolver.resolve(scope, entry.reference);
+      if (typeof resolved === 'string') return;
+      const { symbol } = resolved;
+      const initializer = symbol.value_span;
+      if (symbol.kind !== 'const' || !initializer || comparison.active.has(symbol) || comparison.active.size >= 128 ||
+          hasSyntaxError(resolved.scope, initializer)) return;
+      const actual = await this.resolver.declaredType(resolved.scope, symbol);
+      if (!actual || await compatibleTypes(this.resolver, expected, actual) !== true) return;
+      comparison.active.add(symbol);
+      try {
+        return await this.valueIdentity(resolved.scope, initializer, expected, comparison);
+      } finally {
+        comparison.active.delete(symbol);
+      }
+    }
+
+    const literal = entry.literal;
+    if (!literal.elements || checkLiteral(literal, type, record)) return;
+    const parts: (string | number)[] = [isRecord(record) ? 'record' : type.name];
+    const elementType = type.name === 'slist' ? { name: 'string', args: [] } : type.args[0];
+    const first = elementType && await this.resolver.resolveType(expected.scope, elementType);
+    const second = type.args[1] && await this.resolver.resolveType(expected.scope, type.args[1]);
+    const fields = new Map(literal.fields?.map((field) => [field.span.start, field.name]));
+    for (const { key, value } of literal.elements) {
+      let valueType = first;
+      if (isRecord(record)) {
+        const field = key && fields.get(key.start);
+        const declaration = record.children.find(({ name }) => name === field);
+        if (!declaration || !declaration.declared_type) return;
+        parts.push(declaration.name);
+        valueType = await this.resolver.resolveType(expected.scope, declaration.declared_type);
+      } else if (key) {
+        if (!first || !second) return;
+        const keyID = await this.valueIdentity(scope, key, first, comparison);
+        if (keyID === undefined) return;
+        parts.push(keyID);
+        valueType = second;
+      }
+      if (!valueType) return;
+      const identity = await this.valueIdentity(scope, value, valueType, comparison);
+      if (identity === undefined) return;
+      parts.push(identity);
+    }
+    return comparison.intern(parts);
+  }
+
+  private async collectionDuplicates(scope: ReferenceScope, literal: ValueLiteral, expected: ScopedType): Promise<SemanticDiagnostic[]> {
+    const elements = literal.elements;
+    if (!elements || elements.length < 2) return [];
+    const { type } = expected;
+    const map = type.name === 'map';
+    const keyType = await this.resolver.resolveType(expected.scope, type.args[0]);
+    const valueType = map ? await this.resolver.resolveType(expected.scope, type.args[1]) : undefined;
+    if (!keyType || (map && !valueType)) return [];
+
+    // Intern child identities so nested values can be compared without expanding
+    // their representation at every level, especially across shared constants.
+    const identities = new Map<string, number>();
+    const identity = (span: Span, type: ScopedType) => this.valueIdentity(scope, span, type, {
+      active: new Set(),
+      remaining: 4096,
+      intern(parts) {
+        const key = JSON.stringify(parts);
+        const found = identities.get(key);
+        if (found !== undefined) return found;
+        const id = identities.size;
+        identities.set(key, id);
+        return id;
+      },
+    });
+    const diagnostics: SemanticDiagnostic[] = [];
+    const seen = new Map<number, { span: Span; value: Span }>();
+    for (const element of elements) {
+      if (this.cancellation.isCancellationRequested) return [];
+      const span = element.key ?? element.value;
+      const id = await identity(span, keyType);
+      if (id === undefined) continue;
+      const first = seen.get(id);
+      if (!first) {
+        seen.set(id, { span, value: element.value });
+        continue;
+      }
+      let severity: 'warning' | undefined = 'warning';
+      if (valueType) {
+        const original = await identity(first.value, valueType);
+        const repeated = await identity(element.value, valueType);
+        if (original === undefined || repeated === undefined) continue;
+        if (original !== repeated) severity = undefined;
+      }
+      diagnostics.push({
+        code: map ? 'duplicate-map-key' : 'duplicate-set-element',
+        message: map ? 'Duplicate map key.' : 'Duplicate set element.',
+        severity,
+        span,
+        relatedInformation: [{
+          location: { uri: scope.document.uri, range: documentRange(scope.document, first.span) },
+          message: map ? 'First use of this key.' : 'First use of this element.',
+        }],
+      });
+    }
+    return diagnostics;
+  }
+
   async literal(scope: ReferenceScope, literal: ValueLiteral): Promise<SemanticDiagnostic[]> {
     if (hasSyntaxError(scope, literal.span)) return [];
     const expected = await this.resolver.expectedType(scope, literal.context);
@@ -238,7 +381,12 @@ export class ValueDiagnostics {
     const record = expected.declaration?.symbol;
     const diagnostic = checkLiteral(literal, expected.type, record);
     if (diagnostic) return [diagnostic];
-    if (!record && expected.type.name === 'map' && literal.kind === 'map') return this.mapKeys(scope, literal);
+    if (!record && expected.type.name === 'map' && literal.kind === 'map') {
+      return this.dialect === 'fbthrift' ? this.collectionDuplicates(scope, literal, expected) : this.mapKeys(scope, literal);
+    }
+    if (!record && expected.type.name === 'set' && literal.kind === 'list' && this.dialect === 'fbthrift') {
+      return this.collectionDuplicates(scope, literal, expected);
+    }
     if (!isRecord(record) || !literal.fields) return [];
     const known = new Set(record.children.map((field) => field.name));
     const seen = new Set<string>();
@@ -316,7 +464,7 @@ export class ValueDiagnostics {
       }
       let verifiedScalar = false;
       if (actual && !expected.type.args.length && !isRecord(expected.declaration?.symbol)) {
-        const entry = this.entries(value.scope).find(({ span }) => span.start === value.symbol.value_span?.start && span.end === value.symbol.value_span?.end);
+        const entry = this.entryAt(value.scope, value.symbol.value_span);
         if (entry) {
           const source = 'literal' in entry ? entry.literal : { kind: 'reference', text: entry.reference.name, span: entry.span };
           verifiedScalar = !!await this.scalar(value.scope, source);

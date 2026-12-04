@@ -6,8 +6,6 @@ import { ReferenceSearch } from './references';
 import { workspaceThriftFiles } from './workspace';
 import type { WorkspaceSymbols } from './workspace-symbols';
 
-interface ServiceData { uri: string; offset: number }
-
 export class ServiceHierarchy {
   constructor(
     private readonly store: DocumentStore,
@@ -22,15 +20,14 @@ export class ServiceHierarchy {
     return {
       name: symbol.name, kind: SymbolKind.Interface, uri: scope.document.uri,
       range: documentRange(scope.document, symbol.span), selectionRange: documentRange(scope.document, symbol.selection),
-      data: { uri: scope.document.uri, offset: symbol.selection.start } satisfies ServiceData,
     };
   }
 
   private async target(item: TypeHierarchyItem): Promise<{ scope: ReferenceScope; symbol: CoreSymbol } | undefined> {
-    const data = item.data as ServiceData | undefined;
-    const scope = data ? await this.resolver.load(data.uri) : undefined;
-    const symbol = scope?.analysis.symbols.find((candidate) => candidate.kind === 'service' && candidate.selection.start === data?.offset);
-    if (scope && symbol) return { scope, symbol };
+    const scope = await this.resolver.load(item.uri);
+    if (!scope) return;
+    const [symbol, duplicate] = scope.analysis.symbols.filter((candidate) => candidate.kind === 'service' && candidate.name === item.name);
+    if (symbol && !duplicate) return { scope, symbol };
   }
 
   async prepare(source: DocumentAnalysis, position: Position): Promise<TypeHierarchyItem[]> {

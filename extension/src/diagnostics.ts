@@ -7,6 +7,7 @@ import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedRef
 import { declarationCycles } from './declaration-cycles';
 import { ValueDiagnostics } from './value-diagnostics';
 import { annotationTarget } from './metadata';
+import { canIdentifyUnusedIncludes } from './includes';
 
 export interface SemanticDiagnostic extends CoreDiagnostic {
   relatedInformation?: DiagnosticRelatedInformation[];
@@ -77,12 +78,12 @@ async function annotationScopeInfo(
       const name = declaration.symbol.name as AnnotationScope | 'Transitive';
       const packageSymbol = declaration.scope.analysis.symbols.find((symbol) => symbol.kind === 'package');
       const packageName = packageSymbol?.name.replace(/^(?:"|')|(?:"|')$/g, '');
-      if (dialect === 'fbthrift' && packageName !== 'facebook.com/thrift/annotation') continue;
-      if (name === 'Transitive') {
+      const scopeMarker = dialect !== 'fbthrift' || packageName === 'facebook.com/thrift/annotation';
+      if (scopeMarker && name === 'Transitive') {
         transitive = true;
         continue;
       }
-      if (Object.values(annotationTargetScopes).includes(name as AnnotationScope) || name === 'Program') {
+      if (scopeMarker && (Object.values(annotationTargetScopes).includes(name as AnnotationScope) || name === 'Program')) {
         scopes.add(name as AnnotationScope);
         continue;
       }
@@ -384,7 +385,7 @@ export async function validateReferences(
   dialect: ThriftDialect = 'compatible',
 ): Promise<SemanticDiagnostic[]> {
   const root = resolver.scope(source);
-  const values = new ValueDiagnostics(resolver, cancellation);
+  const values = new ValueDiagnostics(resolver, cancellation, dialect);
   const diagnostics: SemanticDiagnostic[] = [];
   const annotationApplications = new Map<CoreSymbol, Set<string>>();
   const resolvedIncludes = new Set<string>();
@@ -500,10 +501,12 @@ export async function validateReferences(
     }
   }
   const usedIncludes = new Set(root.analysis.references.map((reference) => reference.imported?.path).filter((path): path is string => !!path));
-  for (const entry of root.analysis.includes) {
-    const group = root.includesByPrefix.get(entry.prefix);
-    if (group?.size !== 1 || !resolvedIncludes.has(entry.path) || redundantIncludes.has(entry.span.start) || usedIncludes.has(entry.path)) continue;
-    diagnostics.push({ code: 'unused-include', message: `Include '${entry.path}' is not used.`, span: entry.span, severity: 'warning' });
+  if (canIdentifyUnusedIncludes(source)) {
+    for (const entry of root.analysis.includes) {
+      const group = root.includesByPrefix.get(entry.prefix);
+      if (group?.size !== 1 || !resolvedIncludes.has(entry.path) || redundantIncludes.has(entry.span.start) || usedIncludes.has(entry.path)) continue;
+      diagnostics.push({ code: 'unused-include', message: `Include '${entry.path}' is not used.`, span: entry.span, severity: 'warning' });
+    }
   }
   for (const literal of root.analysis.value_literals) {
     if (cancellation.isCancellationRequested) return [];

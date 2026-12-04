@@ -69,6 +69,7 @@ fn Parser::value_literal(
   fields~ : Array[ValueField]? = None,
   non_field_keys~ : Array[Span]? = None,
   literal_keys~ : Array[LiteralKey]? = None,
+  elements~ : Array[LiteralElement]? = None,
 ) -> Unit {
   if context is Some(context) {
     self.value_literals.push({
@@ -79,6 +80,7 @@ fn Parser::value_literal(
       fields,
       non_field_keys,
       literal_keys,
+      elements,
     })
   }
 }
@@ -131,12 +133,17 @@ fn Parser::const_value(
   }
   if self.take("[") {
     let item = value_child(expected, "item")
+    let elements : Array[LiteralElement] = []
     while !self.eof() &&
           !self.at("]") &&
           !self.at("}") &&
           !is_definition(self.current().text) {
       let before = self.cursor
+      let start = self.current().span.start
       self.const_value(depth + 1, structured~, expected=item, bind~)
+      if self.cursor > before {
+        elements.push({ key: None, value: { start, end: self.last_end, }, })
+      }
       self.separator()
       if self.cursor == before {
         ignore(self.bump())
@@ -146,7 +153,7 @@ fn Parser::const_value(
       self.complete(Value(item))
     }
     if self.expect("]") {
-      self.value_literal(expected, "list", start)
+      self.value_literal(expected, "list", start, elements=Some(elements))
     }
   } else if self.take("{") {
     let key = value_child(expected, "key")
@@ -156,6 +163,7 @@ fn Parser::const_value(
     let fields : Array[ValueField] = []
     let non_field_keys : Array[Span] = []
     let literal_keys : Array[LiteralKey] = []
+    let elements : Array[LiteralElement] = []
     while !self.eof() &&
           !self.at("}") &&
           (
@@ -164,6 +172,7 @@ fn Parser::const_value(
           ) {
       let before = self.cursor
       let token = self.current()
+      let mut key_span = token.span
       let field = if structured && self.structured_key() {
         let field = value_field(self.bump(), assignment=Some(true))
         ignore(self.bump())
@@ -178,6 +187,7 @@ fn Parser::const_value(
           None
         }
         let key_end = self.last_end
+        key_span = { start: token.span.start, end: key_end, }
         if self.expect(":") {
           if token.kind == Quoted && field is Some(key) {
             literal_keys.push({
@@ -232,7 +242,15 @@ fn Parser::const_value(
       } else {
         value
       }
+      let start = self.current().span.start
+      let before_value = self.cursor
       self.const_value(depth + 1, structured~, expected=value, bind~)
+      if self.cursor > before_value {
+        elements.push({
+          key: Some(key_span),
+          value: { start, end: self.last_end, },
+        })
+      }
       self.separator()
       if self.cursor == before {
         ignore(self.bump())
@@ -253,6 +271,7 @@ fn Parser::const_value(
         start,
         fields=Some(fields),
         non_field_keys=invalid,
+        elements=Some(elements),
         literal_keys=if literal_keys.is_empty() {
           None
         } else {

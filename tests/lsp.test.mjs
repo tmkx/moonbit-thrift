@@ -2121,6 +2121,15 @@ test('LSP finds direct and indirect service implementations by resolved inherita
     textDocument: { uri, version: 2 }, contentChanges: [{ text: api.replace(' extends base.Base', '') }],
   });
   assert.deepEqual(await implementations(baseUri, base, 'Base'), []);
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri, version: 3 }, contentChanges: [{ text: '// Insert a header\n' + api }],
+  });
+  assert.deepEqual((await connection.sendRequest('typeHierarchy/supertypes', { item: directItem }))
+    .map(({ name, uri }) => [name, uri]), [['Base', baseUri]]);
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri, version: 4 }, contentChanges: [{ text: api.replace('service Direct extends base.Base', 'service Intruder extends different.Base') }],
+  });
+  assert.deepEqual(await connection.sendRequest('typeHierarchy/supertypes', { item: directItem }), []);
 });
 
 test('LSP reports service inheritance cycles at extends references and refreshes transitive edits', { timeout: 15000 }, async (t) => {
@@ -2597,7 +2606,8 @@ test('LSP diagnoses and organizes redundant includes conservatively', { timeout:
   const source = 'include "z.thrift"\ninclude "./z.thrift"\ninclude "a.thrift"\nstruct Use { 1: z.Z value }\n';
   const root = await fixture(t, { 'api.thrift': source, 'z.thrift': 'struct Z {}', 'a.thrift': 'struct A {}' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
-  const { connection, diagnostics } = await startServer(t);
+  const { connection, diagnostics } = await startServer(t, { capabilities: { workspace: { configuration: true } } },
+    ({ items }) => items.map(({ section }) => section === 'moonbitThrift.organizeIncludes.onSave' ? true : {}));
   await open(connection, uri, source);
   const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
   assert.deepEqual(found.map(({ code }) => code), ['redundant-include', 'unused-include']);
@@ -2610,6 +2620,25 @@ test('LSP diagnoses and organizes redundant includes conservatively', { timeout:
   const edits = await connection.sendRequest('moonbitThrift/organizeIncludes', { uri });
   assert.equal(TextDocument.applyEdits(document, edits),
     'include "z.thrift"\nstruct Use { 1: z.Z value }\n');
+  const preserve = [
+    'include "a.thrift" // The "default" import.',
+    '// Keep the following import.',
+    'include "z.thrift"',
+    'struct Other {}',
+  ].join('\n');
+  const organize = () => connection.sendRequest('moonbitThrift/organizeIncludes', { uri });
+  const organizeOnSave = () => connection.sendRequest('textDocument/willSaveWaitUntil', { textDocument: { uri }, reason: 1 });
+  for (const [index, text] of [preserve, 'include "z.thrift"\nstruct Use { 1: z. }'].entries()) {
+    const version = index + 2;
+    await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version }, contentChanges: [{ text }] });
+    assert.deepEqual(await organize(), []);
+    assert.deepEqual(await organizeOnSave(), []);
+    if (index === 1) {
+      const report = await diagnostics((item) => item.uri === uri && item.version === version);
+      assert.ok(report.diagnostics.some(({ code }) => code === 'expected-identifier'));
+      assert.ok(!report.diagnostics.some(({ code }) => code === 'unused-include'));
+    }
+  }
 });
 
 test('LSP includes and imported req/resp resolve unopened files with spaces and UTF-16 ranges', { timeout: 15000 }, async (t) => {
@@ -2850,12 +2879,27 @@ test('LSP applies strict fbthrift diagnostics without changing the compatible de
   const uri = 'untitled:dialect-fbthrift';
   const strict = await startServer(t, { capabilities: { workspace: { configuration: true } } },
     ({ items }) => items.map(() => ({ dialect: 'fbthrift' })));
-  await open(strict.connection, uri, source);
-  const codes = (await strict.diagnostics((item) => item.uri === uri)).diagnostics.map(({ code }) => code);
+  const strictSource = source.replace('Chat nested()', 'Chat nested(); void run() throws (1: Missing cause)');
+  await open(strict.connection, uri, strictSource);
+  const found = (await strict.diagnostics((item) => item.uri === uri)).diagnostics;
+  const codes = found.map(({ code }) => code);
   for (const code of ['invalid-field-id', 'reserved-field-id', 'missing-field-id', 'exception-return-type',
     'nested-interaction-return', 'performs-in-interaction', 'invalid-streaming-order', 'invalid-sink-final-response', 'throws-field-qualifier']) {
     assert.ok(codes.includes(code), `Missing ${code}: ${codes.join(', ')}`);
   }
+  const fixesFor = (code) => {
+    const diagnostic = found.find((item) => item.code === code);
+    return strict.connection.sendRequest('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic], only: ['quickfix'] },
+    });
+  };
+  const document = TextDocument.create(uri, 'thrift', 1, strictSource);
+  const [qualifier] = await fixesFor('throws-field-qualifier');
+  assert.equal(qualifier.title, 'Remove field qualifier');
+  assert.ok(TextDocument.applyEdits(document, qualifier.edit.changes[uri]).includes('throws (1: Failure issue)'));
+  const [exception] = await fixesFor('unresolved-type');
+  assert.equal(exception.title, "Create exception 'Missing'");
+  assert.ok(TextDocument.applyEdits(document, exception.edit.changes[uri]).includes('exception Missing {}'));
 });
 
 test('LSP validates canonical annotation scopes and propagates deprecated metadata', { timeout: 15000 }, async (t) => {
@@ -2863,11 +2907,14 @@ test('LSP validates canonical annotation scopes and propagates deprecated metada
     'package "facebook.com/thrift/annotation"',
     'struct Struct {}',
     'struct Deprecated {}',
+    'struct Transitive {}',
   ].join('\n');
   const annotations = [
     'package "example.dev/annotations"',
     'include "scope.thrift"',
     '@scope.Struct struct StructOnly {}',
+    '@scope.Struct @scope.Transitive struct Usage {}',
+    '@Usage struct Composed {}',
     'struct NoScope {}',
     '@scope.Deprecated @scope.Struct struct Old {}',
   ].join('\n');
@@ -2875,6 +2922,8 @@ test('LSP validates canonical annotation scopes and propagates deprecated metada
     'include "annotations.thrift"',
     '@annotations.StructOnly @annotations.StructOnly struct Duplicate {}',
     '@annotations.NoScope struct MissingScope {}',
+    '@annotations.Composed struct Valid {}',
+    'struct Invalid { @annotations.Composed 1: i32 field }',
     'struct Use { 1: annotations.Old old }',
     'struct Legacy {} (deprecated)',
   ].join('\n');
@@ -2889,6 +2938,8 @@ test('LSP validates canonical annotation scopes and propagates deprecated metada
   const found = (await diagnostics((item) => item.uri === uri)).diagnostics;
   assert.ok(found.some(({ code }) => code === 'duplicate-annotation'));
   assert.ok(found.some(({ code, severity }) => code === 'missing-annotation-scope' && severity === 2));
+  assert.deepEqual(found.filter(({ message }) => message.includes('annotations.Composed')).map(({ code }) => code),
+    ['invalid-annotation-scope']);
   const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
   assert.deepEqual(symbols.find(({ name }) => name === 'Legacy').tags, [1]);
   const semantic = await connection.sendRequest('textDocument/semanticTokens/full', { textDocument: { uri } });
@@ -3088,6 +3139,95 @@ test('compiler workspace deduplicates disk diagnostics and reports unlocated fai
   assert.equal((await running).cancelled, true);
   await diagnostics((item) => item.uri === first && item.version === 2);
   assert.ok(!published.some((item) => item.uri === first && item.diagnostics.some(({ message }) => message === 'old saved version')));
+});
+
+test('compiler diagnostics follow directory deletion across independent runs', { timeout: 15000 }, async (t) => {
+  const root = await fixture(t, {
+    'source dir/model.thrift': 'struct Model {}',
+    'source dir copy/keep.thrift': 'struct Keep {}',
+  });
+  const folder = join(root, 'source dir');
+  const removed = join(folder, 'model.thrift');
+  const kept = join(root, 'source dir copy/keep.thrift');
+  const removedUri = pathToFileURL(removed).href;
+  const keptUri = pathToFileURL(kept).href;
+  const script = [
+    'const [file, removed, kept, mode, marker, release] = process.argv.slice(1);',
+    'const warn = (uri, text) => process.stderr.write(uri + ":1:1: warning: " + text + "\\n");',
+    'if (mode === "late") {',
+    '  const fs = require("node:fs");',
+    '  fs.writeFileSync(marker, "");',
+    '  const timer = setInterval(() => {',
+    '    if (!fs.existsSync(release)) return;',
+    '    clearInterval(timer);',
+    '    warn(removed, "late removed target");',
+    '  }, 20);',
+    '} else {',
+    '  warn(removed, file === removed ? "removed source" : "removed target");',
+    '  warn(kept, file === removed ? "from removed source" : "keep");',
+    '}',
+  ].join('\n');
+  let compiler = { path: process.execPath, arguments: ['-e', script, '${file}', removed, kept] };
+  const { connection, nextDiagnostics, published } = await startServer(t, {
+    rootUri: pathToFileURL(root).href,
+    capabilities: { workspace: { configuration: true } },
+  }, ({ items }) => items.map(() => ({ compiler })));
+  await connection.sendRequest('moonbitThrift/validateWorkspaceWithCompiler', {});
+  const messages = (uri) => published.filter((item) => item.uri === uri).at(-1)?.diagnostics.map(({ message }) => message).sort();
+  assert.deepEqual(messages(removedUri), ['removed source', 'removed target']);
+  assert.deepEqual(messages(keptUri), ['from removed source', 'keep']);
+
+  const release = join(root, 'release');
+  compiler = { ...compiler, arguments: [...compiler.arguments, 'late', join(root, 'started'), release] };
+  const watcher = watch(root, { persistent: false });
+  t.after(() => watcher.close());
+  const started = once(watcher, 'change');
+  const running = connection.sendRequest('moonbitThrift/runCompiler', { uri: keptUri });
+  assert.equal((await started)[1], 'started');
+  const cleared = nextDiagnostics((item) => item.uri === removedUri && item.diagnostics.length === 0);
+  const retained = nextDiagnostics((item) => item.uri === keptUri && item.diagnostics.some(({ message }) => message === 'keep') && item.diagnostics.length === 1);
+  const moved = join(root, 'moved');
+  await rename(folder, moved);
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [
+    { uri: pathToFileURL(folder).href, type: 3 }, { uri: pathToFileURL(moved).href, type: 1 },
+  ] });
+  await Promise.all([cleared, retained]);
+  await writeFile(release, '');
+  assert.equal((await running).diagnostics, 0);
+  assert.deepEqual(messages(removedUri), []);
+});
+
+test('fbthrift compares typed set members and map values before assigning duplicate severity', { timeout: 15000 }, async (t) => {
+  const shared = 'package "example.dev/shared"\nconst i32 NUMBER = 1\nconst list<i32> VALUES = [NUMBER, 2]';
+  const source = [
+    'package "example.dev/api"',
+    'include "shared.thrift"',
+    'typedef set<i32> Numbers',
+    'const Numbers DUPLICATE_SET = [shared.NUMBER, 0x1, 2]',
+    'const set<list<i32>> NESTED_SET = [shared.VALUES, [1, 2], [2, 1]]',
+    'const map<i32, list<i32>> DUPLICATE_KEYS = {1: shared.VALUES, 0x1: [1, 2], +1: [2, 1]}',
+    'struct Value { 1: i32 field }',
+    'const map<string, Value> RECORDS = {"key": {field: 1}, \'key\': {"field": 1}, "key": {field: 2}}',
+    'const list<i32> NOT_A_SET = [1, 1]',
+  ].join('\n');
+  const root = await fixture(t, { 'api.thrift': source, 'shared.thrift': shared });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection, diagnostics } = await startServer(t, {
+    capabilities: { workspace: { configuration: true }, textDocument: { publishDiagnostics: { relatedInformation: true } } },
+  }, ({ items }) => items.map(() => ({ dialect: 'fbthrift' })));
+  await open(connection, uri, source);
+  const document = TextDocument.create(uri, 'thrift', 1, source);
+  const { diagnostics: found } = await diagnostics((item) => item.uri === uri && item.version === 1);
+  assert.deepEqual(found.map(({ code, severity, range, relatedInformation }) => [
+    code, severity, document.getText(range), document.getText(relatedInformation?.[0]?.location.range),
+  ]), [
+    ['duplicate-set-element', 2, '0x1', 'shared.NUMBER'],
+    ['duplicate-set-element', 2, '[1, 2]', 'shared.VALUES'],
+    ['duplicate-map-key', 2, '0x1', '1'],
+    ['duplicate-map-key', 1, '+1', '1'],
+    ['duplicate-map-key', 2, "'key'", '"key"'],
+    ['duplicate-map-key', 1, '"key"', '"key"'],
+  ]);
 });
 
 test('dialect profiles validate packages, field policies, enum qualification, and thriftgo namespaces', { timeout: 15000 }, async (t) => {
