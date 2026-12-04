@@ -32,7 +32,7 @@ function plainIncludeLine(source: DocumentAnalysis, span: Span) {
   const quote = /^[ \t]*include[ \t]+(["'])$/.exec(before)?.[1];
   if (!quote || !after.startsWith(quote) || !/^[ \t]*;?[ \t]*(?:\r\n|\r|\n)?$/.test(after.slice(1))) return;
   const symbol = analysis.symbols.find((item) => item.kind === 'include' && item.selection.start === span.start - 1);
-  if (!symbol || symbol.documentation || document.positionAt(span.end).line !== line) return;
+  if (!symbol || symbol.documentation || symbol.span.start < document.offsetAt(start) || document.positionAt(span.end).line !== line) return;
   return { line, range: { start, end }, text: document.getText({ start, end }) };
 }
 
@@ -99,6 +99,7 @@ export function redundantIncludeEdit(source: DocumentAnalysis, span: Span): Text
   const line = plainIncludeLine(source, span);
   if (line) return { range: line.range, newText: '' };
   const symbol = analysis.symbols.find((item) => item.kind === 'include' && item.selection.start <= span.start && item.selection.end >= span.end);
-  if (!symbol || symbol.documentation || analysis.comments.some(({ span }) => span.start < symbol.span.end && span.end > symbol.span.start)) return;
+  if (!symbol || symbol.documentation || document.getText()[symbol.span.start] === '@' ||
+      analysis.comments.some(({ span }) => span.start < symbol.span.end && span.end > symbol.span.start)) return;
   return { range: documentRange(document, symbol.span), newText: '' };
 }

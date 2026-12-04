@@ -214,6 +214,15 @@ test "incomplete container preserves subsequent fields" {
   assert_true(result.diagnostics.length() > 0)
   assert_eq(result.symbols[0].children.length(), 1)
   assert_eq(result.symbols[0].children[0].name, "good")
+  let default_value = analyze(
+    "struct X { 1: list<i32> broken = [1,\n+2: string good\n}",
+  )
+  assert_true(
+    default_value.diagnostics.any(fn(item) { item.message == "Expected ']'." }),
+  )
+  assert_eq(default_value.symbols[0].children.map(fn(field) { field.name }), [
+    "broken", "good",
+  ])
 }
 
 ///|
@@ -222,6 +231,16 @@ test "incomplete service preserves subsequent declarations" {
   assert_true(result.diagnostics.length() > 0)
   assert_eq(result.symbols[0].name, "Api")
   assert_eq(result.symbols[1].name, "Next")
+  let defaults =
+    #|service Api {
+    #|  void fromList(1: list<i32> items = [1)
+    #|  void fromMap(1: map<i32, i32> items = {1: 2)
+    #|  void fromRecord(1: Box item = Box {id = 1)
+    #|  void next()
+    #|}
+  assert_eq(analyze(defaults).symbols[0].children.map(fn(rpc) { rpc.name }), [
+    "fromList", "fromMap", "fromRecord", "next",
+  ])
 }
 
 ///|

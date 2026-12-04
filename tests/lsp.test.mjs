@@ -3070,6 +3070,13 @@ test('LSP diagnoses and organizes redundant includes conservatively', { timeout:
     assert.equal(TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 5, shadowed), await organizeIncludes()),
       shadowed.slice(shadowed.indexOf('\n') + 1));
   }
+  const annotated = '@Keep\ninclude "a.thrift"\nstruct Keep {}';
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 6 }, contentChanges: [{ text: annotated }] });
+  const report = await diagnostics((item) => item.uri === uri && item.version === 6);
+  assert.deepEqual(report.diagnostics.map(({ code }) => code), ['unused-include']);
+  assert.deepEqual(await organize(), []);
+  assert.deepEqual(await organizeOnSave(), []);
+  assert.deepEqual(await fixes(report.diagnostics), []);
 });
 
 test('LSP includes and imported req/resp resolve unopened files with spaces and UTF-16 ranges', { timeout: 15000 }, async (t) => {
@@ -3574,7 +3581,7 @@ test('LSP refreshes unopened diagnostics for directory changes only when needed'
   const blocked = Promise.withResolvers();
   const release = Promise.withResolvers();
   let pause = false;
-  const { connection, diagnostics, published } = await startServer(t, {
+  const { connection, diagnostics, published, nextDiagnostics } = await startServer(t, {
     workspaceFolders: [first], capabilities: { workspace: { configuration: true, workspaceFolders: true } },
   }, async ({ items }) => {
     if (pause && items.some(({ scopeUri }) => scopeUri === bad)) {
@@ -3599,7 +3606,7 @@ test('LSP refreshes unopened diagnostics for directory changes only when needed'
   assert.deepEqual(await running, { files: 0, diagnostics: 0, cancelled: true });
   assert.deepEqual(published.filter(({ uri }) => uri === bad).map(({ diagnostics }) => diagnostics.map(({ code }) => code)),
     [['unresolved-type'], []]);
-  const directory = join(root, 'second/new');
+  const directory = join(root, 'second/new.thrift');
   await mkdir(directory);
   const added = pathToFileURL(join(directory, 'bad.thrift')).href;
   await writeFile(join(directory, 'bad.thrift'), 'struct Added { 1: Missing value }');
@@ -3612,6 +3619,11 @@ test('LSP refreshes unopened diagnostics for directory changes only when needed'
   await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: pathToFileURL(generated).href, type: 1 }] });
   await new Promise((resolve) => setTimeout(resolve, 230));
   assert.equal(published.length, count);
+  const clearedOnDelete = nextDiagnostics((item) => item.uri === added && item.diagnostics.length === 0);
+  await rm(directory, { recursive: true });
+  await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: pathToFileURL(directory).href, type: 3 }] });
+  await clearedOnDelete;
+  assert.ok(!published.some((item) => item.uri === pathToFileURL(directory).href));
 });
 
 test('LSP discards a workspace diagnostic task superseded by a disk change', { timeout: 15000 }, async (t) => {

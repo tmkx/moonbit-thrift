@@ -835,36 +835,38 @@ function refreshCompilerDiagnostics(uris: ReadonlySet<string>): void {
 
 connection.onDidChangeWatchedFiles(async ({ changes }) => {
   workspaceSymbols.changed(changes);
-  const directories = changes.filter(({ uri, type }) => uri.startsWith('file:') &&
-    type !== FileChangeType.Changed && !isThriftFile(fileURLToPath(uri)));
-  const changedDirectory = Promise.all(directories.map(async ({ uri, type }) => {
-    if (type === FileChangeType.Created) return (await stat(fileURLToPath(uri)).catch(() => undefined))?.isDirectory() === true;
+  const fileChanges = changes.filter(({ uri }) => uri.startsWith('file:')).map((change) => {
+    const path = fileURLToPath(change.uri);
+    return { ...change, path, thrift: isThriftFile(path) };
+  });
+  const directoryChanges = Promise.all(fileChanges.map(async ({ uri, path, type }) => {
+    if (type === FileChangeType.Created) return (await stat(path).catch(() => undefined))?.isDirectory() === true;
+    if (type !== FileChangeType.Deleted) return false;
     const prefix = documentKey(uri).replace(/\/?$/, '/');
     return workspaceSymbols.hasDescendant(uri) ||
       [...workspaceDiagnosticUris, ...(activeValidation?.uris ?? []), ...documents.keys()].some((file) => documentKey(file).startsWith(prefix));
   }));
-  for (const change of changes) {
-    if (!change.uri.startsWith('file:')) continue;
-    if (change.type === FileChangeType.Deleted) clearRemovedCompilerPaths(documentKey(change.uri));
-    if (!isThriftFile(fileURLToPath(change.uri))) {
-      refreshIncludeDependents(change.uri);
-      continue;
-    }
-    refreshIncludeDependents(change.uri);
-    scheduleCodeLensRefresh();
-    if (change.type !== FileChangeType.Deleted) void invalidateCompilerDiskChange(documentKey(change.uri));
-    if (change.type === FileChangeType.Deleted && workspaceDiagnosticUris.has(change.uri)) {
-      clearWorkspaceDiagnostics(change.uri);
-    } else if (change.type === FileChangeType.Created && isWorkspaceThriftUri(change.uri) && (workspaceDiagnosticsEnabled || activeValidation)) {
-      if (workspaceDiagnosticsEnabled) workspaceDiagnosticUris.add(change.uri);
-      activeValidation?.uris.add(change.uri);
-      scheduleDiagnostics(change.uri);
-    } else if (workspaceDiagnosticUris.has(change.uri) || activeValidation?.uris.has(change.uri)) {
-      scheduleDiagnostics(change.uri);
-    }
-    if (change.type === FileChangeType.Deleted) activeValidation?.uris.delete(change.uri);
+  for (const { uri, type, thrift } of fileChanges) {
+    if (type === FileChangeType.Deleted) clearRemovedCompilerPaths(documentKey(uri));
+    else if (thrift) void invalidateCompilerDiskChange(documentKey(uri));
+    refreshIncludeDependents(uri);
   }
-  if ((await changedDirectory).some(Boolean)) {
+  const directories = await directoryChanges;
+  for (const [index, { uri, type, thrift }] of fileChanges.entries()) {
+    if (directories[index] || !thrift) continue;
+    scheduleCodeLensRefresh();
+    if (type === FileChangeType.Deleted && workspaceDiagnosticUris.has(uri)) {
+      clearWorkspaceDiagnostics(uri);
+    } else if (type === FileChangeType.Created && isWorkspaceThriftUri(uri) && (workspaceDiagnosticsEnabled || activeValidation)) {
+      if (workspaceDiagnosticsEnabled) workspaceDiagnosticUris.add(uri);
+      activeValidation?.uris.add(uri);
+      scheduleDiagnostics(uri);
+    } else if (workspaceDiagnosticUris.has(uri) || activeValidation?.uris.has(uri)) {
+      scheduleDiagnostics(uri);
+    }
+    if (type === FileChangeType.Deleted) activeValidation?.uris.delete(uri);
+  }
+  if (directories.some(Boolean)) {
     scheduleCodeLensRefresh();
     if (workspaceDiagnosticsEnabled) void reconcileWorkspaceDiagnostics();
   }

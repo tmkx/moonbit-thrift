@@ -123,6 +123,22 @@ fn Parser::value_initializer(self : Parser, type_ : TypeExpr) -> Span? {
 }
 
 ///|
+fn Parser::at_value_boundary(self : Parser) -> Bool {
+  match self.current().text {
+    ")" | "]" | "}" | "@" => true
+    _ => self.eof()
+  }
+}
+
+///|
+fn Parser::starts_field_id(self : Parser) -> Bool {
+  let index = self.cursor + (if self.at("-") || self.at("+") { 1 } else { 0 })
+  index + 1 < self.tokens.length() &&
+  self.tokens[index].kind == Number &&
+  self.tokens[index + 1].text == ":"
+}
+
+///|
 fn Parser::assignment_value(
   self : Parser,
   depth : Int32,
@@ -133,9 +149,7 @@ fn Parser::assignment_value(
 ) -> Unit {
   let fields : Array[ValueField] = []
   let elements : Array[LiteralElement] = []
-  while !self.eof() &&
-        !self.at("}") &&
-        !self.at("@") &&
+  while !self.at_value_boundary() &&
         (!is_definition(self.current().text) || self.structured_key()) {
     let before = self.cursor
     let field = self.field_name()
@@ -200,9 +214,8 @@ fn Parser::const_value(
   if self.take("[") {
     let item = value_child(expected, "item")
     let elements : Array[LiteralElement] = []
-    while !self.eof() &&
-          !self.at("]") &&
-          !self.at("}") &&
+    while !self.at_value_boundary() &&
+          !self.starts_field_id() &&
           !is_definition(self.current().text) {
       let before = self.cursor
       let start = self.current().span.start
@@ -230,8 +243,7 @@ fn Parser::const_value(
     let non_field_keys : Array[Span] = []
     let literal_keys : Array[LiteralKey] = []
     let elements : Array[LiteralElement] = []
-    while !self.eof() &&
-          !self.at("}") &&
+    while !self.at_value_boundary() &&
           (
             !is_definition(self.current().text) ||
             (structured && self.structured_key())
