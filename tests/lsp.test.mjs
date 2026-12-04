@@ -1074,7 +1074,7 @@ test('LSP resolves uppercase Thrift extensions without changing the include pref
 });
 
 test('LSP completes unimported types and parent services with include edits', { timeout: 15000 }, async (t) => {
-  const existing = 'include "existing.thrift" /* Used by generators.\n * Keep this note with the include.\n */\n';
+  const existing = 'package "example.dev/api"\ninclude "existing.thrift" /* Used by generators.\n * Keep this note with the include.\n */\n';
   const text = existing + 'struct Api { 1: GetUserRequest request }\nservice Derived extends BaseApi {}';
   const root = await fixture(t, {
     'api.thrift': text, 'existing.thrift': 'struct Existing {}',
@@ -1118,6 +1118,15 @@ test('LSP completes unimported types and parent services with include edits', { 
   });
   assert.deepEqual(fixes.find(({ title }) => title === "Add include 'models/user.thrift'").edit.changes[headerUri][0], candidate.additionalTextEdits[0]);
 
+  const packageLine = 'package "example.dev/api"\r\n';
+  const packageSource = header + packageLine + docs + 'struct Api { 1: GetUserRequest request }';
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri: headerUri, version: 2 }, contentChanges: [{ text: packageSource }] });
+  const packageItems = await completion(connection, headerUri, packageSource, 'GetUserRequest', 'GetUser'.length);
+  const packageCandidate = packageItems.find(({ detail }) => detail === 'Add include "models/user.thrift"');
+  assert.equal(TextDocument.applyEdits(TextDocument.create(headerUri, 'thrift', 2, packageSource),
+    [...packageCandidate.additionalTextEdits, packageCandidate.textEdit]),
+    header + packageLine + 'include "models/user.thrift"\r\n' + docs + 'struct Api { 1: user.GetUserRequest request }');
+
   await writeFile(join(root, 'USER.thrift'), 'struct GetUserRequest {}');
   const reused = await completion(connection, uri, updated, 'user.GetUserRequest', 'user.Get'.length);
   assert.deepEqual(reused.map(({ label, additionalTextEdits }) => [label, additionalTextEdits]), [['user.GetUserRequest', undefined]]);
@@ -1130,18 +1139,23 @@ test('LSP completes unimported types and parent services with include edits', { 
 test('LSP imports constants and fixes exact qualified value references', { timeout: 15000 }, async (t) => {
   const source = [
     'include "common.thrift"',
+    'enum Shadow { DEFAULT_LIMIT }',
+    'enum common { SHADOWED_LIMIT }',
     'const i32 BARE = DEFAULT_LIMIT',
     'const i32 QUALIFIED = values.DEFAULT_LIMIT',
     'const i32 INCLUDED = CURRENT_LIMIT',
     'const i32 MEMBER = states.State.READY',
     'const i32 UNKNOWN = NO_SUCH_VALUE',
     'const i32 BARE_MEMBER = READY',
+    'const string SHADOWED = common.SHADOWED_LIMI',
+    'const string BARE_SHADOWED = SHADOWED_LIMI',
     'const map<i32, i32> BY_LIMIT = {DEFAULT_LIMIT: 1}',
     'const common.Record RECORD = {DEFAULT_LIMIT: 1}',
   ].join('\r\n');
   const root = await fixture(t, {
     'api.thrift': source,
-    'common.thrift': 'const i32 CURRENT_LIMIT = 3\nstruct Record { 1: i32 field }',
+    'common.thrift': 'const i32 CURRENT_LIMIT = 3\nconst string SHADOWED_LIMIT = "external"\nstruct Record { 1: i32 field }',
+    'Shadow.thrift': 'const i32 DEFAULT_LIMIT = 5',
     'one/values.thrift': 'const i32 DEFAULT_LIMIT = 10\nstruct DEFAULT_TYPE {}',
     'two/values.thrift': 'const i32 DEFAULT_LIMIT = 20',
     'incompatible.thrift': 'const string DEFAULT_LIMIT = "slow"\nconst string CURRENT_LIMIT = "slow"',
@@ -1161,6 +1175,8 @@ test('LSP imports constants and fixes exact qualified value references', { timeo
   assert.equal((await imports('BY_LIMIT = {DEFAULT_LIMIT', 'BY_LIMIT = {DEFAULT'.length)).length, 2);
   assert.deepEqual(await imports('RECORD = {DEFAULT_LIMIT', 'RECORD = {DEFAULT'.length), []);
   assert.deepEqual(await imports('BARE_MEMBER = READY', 'BARE_MEMBER = RE'.length), []);
+  const shadowed = 'SHADOWED = common.SHADOWED_LIMI';
+  assert.deepEqual(await completion(connection, uri, source, shadowed, shadowed.length), []);
 
   const found = (await diagnostics((item) => item.uri === uri && item.version === 1)).diagnostics;
   const document = TextDocument.create(uri, 'thrift', 1, source);
@@ -1180,6 +1196,8 @@ test('LSP imports constants and fixes exact qualified value references', { timeo
   const [member] = await fixes('states.State.READY');
   assert.equal(member.title, "Add include 'states.thrift'");
   assert.deepEqual(await fixes('NO_SUCH_VALUE'), []);
+  assert.deepEqual(await fixes('common.SHADOWED_LIMI'), []);
+  assert.deepEqual(await fixes('SHADOWED_LIMI'), []);
 
   const imported = source.replace('include "common.thrift"', 'include "common.thrift"\r\ninclude "one/values.thrift"');
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: imported }] });
@@ -1674,6 +1692,7 @@ test('LSP folds syntax blocks and comments without interpreting quoted delimiter
     '  throws (', '    1: Error reason', '  )',
     '  (', '    marker', '  )',
     '}',
+    'typedef map<', '  string,', '  list<', '    i32', '  >', '> Index',
   ].join('\r\n');
   const uri = 'untitled:folding';
   const { connection } = await startServer(t);
@@ -1681,17 +1700,20 @@ test('LSP folds syntax blocks and comments without interpreting quoted delimiter
   const folds = await connection.sendRequest('textDocument/foldingRange', { textDocument: { uri } });
   assert.deepEqual(folds.map(({ startLine, endLine, kind }) => [startLine, endLine, kind]), [
     [0, 2, 'comment'], [3, 5, undefined], [7, 17, undefined], [8, 10, undefined], [11, 13, undefined], [14, 16, undefined],
+    [18, 23, undefined], [20, 22, undefined],
   ]);
   assert.equal(folds[3].startCharacter, '  void read'.length);
   assert.equal(folds[3].endCharacter, '  )'.length);
+  assert.equal(folds[6].startCharacter, 'typedef map'.length);
 });
 
-test('LSP line-only folds leave following code visible on a shared line', { timeout: 15000 }, async (t) => {
+test('LSP line-only folds leave following code and enclosing delimiters visible on a shared line', { timeout: 15000 }, async (t) => {
   const uri = 'untitled:line-folding';
   const source = [
     'struct First {', '  1: i32 first', '} /* separator */ struct Second {',
     '  1: i32 second', '} // trailing comment',
     '/* Multiline', ' */ struct Third {', '  1: i32 third', '};',
+    'service End {', '  void next(', '    1: i32 arg', '  ) }',
   ].join('\r\n');
   const { connection } = await startServer(t, {
     capabilities: { textDocument: { foldingRange: { lineFoldingOnly: true } } },
@@ -1699,6 +1721,7 @@ test('LSP line-only folds leave following code visible on a shared line', { time
   await open(connection, uri, source);
   assert.deepEqual(await connection.sendRequest('textDocument/foldingRange', { textDocument: { uri } }), [
     { startLine: 0, endLine: 1 }, { startLine: 2, endLine: 4 }, { startLine: 6, endLine: 8 },
+    { startLine: 9, endLine: 12 }, { startLine: 10, endLine: 11 },
   ]);
 });
 
@@ -3904,7 +3927,7 @@ test('compiler runs cancel stale saves, clear failed results, and accept JSON di
 });
 
 test('compiler workspace deduplicates disk diagnostics and reports unlocated failures', { timeout: 15000 }, async (t) => {
-  const firstPath = 'first [model].thrift';
+  const firstPath = 'first [model] $& ${workspaceFolder}.thrift';
   const root = await fixture(t, { [firstPath]: 'struct First {}', 'shared.thrift': 'struct Shared {}' });
   const uri = pathToFileURL(join(root, 'shared.thrift')).href;
   const first = pathToFileURL(join(root, firstPath)).href;
@@ -3934,25 +3957,41 @@ test('compiler workspace deduplicates disk diagnostics and reports unlocated fai
   await cleared;
   assert.deepEqual(await validate(), { files: 2, diagnosedFiles: 0, diagnostics: 0, configured: true });
 
+  const peerPath = 'included [model] copy.thrift';
+  await writeFile(join(root, peerPath), 'struct Included {}');
   compiler.arguments = ['-e', [
+    'const fs = require("node:fs")',
+    'if (!fs.existsSync(process.argv[1]) || fs.realpathSync(process.argv[2]) !== process.cwd()) { console.error("fatal: Invalid compiler paths"); process.exit(1); }',
     'console.error("[ERROR:" + process.argv[1] + ":1] (last token was \'}\')")',
     'console.error("syntax error")',
     'console.error("[WARNING:" + process.argv[1] + ":1] deprecated construct")',
     'console.error("[INFO:" + process.argv[1] + ":1] compiler information")',
     'console.error("[DEBUG:" + process.argv[1] + ":1] compiler detail")',
-    'console.error("[ERROR:" + process.argv[1] + "] file-level error")',
+    'console.error("[ERROR:" + process.argv[1] + "] file-level error [context:7]")',
+    'console.error("[INFO:" + process.argv[3] + "] included file [context:8]")',
     'process.exitCode = 1',
-  ].join(';'), join(root, firstPath)];
-  assert.equal((await connection.sendRequest('moonbitThrift/runCompiler', { uri: first })).diagnostics, 5);
+  ].join(';'), '${file}', '${workspaceFolder}', peerPath];
+  assert.equal((await connection.sendRequest('moonbitThrift/runCompiler', { uri: first })).diagnostics, 6);
   const native = published.filter((item) => item.uri === first).at(-1).diagnostics;
   assert.deepEqual(native.map(({ message, severity }) => [message, severity]), [
-    ['syntax error', 1], ['deprecated construct', 2], ['compiler information', 3], ['compiler detail', 4], ['file-level error', 1],
+    ['syntax error', 1], ['deprecated construct', 2], ['compiler information', 3], ['compiler detail', 4], ['file-level error [context:7]', 1],
   ]);
+  const peerUri = pathToFileURL(join(root, peerPath)).href;
+  assert.equal(published.filter((item) => item.uri === peerUri).at(-1)?.diagnostics[0].message, 'included file [context:8]');
 
   compiler.arguments = ['-e', 'process.stderr.write("[ERROR: configuration is invalid]"); process.exitCode = 1;'];
   const failed = await connection.sendRequest('moonbitThrift/runCompiler', { uri: first });
   assert.match(failed.failed, /exited with code 1[^]*configuration is invalid/);
   assert.equal(failed.diagnostics, 0);
+
+  compiler.arguments = ['-e', [
+    'console.error("[WARNING:" + process.argv[1] + ":1]")',
+    'console.error("fatal: invalid configuration")',
+    'process.exitCode = 1',
+  ].join(';'), '${file}'];
+  const global = await connection.sendRequest('moonbitThrift/runCompiler', { uri: first });
+  assert.match(global.failed, /exited with code 1[^]*invalid configuration/);
+  assert.equal(global.diagnostics, 1);
 
   await open(connection, first, 'struct First {}');
   await diagnostics((item) => item.uri === first && item.version === 1);

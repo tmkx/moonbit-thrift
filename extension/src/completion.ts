@@ -207,7 +207,7 @@ export async function complete(
       const kind = symbolKinds[entry.symbol.kind];
       if (kind === undefined || entry.kind !== queryKind || (!qualifier && entry.name === query.exclude)) continue;
       const label = qualifier + entry.name;
-      if (!accepts(label)) continue;
+      if (!accepts(label) || (qualifier && scope.find(entry.kind, label))) continue;
       if (query.kind === 'annotation') {
         const declaration = await resolver.underlyingDeclaration({ scope: target, symbol: entry.symbol, span: entry.symbol.selection });
         if (typeof declaration === 'string' || !isRecord(declaration.symbol)) continue;
@@ -303,7 +303,7 @@ export async function completeImports(
     const label = `${alias}.${name}`;
     if (member && !prefix.startsWith(`${alias}.${symbol.containerName}.`.toLowerCase())) continue;
     if ((dot >= 0 && !label.toLowerCase().startsWith(prefix)) || (query.qualifier && !label.startsWith(query.qualifier))) continue;
-    if (analysis.symbols.some((item) => item.reference_kind === referenceKind && item.name === label)) continue;
+    if (scope.find(referenceKind, label)) continue;
     if (query.kind === 'exception' && symbol.kind !== SymbolKind.Class && symbol.kind !== SymbolKind.TypeParameter) continue;
     const include = relative(from, path).split(sep).join('/');
     const key = `${include}:${label}`;

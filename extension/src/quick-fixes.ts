@@ -173,14 +173,17 @@ export async function quickFixes(
       edit: { changes: { [resolver.editorDocument(target.document).uri]: edits } },
     });
     const suggest = async (target: ReferenceScope, qualifier = ''): Promise<void> => {
+      const imported = target === createIn ? ref.imported : undefined;
+      const prefix = imported ? ref.name.slice(0, -imported.name.length) : qualifier;
       const names: string[] = [];
       for (const entry of referenceEntries(target.analysis.symbols)) {
-        if (entry.kind === ref.kind && await canUse(target, entry.symbol)) names.push(entry.name);
+        if (entry.kind !== ref.kind || (prefix && scope.find(entry.kind, prefix + entry.name))) continue;
+        if (await canUse(target, entry.symbol)) names.push(entry.name);
       }
       const replacement = closestName(name, names);
       if (!replacement) return;
-      const span = ref.imported && target === createIn ? ref.imported.name_span : ref.span;
-      const value = ref.imported && target === createIn ? replacement : qualifier + replacement;
+      const span = imported?.name_span ?? ref.span;
+      const value = qualifier + replacement;
       candidates.push(action(`Change to '${value}'`, source, [edit(source, span, value)]));
     };
     if (createIn) await suggest(createIn);

@@ -1152,7 +1152,7 @@ connection.onRequest('moonbitThrift/generatedDefinition', async ({ uri, name }: 
 function hasCodeAfterFold(document: TextDocument, end: Position): boolean {
   let tail = document.getText({ start: end, end: { line: end.line + 1, character: 0 } });
   for (;;) {
-    tail = tail.replace(/^[\s,;)\]}>]+/, '');
+    tail = tail.replace(/^[\s,;]+/, '');
     if (!tail || tail.startsWith('//') || tail.startsWith('#')) return false;
     if (!tail.startsWith('/*')) return true;
     const close = tail.indexOf('*/', 2);

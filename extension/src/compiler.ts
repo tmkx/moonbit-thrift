@@ -1,5 +1,6 @@
 import { execFile, type ExecFileException } from 'node:child_process';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DiagnosticSeverity, type CancellationToken, type Diagnostic, type Position } from 'vscode-languageserver/node';
 import { documentKey } from './documents';
@@ -14,7 +15,7 @@ export interface CompilerConfiguration {
 }
 
 function expand(value: string, file: string, workspace: string): string {
-  return value.replaceAll('${file}', file).replaceAll('${workspaceFolder}', workspace);
+  return value.replace(/\$\{(file|workspaceFolder)\}/g, (_, name) => name === 'file' ? file : workspace);
 }
 
 function compilerInvocation(uri: string, configuration: CompilerConfiguration, workspaceFolder: string) {
@@ -61,9 +62,10 @@ export async function compile(
     throw new Error(output.trim() ? `${reason}\n${output}` : reason);
   }
   const diagnostics = new Map<string, Diagnostic[]>();
+  const inputUri = documentKey(uri);
+  const diagnosticUri = (file: string): string => documentKey(file.startsWith('file:') ? file : pathToFileURL(resolve(cwd, file)).href);
   const add = (entry: ParsedDiagnostic): void => {
-    const path = isAbsolute(entry.file) ? entry.file : resolve(cwd, entry.file);
-    const uri = documentKey(entry.file.startsWith('file:') ? entry.file : pathToFileURL(path).href);
+    const uri = diagnosticUri(entry.file);
     const start = { line: Math.max(0, Math.trunc(entry.line ?? 1) - 1), character: Math.max(0, Math.trunc(entry.column ?? 1) - 1) };
     const end = entry.end && (entry.end.line > start.line || (entry.end.line === start.line && entry.end.character >= start.character))
       ? entry.end : { ...start, character: start.character + 1 };
@@ -77,10 +79,9 @@ export async function compile(
   const json = configuration.outputFormat !== 'text' ? streams.map(parseJsonDiagnostics) : [];
   for (const { entries } of json) for (const entry of entries) add(entry);
   const custom = configuration.outputPattern ? new RegExp(configuration.outputPattern) : undefined;
-  // Try the position-bearing form first because the file path may contain ']'.
-  const native = /^\[(?<severity>error|warning|failure|info|debug):(?:(?<positionedFile>.+):(?<row>\d+)\]\s*(?<positionedMessage>.*)|(?<file>.+?)\][ \t]+(?<message>\S.*))$/i;
   const located = (line: string) => line.match(/^(.+?):(\d+)(?::(\d+))?:\s*(?:(error|fatal|warning|warn|note|info)\s*:\s*)?(.+)$/i)
     ?? line.match(/^\[(error|fatal|warning|warn|note|info)\]\s+(.+?):(\d+)(?::(\d+))?\s*:?\s*(.+)$/i);
+  const globalFailure = /^\s*(?:\[(?:error|fatal|failure)\b|(?:error|fatal(?: error)?|failure|panic)\s*:)/i;
   const acceptText = configuration.outputFormat !== 'json' || !diagnostics.size;
   const textStreams = configuration.outputFormat === 'text' ? streams : streams.filter((stream) => !isJson(stream));
   const lines = textStreams.join('\n').split(/\r?\n/);
@@ -93,22 +94,37 @@ export async function compile(
       if (acceptText) add({ file: groups.file, line: number(groups.line), column: number(groups.column), severity: groups.severity, message: groups.message });
       continue;
     }
-    const bracketed = native.exec(line)?.groups;
-    if (bracketed) {
-      const { severity, row } = bracketed;
-      const file = bracketed.positionedFile ?? bracketed.file;
-      const header = bracketed.positionedMessage ?? bracketed.message ?? '';
+    const candidates = nativeDiagnostics(line);
+    if (candidates.length) {
+      if (!acceptText) continue;
+      let entry = candidates[0];
+      if (candidates.length > 1) {
+        // A closing bracket may appear in either the path or the message.
+        const input = candidates.find(({ file }) => diagnosticUri(file) === inputUri);
+        if (input) entry = input;
+        else {
+          for (const candidate of candidates) {
+            const candidateUri = diagnosticUri(candidate.file);
+            if (!URL.canParse(candidateUri)) continue;
+            const file = await stat(new URL(candidateUri)).catch(() => undefined);
+            if (!file?.isFile()) continue;
+            entry = candidate;
+            break;
+          }
+        }
+      }
+      const header = entry.message;
       const next = lines[index + 1]?.trim();
       const hasBody = (!header || header.startsWith('(last token was ')) && next &&
-        !native.test(next) && !located(next) && !custom?.exec(next)?.groups?.file;
-      if (acceptText) add({ file, line: number(row), severity, message: hasBody ? next : header || 'Thrift compiler error.' });
+        !globalFailure.test(next) && !nativeDiagnostics(next).length && !located(next) && !custom?.exec(next)?.groups?.file;
+      add({ ...entry, message: hasBody ? next : header || 'Thrift compiler error.' });
       if (hasBody) index++;
       continue;
     }
     if (!acceptText) continue;
     const match = located(line);
     if (!match) {
-      unlocatedFailure ||= /^\s*(?:\[(?:error|fatal|failure)\b|(?:error|fatal(?: error)?|failure|panic)\s*:)/i.test(line);
+      unlocatedFailure ||= globalFailure.test(line);
       continue;
     }
     if (match[1] && /^(?:error|fatal|warning|warn|note|info)$/i.test(match[1])) {
@@ -149,6 +165,19 @@ function number(value: unknown): number | undefined {
 }
 
 interface ParsedDiagnostic { file: string; line?: number; column?: number; end?: Position; severity?: string | number; message: string }
+
+function nativeDiagnostics(line: string): ParsedDiagnostic[] {
+  const match = /^\[(error|warning|failure|info|debug):(.+)$/i.exec(line);
+  if (!match) return [];
+  const [, severity, body] = match;
+  const candidates: ParsedDiagnostic[] = [];
+  for (const { index, 0: delimiter, 1: row } of body.matchAll(/(?::(\d+))?\]/g)) {
+    const tail = body.slice(index + delimiter.length);
+    if (!index || (!row && !/^[ \t]+\S/.test(tail))) continue;
+    candidates.push({ file: body.slice(0, index), line: number(row), severity, message: tail.trimStart() });
+  }
+  return candidates;
+}
 
 function diagnosticSeverity(value: string | number | undefined): DiagnosticSeverity {
   switch (typeof value === 'string' ? value.toLowerCase() : value) {

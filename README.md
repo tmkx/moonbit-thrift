@@ -158,7 +158,7 @@ File moves can also update includes through symlinks when the new path preserves
 
 ## Code Folding
 
-Fold multiline declarations, RPC parameters, `throws` lists, annotations, constant containers, and block comments using the editor gutter. Delimiters inside strings or comments do not create fold regions. In line-only folding, code after a closing delimiter on the same line stays visible.
+Fold multiline declarations, RPC parameters, `throws` lists, generic type arguments, annotations, constant containers, and block comments using the editor gutter. Delimiters inside strings or comments do not create fold regions. In line-only folding, code and enclosing delimiters that share the closing line stay visible.
 
 ## Expand Selection
 

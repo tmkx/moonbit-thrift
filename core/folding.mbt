@@ -6,7 +6,10 @@ priv struct FoldingSpan {
 }
 
 ///|
-fn delimiter_spans(tokens : Array[Token], types~ : Bool = false) -> Array[Span] {
+fn delimiter_spans(
+  tokens : Array[Token],
+  include_type_name~ : Bool = false,
+) -> Array[Span] {
   let spans : Array[Span] = []
   let openings : Array[(String, Int32)] = []
   for index in 0..<tokens.length() {
@@ -15,7 +18,7 @@ fn delimiter_spans(tokens : Array[Token], types~ : Bool = false) -> Array[Span] 
       "{" => openings.push(("}", token.span.start))
       "[" => openings.push(("]", token.span.start))
       "(" => openings.push((")", token.span.start))
-      "<" if types => {
+      "<" => {
         let previous = if index >= 3 &&
           tokens[index - 1].kind == Quoted &&
           tokens[index - 2].text == "cpp_type" {
@@ -23,7 +26,8 @@ fn delimiter_spans(tokens : Array[Token], types~ : Bool = false) -> Array[Span] 
         } else {
           index - 1
         }
-        let start = if previous >= 0 &&
+        let start = if include_type_name &&
+          previous >= 0 &&
           ["list", "set", "map"].contains(tokens[previous].text) {
           tokens[previous].span.start
         } else {
@@ -31,7 +35,7 @@ fn delimiter_spans(tokens : Array[Token], types~ : Bool = false) -> Array[Span] 
         }
         openings.push((">", start))
       }
-      "}" | "]" | ")" | ">" if token.text != ">" || types =>
+      "}" | "]" | ")" | ">" =>
         // Recover at the matching delimiter instead of swallowing later blocks.
         while openings.pop() is Some((close, start)) {
           if close == token.text {
@@ -62,7 +66,7 @@ pub fn folding_spans_json(source : String) -> String {
 ///|
 pub fn selection_spans_json(source : String) -> String {
   let (tokens, _, _) = lex(source)
-  let spans = delimiter_spans(tokens, types=true)
+  let spans = delimiter_spans(tokens, include_type_name=true)
   for token in tokens {
     if token.kind == Ident || token.kind == Number || token.kind == Quoted {
       spans.push(token.span)
