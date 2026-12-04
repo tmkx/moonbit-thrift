@@ -251,11 +251,15 @@ test('LSP returns semantic classifications and inferred numeric hints', { timeou
     'include "Local.thrift"',
     'enum Local { FIRST, FIXED = 5, NEXT }',
     'struct Request { string first, 4: types /* comment words */ .model.User fixed, string next }',
+    'struct Annotated {',
+    '  @Local.Tag',
+    '  optional list<string> labels',
+    '}',
     'const types.model.State DEFAULT = types.model /* another comment */ .State.READY',
     'const i32 SHADOWED = Local.FIRST',
   ].join('\n');
   const types = 'struct User {}\nenum State { READY }';
-  const root = await fixture(t, { 'api.thrift': source, 'types.model.thrift': types, 'Local.thrift': 'const i32 FIRST = 10' });
+  const root = await fixture(t, { 'api.thrift': source, 'types.model.thrift': types, 'Local.thrift': 'const i32 FIRST = 10\nstruct Tag {}' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, capabilities } = await startServer(t);
   await open(connection, uri, source);
@@ -284,10 +288,15 @@ test('LSP returns semantic classifications and inferred numeric hints', { timeou
     .map(({ text, type }) => [text, type]), [['Local', 'enum'], ['FIRST', 'enumMember']]);
   assert.ok(decoded.every(({ text }) => !['comment', 'words', 'another'].includes(text)));
 
-  const hints = await connection.sendRequest('textDocument/inlayHint', {
-    textDocument: { uri }, range: { start: { line: 0, character: 0 }, end: document.positionAt(source.length) },
-  });
-  assert.deepEqual(hints.map(({ label }) => label), [' = 0', ' = 6', '1:', '5:']);
+  const hints = (start, end) => connection.sendRequest('textDocument/inlayHint', { textDocument: { uri }, range: { start, end } });
+  const allHints = await hints({ line: 0, character: 0 }, document.positionAt(source.length));
+  assert.deepEqual(allHints.map(({ label }) => label), [' = 0', ' = 6', '1:', '5:', '1:']);
+  const member = position(source, 'FIRST, FIXED');
+  assert.deepEqual(await hints(member, { ...member, character: member.character + 1 }), []);
+  const field = position(source, 'optional list<string>');
+  assert.deepEqual(allHints.at(-1).position, field);
+  assert.deepEqual(await hints(position(source, '@Local.Tag'), { ...field, character: 0 }), []);
+  assert.deepEqual(await hints(field, { ...field, character: field.character + 1 }), [allHints.at(-1)]);
 });
 
 test('LSP completes local and included types and filters service inheritance candidates', { timeout: 15000 }, async (t) => {
@@ -1693,6 +1702,7 @@ test('LSP folds syntax blocks and comments without interpreting quoted delimiter
     '  (', '    marker', '  )',
     '}',
     'typedef map<', '  string,', '  list<', '    i32', '  >', '> Index',
+    'struct Editing {', '  1: string> strayCloser', '  2: list<', '    i32', '  > items', '}',
   ].join('\r\n');
   const uri = 'untitled:folding';
   const { connection } = await startServer(t);
@@ -1701,6 +1711,7 @@ test('LSP folds syntax blocks and comments without interpreting quoted delimiter
   assert.deepEqual(folds.map(({ startLine, endLine, kind }) => [startLine, endLine, kind]), [
     [0, 2, 'comment'], [3, 5, undefined], [7, 17, undefined], [8, 10, undefined], [11, 13, undefined], [14, 16, undefined],
     [18, 23, undefined], [20, 22, undefined],
+    [24, 29, undefined], [26, 28, undefined],
   ]);
   assert.equal(folds[3].startCharacter, '  void read'.length);
   assert.equal(folds[3].endCharacter, '  )'.length);
@@ -1767,7 +1778,19 @@ test('LSP expands selection through qualified names, values and declarations', a
 });
 
 test('LSP formats complete selected members without editing surrounding text', { timeout: 15000 }, async (t) => {
-  const text = 'struct Untouched{1:i32 x}\r\nservice Api {\r\n  void fetch (1:string arg)\r\n  void other(1 : i32 x)\r\n}\r\n';
+  const text = [
+    'struct Untouched{1:i32 x}',
+    'service Api {',
+    '  void fetch (1:string arg)',
+    '  void other(1 : i32 x)',
+    '  void multi (',
+    '       /* Keep',
+    '       this comment verbatim. */',
+    '       1:string input',
+    '       )',
+    '}',
+    '',
+  ].join('\r\n');
   const uri = 'untitled:range.thrift';
   const { connection } = await startServer(t);
   await open(connection, uri, text);
@@ -1779,6 +1802,11 @@ test('LSP formats complete selected members without editing surrounding text', {
   assert.equal(TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, text), edits),
     text.replace('  void fetch (1:string arg)', '    void fetch(1: string arg)'));
   assert.deepEqual(await format({ line: 2, character: 4 }, { line: 2, character: 15 }), []);
+  const partial = await format(position(text, 'void multi'), { line: 8, character: 8 });
+  assert.equal(partial.length, 1);
+  assert.equal(TextDocument.applyEdits(TextDocument.create(uri, 'thrift', 1, text), partial), text.replace(
+    'void multi (\r\n       /* Keep\r\n       this comment verbatim. */\r\n       1:string input\r\n       )',
+    'void multi(\r\n      /* Keep\r\n       this comment verbatim. */\r\n      1: string input\r\n  )'));
 });
 
 test('LSP formats whole documents with stable indentation and preserves literals, comments and separators', { timeout: 15000 }, async (t) => {

@@ -132,6 +132,7 @@ function render(source: string, options: FormattingOptions, preferences?: Format
 
     const output: string[] = source.charCodeAt(0) === 0xfeff ? ['\uFEFF'] : [];
     const tokenRanges = new Map<number, Span>();
+    const lineIndents: Span[] = [];
     const tokenLines: number[] = [];
     const widths = [0];
     let length = output[0]?.length ?? 0;
@@ -154,15 +155,18 @@ function render(source: string, options: FormattingOptions, preferences?: Format
     for (const [index, token] of tokens.entries()) {
       if (dedentBefore.has(index)) depth--;
       const lineBreak = lineBreaks[index];
-      if (lineBreak) emit(eol.repeat(lineBreak) + indent.repeat(depth));
-      else if (spaces[index]) emit(' ');
+      if (lineBreak) {
+        const indentation = indent.repeat(depth);
+        emit(eol.repeat(lineBreak) + indentation);
+        lineIndents.push({ start: length - indentation.length, end: length });
+      } else if (spaces[index]) emit(' ');
       tokenLines.push(widths.length - 1);
       tokenRanges.set(token.span.start, { start: length, end: length + token.text.length });
       emit(token.text);
       if (indentAfter.has(index)) depth++;
     }
     if (tokens.length && (options.insertFinalNewline !== false || /[\r\n][ \t]*$/.test(source))) output.push(eol);
-    return { result: output.join(''), tokenRanges, tokenLines, widths };
+    return { result: output.join(''), tokenRanges, lineIndents, tokenLines, widths };
   }
 
   // Each pass adds breaks only. Recheck widths after indentation and nested
@@ -176,8 +180,8 @@ function render(source: string, options: FormattingOptions, preferences?: Format
     for (const [open, close] of overflowing) wrapPair(open, close);
     rendered = layout();
   }
-  const { result, tokenRanges } = rendered;
-  return result !== source && planJson(result) !== 'null' ? { result, tokens, tokenRanges, units: plan.units } : null;
+  const { result, tokenRanges, lineIndents } = rendered;
+  return result !== source && planJson(result) !== 'null' ? { result, tokens, tokenRanges, lineIndents, units: plan.units } : null;
 }
 
 export function formatDocument(source: string, options: FormattingOptions, preferences?: FormatPreferences): string | null {
@@ -196,6 +200,7 @@ export function formatSelection(source: string, selection: Span, options: Format
   const tokenEnds = new Map(formatted.tokens.map((token) => [token.span.end, token.span.start]));
   const edits: { span: Span; newText: string }[] = [];
   let covered = selection.start;
+  let indentIndex = 0;
   for (const unit of formatted.units) {
     if (unit.start < covered || unit.end > selection.end) continue;
     const first = formatted.tokenRanges.get(unit.start);
@@ -205,7 +210,26 @@ export function formatSelection(source: string, selection: Span, options: Format
     const formattedLine = lineIndentStart(formatted.result, first.start);
     const includeIndent = originalLine >= selection.start && (originalLine === 0 || /[\r\n]/.test(source[originalLine - 1]));
     const span = { start: includeIndent ? originalLine : unit.start, end: unit.end };
-    const newText = formatted.result.slice(includeIndent ? formattedLine : first.start, last.end);
+    let newText = formatted.result.slice(includeIndent ? formattedLine : first.start, last.end);
+    if (!includeIndent && originalLine < unit.start) {
+      const originalIndent = source.slice(originalLine, unit.start);
+      const baseIndent = first.start - formattedLine;
+      if (originalIndent !== formatted.result.slice(formattedLine, first.start)) {
+        // Rebase only formatter-inserted whitespace. Multiline tokens are copied verbatim.
+        const chunks: string[] = [];
+        let start = first.start;
+        for (; indentIndex < formatted.lineIndents.length; indentIndex++) {
+          const indentation = formatted.lineIndents[indentIndex];
+          if (indentation.end <= first.start) continue;
+          if (indentation.end >= last.end) break;
+          if (indentation.end - indentation.start < baseIndent) continue;
+          chunks.push(formatted.result.slice(start, indentation.start), originalIndent);
+          start = indentation.start + baseIndent;
+        }
+        chunks.push(formatted.result.slice(start, last.end));
+        newText = chunks.join('');
+      }
+    }
     if (source.slice(span.start, span.end) !== newText) edits.push({ span, newText });
     covered = unit.end;
   }

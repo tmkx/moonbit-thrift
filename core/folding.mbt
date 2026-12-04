@@ -12,12 +12,17 @@ fn delimiter_spans(
 ) -> Array[Span] {
   let spans : Array[Span] = []
   let openings : Array[(String, Int32)] = []
+  let counts : Map[String, Int32] = Map([])
+  fn open(close : String, start : Int32) {
+    openings.push((close, start))
+    counts[close] = counts.get(close).unwrap_or(0) + 1
+  }
   for index in 0..<tokens.length() {
     let token = tokens[index]
     match token.text {
-      "{" => openings.push(("}", token.span.start))
-      "[" => openings.push(("]", token.span.start))
-      "(" => openings.push((")", token.span.start))
+      "{" => open("}", token.span.start)
+      "[" => open("]", token.span.start)
+      "(" => open(")", token.span.start)
       "<" => {
         let previous = if index >= 3 &&
           tokens[index - 1].kind == Quoted &&
@@ -33,11 +38,12 @@ fn delimiter_spans(
         } else {
           token.span.start
         }
-        openings.push((">", start))
+        open(">", start)
       }
-      "}" | "]" | ")" | ">" =>
-        // Recover at the matching delimiter instead of swallowing later blocks.
+      "}" | "]" | ")" | ">" if counts.get(token.text).unwrap_or(0) > 0 =>
+        // Recover at a matching opener while ignoring stray closers.
         while openings.pop() is Some((close, start)) {
+          counts[close] = counts[close] - 1
           if close == token.text {
             spans.push({ start, end: token.span.end, })
             break

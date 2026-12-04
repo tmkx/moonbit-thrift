@@ -122,25 +122,27 @@ export async function semanticTokens(
   return builder.build();
 }
 
-function overlaps(document: TextDocument, span: Span, range: Range): boolean {
-  return span.end >= document.offsetAt(range.start) && span.start <= document.offsetAt(range.end);
-}
-
 export function inlayHints({ document, analysis }: DocumentAnalysis, range: Range): InlayHint[] {
   const result: InlayHint[] = [];
+  const start = document.offsetAt(range.start);
+  const end = document.offsetAt(range.end);
   const visit = (symbols: CoreSymbol[]) => {
     for (const symbol of symbols) {
-      if (symbol.implicit_value && symbol.field_id != null && overlaps(document, symbol.span, range)) {
-        result.push({
-          position: document.positionAt(symbol.span.start), label: `${symbol.field_id}:`, kind: InlayHintKind.Parameter,
-          paddingRight: true, tooltip: 'Implicit Thrift field ID',
-        });
-      }
-      if (symbol.implicit_value && symbol.enum_value != null && overlaps(document, symbol.selection, range)) {
-        result.push({
-          position: document.positionAt(symbol.selection.end), label: ` = ${symbol.enum_value}`, kind: InlayHintKind.Parameter,
-          paddingLeft: true, tooltip: 'Implicit Thrift enum value',
-        });
+      if (symbol.implicit_value) {
+        const fieldStart = (symbol.qualifier_span ?? symbol.type_span)?.start;
+        if (symbol.field_id != null && fieldStart !== undefined && start <= fieldStart && fieldStart <= end) {
+          result.push({
+            position: document.positionAt(fieldStart), label: `${symbol.field_id}:`, kind: InlayHintKind.Parameter,
+            paddingRight: true, tooltip: 'Implicit Thrift field ID',
+          });
+        }
+        const enumEnd = symbol.selection.end;
+        if (symbol.enum_value != null && start <= enumEnd && enumEnd <= end) {
+          result.push({
+            position: document.positionAt(enumEnd), label: ` = ${symbol.enum_value}`, kind: InlayHintKind.Parameter,
+            paddingLeft: true, tooltip: 'Implicit Thrift enum value',
+          });
+        }
       }
       visit(symbol.children);
     }
