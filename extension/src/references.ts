@@ -1,7 +1,7 @@
 import { DocumentHighlightKind, ErrorCodes, ResponseError, type CancellationToken, type DocumentHighlight, type Location, type Position, type Range } from 'vscode-languageserver/node';
 import { isDeclarationName, isFieldName, type CoreSymbol, type ReferenceKind, type Span } from './core';
 import { documentKey, documentRange, type DocumentAnalysis } from './documents';
-import { enumMemberSpan, enumOwner, enumQualifier, fieldKeyAt, fieldKeyNameSpan, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
+import { enumMemberSpan, enumOwner, enumQualifier, fieldKeyAt, fieldKeyNameSpan, fieldKeyReplacement, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { workspaceThriftFiles } from './workspace';
 
 type Target = Omit<ResolvedReference, 'span'> & { kind: ReferenceKind | 'field'; range: Range; owner?: CoreSymbol };
@@ -210,8 +210,7 @@ export class ReferenceSearch {
     const result: Occurrence[] = includeDeclaration ? [declaration] : [];
     const name = target.symbol.name;
     if (newName === name) newName = undefined;
-    const quotedFieldName = target.kind === 'field' && newName !== undefined && !isDeclarationName(newName)
-      ? JSON.stringify(newName) : undefined;
+    const quoteBareField = target.kind === 'field' && newName !== undefined && !isDeclarationName(newName);
     const enumPrefix = target.symbol.kind === 'enum' ? `${name}.` : undefined;
     const renamedMember = target.owner?.kind === 'enum' && newName !== undefined ? `${target.owner.name}.${newName}` : undefined;
     const newEnumValues = enumPrefix && target.symbol.detail !== 'senum' && newName !== undefined
@@ -230,9 +229,9 @@ export class ReferenceSearch {
           if (record?.scope !== target.scope || record.symbol !== target.owner) continue;
           for (const key of keys) {
             if (key.name !== name) conflict(key.name);
-            const span = fieldKeyNameSpan(scope.document, key.span);
-            const replacement = !key.assignment && span === key.span ? quotedFieldName : undefined;
-            result.push({ uri: scope.document.uri, range: documentRange(scope.document, span), replacement });
+            const replacement = newName === undefined ? undefined : fieldKeyReplacement(scope.document, key, newName, quoteBareField);
+            const span = replacement?.span ?? fieldKeyNameSpan(scope.document, key.span);
+            result.push({ uri: scope.document.uri, range: documentRange(scope.document, span), replacement: replacement?.text });
           }
         }
         continue;

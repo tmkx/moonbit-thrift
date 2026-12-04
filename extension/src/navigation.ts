@@ -1,6 +1,9 @@
+import { realpath } from 'node:fs/promises';
+import { dirname, isAbsolute, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken, LocationLink, Position, Range } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import { findDefinition, findHover, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span, type ValueContext, type ValueLiteral, type ValueType } from './core';
+import { findDefinition, findHover, isDeclarationName, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span, type ValueContext, type ValueLiteral, type ValueType } from './core';
 import { documentKey, documentRange, type DocumentAnalysis, type DocumentStore } from './documents';
 
 function contains(span: Span, offset: number): boolean {
@@ -28,6 +31,14 @@ export function fieldKeyAt(literals: ValueLiteral[], offset: number) {
 export function fieldKeyNameSpan(document: TextDocument, span: Span): Span {
   const quote = document.getText()[span.start];
   return quote === '"' || quote === "'" ? { start: span.start + 1, end: span.end - 1 } : span;
+}
+
+export function fieldKeyReplacement(
+  document: TextDocument, key: { span: Span; assignment?: boolean }, name: string, quoteBare = !isDeclarationName(name),
+) {
+  const span = fieldKeyNameSpan(document, key.span);
+  const text = !key.assignment && span === key.span && quoteBare ? JSON.stringify(name) : name;
+  return { span, text };
 }
 
 interface ReferenceTarget {
@@ -148,10 +159,10 @@ export class Navigation {
       target = await resolver.underlyingDeclaration(resolved);
     } else {
       const fieldKey = fieldKeyAt(analysis.value_literals, offset);
-      if (fieldKey) {
-        const record = await resolver.recordFor(scope, fieldKey.context);
-        const field = record?.symbol.children.find(({ name }) => name === fieldKey.key.name);
-        if (!record || !field) return [];
+      const record = fieldKey && await resolver.recordFor(scope, fieldKey.context);
+      if (fieldKey && record) {
+        const field = record.symbol.children.find(({ name }) => name === fieldKey.key.name);
+        if (!field) return [];
         origin = fieldKeyNameSpan(source, fieldKey.key.span);
         target = (await resolver.declaredType(record.scope, field))?.declaration;
       } else {
@@ -363,6 +374,8 @@ const builtinTypes = new Set(['bool', 'byte', 'i8', 'i16', 'i32', 'i64', 'double
 // One operation sees the same document snapshot and include resolution throughout.
 export class ReferenceResolver {
   private readonly scopes = new Map<string, ReferenceScope>();
+  private readonly includeIdentities = new WeakMap<ReferenceScope, Promise<string>>();
+  private readonly realPaths = new Map<string, Promise<string>>();
 
   constructor(
     private readonly store: DocumentStore,
@@ -401,17 +414,54 @@ export class ReferenceResolver {
     return pending;
   }
 
+  includeIdentity(scope: ReferenceScope): Promise<string> {
+    let pending = this.includeIdentities.get(scope);
+    if (!pending) {
+      pending = (async () => {
+        const uri = scope.document.uri;
+        if (!uri.startsWith('file:')) return uri;
+        const canonicalPath = (path: string) => {
+          let resolved = this.realPaths.get(path);
+          if (!resolved) this.realPaths.set(path, resolved = realpath(path).catch(() => path));
+          return resolved;
+        };
+        const path = fileURLToPath(uri);
+        const physical = documentKey(pathToFileURL(await canonicalPath(path)).href);
+        if (!scope.analysis.includes.some(({ path }) => path && !isAbsolute(path.replaceAll('\\', sep)))) return physical;
+        // Symlinked files may resolve their own relative includes differently.
+        const directories = [dirname(path), ...await this.includePathsFor(scope)];
+        return JSON.stringify([physical, ...await Promise.all(directories.map(canonicalPath))]);
+      })();
+      this.includeIdentities.set(scope, pending);
+    }
+    return pending;
+  }
+
   includeTargets(scope: ReferenceScope, prefix: string): Promise<IncludeTargets> {
     let pending = scope.resolvedPrefixes.get(prefix);
     if (!pending) {
       pending = (async () => {
         const targets = new Map<ReferenceScope, IncludeEntry>();
+        const paths = scope.includesByPrefix.get(prefix);
+        const identities = new Map<string, ReferenceScope[]>();
         let missing = false;
-        for (const entry of scope.includesByPrefix.get(prefix)?.values() ?? []) {
+        for (const entry of paths?.values() ?? []) {
           if (this.cancellation.isCancellationRequested) break;
           const target = await this.include(scope, entry.path);
-          if (!target) missing = true;
-          else if (!targets.has(target)) targets.set(target, entry);
+          if (!target) {
+            missing = true;
+            continue;
+          }
+          if (targets.has(target)) continue;
+          if (paths && paths.size > 1) {
+            const identity = await this.includeIdentity(target);
+            const equivalents = identities.get(identity) ?? [];
+            const text = target.document.getText();
+            if (equivalents.some((item) => item.document.getText() === text)) continue;
+            equivalents.push(target);
+            identities.set(identity, equivalents);
+          }
+          targets.set(target, entry);
         }
         return { targets, missing };
       })();

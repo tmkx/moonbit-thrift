@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { Location } from 'vscode-languageserver/node';
+import type { Location, Position } from 'vscode-languageserver/node';
 import {
   FileChangeType,
   LanguageClient,
@@ -9,6 +9,10 @@ import {
 } from 'vscode-languageclient/node';
 
 let client: LanguageClient | undefined;
+
+function editorLocation({ uri, range: { start, end } }: Location): vscode.Location {
+  return new vscode.Location(vscode.Uri.parse(uri), new vscode.Range(start.line, start.character, end.line, end.character));
+}
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const serverModule = context.asAbsolutePath('dist/server.cjs');
@@ -100,6 +104,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         compilerStatus.hide();
       }
     })));
+  context.subscriptions.push(vscode.commands.registerCommand('moonbitThrift.showServiceImplementations',
+    (uri: string, position: Position, locations: Location[]) => vscode.commands.executeCommand('editor.action.showReferences',
+      vscode.Uri.parse(uri), new vscode.Position(position.line, position.character), locations.map(editorLocation))));
   context.subscriptions.push(vscode.commands.registerCommand('moonbitThrift.goToThriftDefinition', async () => {
     const editor = vscode.window.activeTextEditor;
     const range = editor && editor.document.getWordRangeAtPosition(editor.selection.active);
@@ -111,10 +118,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void vscode.window.showInformationMessage('No mapped Thrift declaration was found. Configure moonbitThrift.generatedSources.mappings for generated source roots.');
       return;
     }
-    const targets = locations.map((location) => {
-      const { start, end } = location.range;
-      return new vscode.Location(vscode.Uri.parse(location.uri), new vscode.Range(start.line, start.character, end.line, end.character));
-    });
+    const targets = locations.map(editorLocation);
     let target = targets[0];
     if (targets.length > 1) {
       const picked = await vscode.window.showQuickPick(targets.map((location) => ({

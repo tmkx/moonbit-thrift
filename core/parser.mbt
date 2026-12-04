@@ -11,6 +11,7 @@ priv struct Parser {
   namespaces : Map[String, String]
   probe : CompletionProbe?
   check_semantics : Bool
+  apache_field_ids : Bool
   mut comment_cursor : Int32
   mut cursor : Int32
   mut last_end : Int32
@@ -527,6 +528,7 @@ fn new_parser(
   comments : Array[Comment],
   probe~ : CompletionProbe? = None,
   check_semantics~ : Bool = false,
+  apache_field_ids~ : Bool = false,
 ) -> Parser {
   {
     source,
@@ -540,6 +542,7 @@ fn new_parser(
     namespaces: {},
     probe,
     check_semantics,
+    apache_field_ids,
     comment_cursor: 0,
     cursor: 0,
     last_end: 0,
@@ -577,7 +580,11 @@ pub fn parse(source : String) -> ParseResult {
 }
 
 ///|
-fn parse_document(source : String, check_semantics~ : Bool) -> ParseResult {
+fn parse_document(
+  source : String,
+  check_semantics~ : Bool,
+  apache_field_ids~ : Bool = false,
+) -> ParseResult {
   let (tokens, diagnostics, comments) = lex(source)
   let parser = new_parser(
     source,
@@ -585,6 +592,7 @@ fn parse_document(source : String, check_semantics~ : Bool) -> ParseResult {
     diagnostics,
     comments,
     check_semantics~,
+    apache_field_ids~,
   )
   {
     nodes: parser.document(),

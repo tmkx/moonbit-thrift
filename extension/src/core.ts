@@ -1,4 +1,4 @@
-import { analyze, completionQuery, definitionQuery, definitionTarget, foldingSpans, selectionSpans, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
+import { analyze, analyzeApache, completionQuery, definitionQuery, definitionTarget, foldingSpans, selectionSpans, hoverQuery, hoverTarget } from '../../.build/thrift-core.mjs';
 
 export function foldingFor(source: string): { span: Span; comment: boolean }[] {
   return JSON.parse(foldingSpans(source));
@@ -129,8 +129,8 @@ export interface CompletionQuery {
   used_fields?: string[] | null;
 }
 
-export function analyzeDocument(source: string): Analysis {
-  return JSON.parse(analyze(source)) as Analysis;
+export function analyzeDocument(source: string, apacheFieldIds = false): Analysis {
+  return JSON.parse(apacheFieldIds ? analyzeApache(source) : analyze(source)) as Analysis;
 }
 
 export function isDeclarationName(name: string): boolean {

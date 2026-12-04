@@ -247,13 +247,13 @@ test('LSP checks implicit field IDs and fixes ignored optional RPC parameters', 
 
 test('LSP returns semantic classifications and inferred numeric hints', { timeout: 15000 }, async (t) => {
   const source = [
-    'include "types.thrift"',
+    'include "types.model.thrift"',
     'enum Local { FIRST, FIXED = 5, NEXT }',
-    'struct Request { string first, 4: types.User fixed, string next }',
-    'const types.State DEFAULT = types.State.READY',
+    'struct Request { string first, 4: types /* comment words */ .model.User fixed, string next }',
+    'const types.model.State DEFAULT = types.model /* another comment */ .State.READY',
   ].join('\n');
   const types = 'struct User {}\nenum State { READY }';
-  const root = await fixture(t, { 'api.thrift': source, 'types.thrift': types });
+  const root = await fixture(t, { 'api.thrift': source, 'types.model.thrift': types });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
   const { connection, capabilities } = await startServer(t);
   await open(connection, uri, source);
@@ -278,6 +278,7 @@ test('LSP returns semantic classifications and inferred numeric hints', { timeou
   assert.ok(decoded.some(({ text, type }) => text === 'User' && type === 'type'));
   assert.ok(decoded.some(({ text, type, modifiers: values }) => text === 'DEFAULT' && type === 'variable' && values.includes('readonly')));
   assert.ok(decoded.some(({ text, type }) => text === 'READY' && type === 'enumMember'));
+  assert.ok(decoded.every(({ text }) => !['comment', 'words', 'another'].includes(text)));
 
   const hints = await connection.sendRequest('textDocument/inlayHint', {
     textDocument: { uri }, range: { start: { line: 0, character: 0 }, end: document.positionAt(source.length) },
@@ -990,11 +991,11 @@ test('LSP validates and completes legacy slist and senum values', { timeout: 150
 test('LSP offers conservative typo fixes for symbols and record fields', { timeout: 15000 }, async (t) => {
   const source = [
     'include "meta.thrift"',
-    'struct Config { 1: string retryCount }',
+    'struct Config { 1: string retryCount, 2: string namespace }',
     'const i32 LIMIT = 1',
     'struct Use { 1: Confg local; 2: meta.Confg imported }',
     'const i32 CURRENT = LIMT',
-    'const Config BAD = {"retrCount": "x"}',
+    'const Config BAD = {"retrCount": "x", namespce: "name"}',
   ].join('\n');
   const root = await fixture(t, { 'api.thrift': source, 'meta.thrift': 'struct Config {}' });
   const uri = pathToFileURL(join(root, 'api.thrift')).href;
@@ -1017,6 +1018,8 @@ test('LSP offers conservative typo fixes for symbols and record fields', { timeo
   const [field] = await actions('"retrCount"', 'unknown-record-field');
   assert.equal(field.title, "Change to 'retryCount'");
   assert.equal(TextDocument.applyEdits(document, field.edit.changes[uri]), source.replace('retrCount', 'retryCount'));
+  const [keyword] = await actions('namespce', 'unknown-record-field');
+  assert.equal(TextDocument.applyEdits(document, keyword.edit.changes[uri]), source.replace('namespce', '"namespace"'));
 });
 
 test('LSP resolves uppercase Thrift extensions without changing the include prefix', { timeout: 15000 }, async (t) => {
@@ -2110,7 +2113,7 @@ test('LSP finds direct and indirect service implementations by resolved inherita
   const [lens] = await connection.sendRequest('textDocument/codeLens', { textDocument: { uri: baseUri } });
   const resolvedLens = await connection.sendRequest('codeLens/resolve', lens);
   assert.equal(resolvedLens.command.title, '3 implementations');
-  assert.equal(resolvedLens.command.command, 'editor.action.showReferences');
+  assert.equal(resolvedLens.command.command, 'moonbitThrift.showServiceImplementations');
   assert.deepEqual(resolvedLens.command.arguments[2], expected);
   await connection.sendNotification('workspace/didChangeConfiguration', {
     settings: { moonbitThrift: { codeLens: { serviceImplementations: false } } },
@@ -2346,8 +2349,11 @@ test('LSP diagnoses unresolved includes, type and service references, and non-ex
 });
 
 test('LSP treats multiple spellings of the same include as one destination', { timeout: 15000 }, async (t) => {
-  const types = '// Main payload.\nstruct Payload {}\nconst i32 COUNT = 42';
-  const root = await fixture(t, { 'api.thrift': '', 'shared/types.thrift': types, 'other/types.thrift': 'struct Payload {}' });
+  const types = 'include "base.thrift"\n// Main payload.\nstruct Payload { 1: base.Data data }\nconst i32 COUNT = 42';
+  const root = await fixture(t, {
+    'api.thrift': '', 'shared/types.thrift': types, 'other/types.thrift': 'struct Payload {}',
+    'shared/base.thrift': 'struct Data {}', 'other/base.thrift': 'struct Data { 1: string path }',
+  });
   const uri = (path) => pathToFileURL(join(root, path)).href;
   const api = uri('api.thrift');
   const shared = uri('shared/types.thrift');
@@ -2375,6 +2381,21 @@ test('LSP treats multiple spellings of the same include as one destination', { t
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri: api, version: 2 }, contentChanges: [{ text: edited }] });
   assert.deepEqual(await codes(2), ['ambiguous-include-prefix', 'ambiguous-include-prefix']);
   assert.deepEqual(await definition(connection, api, edited, 'types.Payload', 'types.'.length), []);
+
+  await symlink(join(root, 'shared'), join(root, 'linked'), 'dir');
+  const alias = source.replace('include "./shared/types.thrift"', 'include "linked/types.thrift"');
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri: api, version: 3 }, contentChanges: [{ text: alias }] });
+  assert.deepEqual(await codes(3), ['redundant-include', 'redundant-include', 'redundant-include']);
+  assertTarget(await definition(connection, api, alias, 'types.Payload', 'types.'.length), shared, types, 'Payload');
+  assert.equal((await definition(connection, api, alias, 'linked/types.thrift', 8))[0].targetUri, uri('linked/types.thrift'));
+
+  await symlink(join(root, 'shared/types.thrift'), join(root, 'other/model.thrift'), 'file');
+  // Both includes use the model prefix and point to one file, with different
+  // lexical parent directories for its own include of base.thrift.
+  const moved = 'include "shared/model.thrift"\ninclude "other/model.thrift"\nstruct Api { 1: model.Payload data }';
+  await symlink(join(root, 'shared/types.thrift'), join(root, 'shared/model.thrift'), 'file');
+  await connection.sendNotification('textDocument/didChange', { textDocument: { uri: api, version: 4 }, contentChanges: [{ text: moved }] });
+  assert.deepEqual(await codes(4), ['ambiguous-include-prefix', 'ambiguous-include-prefix']);
 });
 
 test('LSP points ambiguous include prefixes at their paths instead of at their uses', { timeout: 15000 }, async (t) => {
@@ -2549,6 +2570,37 @@ test('LSP validates structured annotation types and transitive scopes', { timeou
   const create = fixes.find(({ title }) => title === "Create struct 'Missing'");
   assert.ok(create);
   assert.ok(create.edit.changes[scopeUri][0].newText.includes('struct Missing {}'));
+});
+
+test('LSP filters local and auto-imported annotations by the application scope', { timeout: 15000 }, async (t) => {
+  const source = [
+    'package "example.dev/api"',
+    'include "scope.thrift"',
+    '@scope.Struct struct MarkStruct {}',
+    '@scope.Field struct MarkField {}',
+    'struct Holder { @Mark 1: string field }',
+    '@Mark struct TopLevel {}',
+  ].join('\n');
+  const annotations = [
+    'package "example.dev/annotations"',
+    'include "scope.thrift"',
+    '@scope.Struct struct MarkExternalStruct {}',
+    '@scope.Field struct MarkExternalField {}',
+  ].join('\n');
+  const root = await fixture(t, {
+    'api.thrift': source,
+    'external.thrift': annotations,
+    'scope.thrift': 'package "facebook.com/thrift/annotation"\nstruct Field {}\nstruct Struct {}',
+  });
+  const uri = pathToFileURL(join(root, 'api.thrift')).href;
+  const { connection } = await startServer(t, {
+    rootUri: pathToFileURL(root).href,
+    capabilities: { workspace: { configuration: true } },
+  }, ({ items }) => items.map(() => ({ dialect: 'fbthrift' })));
+  await open(connection, uri, source);
+  const labels = async (needle, shift) => (await completion(connection, uri, source, needle, shift)).map(({ label }) => label).sort();
+  assert.deepEqual(await labels('@Mark 1:', 5), ['MarkField', 'external.MarkExternalField']);
+  assert.deepEqual(await labels('@Mark struct', 5), ['MarkStruct', 'external.MarkExternalStruct']);
 });
 
 test('LSP validates unopened workspace files on demand', { timeout: 15000 }, async (t) => {
@@ -2730,6 +2782,8 @@ test('LSP type definition follows typedef chains without changing ordinary defin
     'service Api { void execute(1: alias.PublicRequest input) throws (1: Failure issue) }',
     'const Holder SAMPLE = {"request": {}, mode: ACTIVE}',
     'const map<string, Local> PLAIN = {"request": {}}',
+    'const alias.PublicMode MODE_KEY = ACTIVE',
+    'const map<alias.PublicMode, string> BY_MODE = { MODE_KEY: "ok" }',
     'const alias.PublicRequest DEFAULT = {}',
     'const alias.PublicRequest COPY = DEFAULT',
     'const alias.PublicRequest IMPORTED_COPY = alias.DEFAULT',
@@ -2768,6 +2822,7 @@ test('LSP type definition follows typedef chains without changing ordinary defin
     assert.deepEqual(result[0].originSelectionRange, { start, end: { ...start, character: start.character + name.length } });
   }
   assertTarget(await typeDefinition('mode: ACTIVE'), modelUri, model, 'Mode');
+  assertTarget(await typeDefinition('MODE_KEY:'), modelUri, model, 'Mode');
   assertTarget(await typeDefinition('issue)'), uri, source, 'Failure');
   assertTarget(await typeDefinition('DEFAULT ='), modelUri, model, 'Request');
   assertTarget(await definition(connection, uri, source, 'COPY = DEFAULT', 'COPY = '.length), uri, source, 'DEFAULT');
@@ -3262,8 +3317,16 @@ test('dialect profiles validate packages, field policies, enum qualification, an
   assert.ok((await thriftgo.diagnostics((item) => item.uri === 'untitled:thriftgo')).diagnostics.some(({ code }) => code === 'missing-go-namespace'));
   const apache = await startServer(t, { capabilities: { workspace: { configuration: true } } },
     ({ items }) => items.map(() => ({ dialect: 'apache' })));
-  await open(apache.connection, 'untitled:apache', 'struct ApacheType {}');
-  assert.ok(!(await apache.diagnostics((item) => item.uri === 'untitled:apache')).diagnostics.some(({ code }) => code === 'missing-go-namespace'));
+  const apacheUri = 'untitled:apache';
+  await open(apache.connection, apacheUri,
+    'struct ApacheType { string first, 1: i32 positive, string second, -4: i32 legacy, string finalField }\n' +
+    'service Api { void run(i32 first, 1: i32 explicitArg, i32 last) }');
+  const apacheFound = (await apache.diagnostics((item) => item.uri === apacheUri)).diagnostics;
+  assert.deepEqual(apacheFound.map(({ code }) => code), ['apache-nonpositive-field-id']);
+  const hints = await apache.connection.sendRequest('textDocument/inlayHint', {
+    textDocument: { uri: apacheUri }, range: { start: { line: 0, character: 0 }, end: { line: 3, character: 0 } },
+  });
+  assert.deepEqual(hints.map(({ label }) => label), ['-1:', '-2:', '-4:', '-1:', '-2:']);
 });
 
 test('deprecated metadata resolves the canonical annotation and reaches auto-import completion', { timeout: 15000 }, async (t) => {
@@ -3273,6 +3336,8 @@ test('deprecated metadata resolves the canonical annotation and reaches auto-imp
     'const string Literal = " deprecated "',
     'struct Note {} (note = " deprecated ")',
     'struct Legacy {} (deprecated = "Use another type")',
+    'enum State { STALE (deprecated), STABLE }',
+    'const State CURRENT = ST',
   ].join('\n');
   const root = await fixture(t, {
     'scope.thrift': 'package "facebook.com/thrift/annotation"\nstruct Deprecated {}',
@@ -3293,6 +3358,9 @@ test('deprecated metadata resolves the canonical annotation and reaches auto-imp
   assert.deepEqual(symbols.filter(({ tags }) => tags?.includes(1)).map(({ name }) => name), ['Legacy']);
   const workspace = await connection.sendRequest('workspace/symbol', { query: 'NotOld' });
   assert.equal(workspace.find(({ name }) => name === 'NotOld').tags, undefined);
+  const members = await completion(connection, fake, fakeSource, '= ST', '= ST'.length);
+  assert.deepEqual(members.filter(({ label }) => !label.includes('.')).map(({ label, tags }) => [label, tags ?? []]),
+    [['STALE', [1]], ['STABLE', []]]);
 
   const source = 'struct Auto { 1: Ol value }';
   await open(connection, auto, source);
@@ -3329,4 +3397,38 @@ test('formatter wraps full long signatures, type arguments, and structured annot
   assert.ok(formatted.includes('1: map<\n'));
   await connection.sendNotification('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: formatted }] });
   assert.deepEqual(await format(), []);
+});
+
+test('formatting discards edits when the document changes during configuration lookup', { timeout: 15000 }, async (t) => {
+  const uri = 'untitled:format-versions';
+  let gate;
+  const { connection, diagnostics } = await startServer(t, { capabilities: { workspace: { configuration: true } } }, async ({ items }) => {
+    if (gate) {
+      const { started, release } = gate;
+      gate = undefined;
+      started.resolve();
+      await release.promise;
+    }
+    return items.map(() => ({}));
+  });
+  await open(connection, uri, 'struct First{1:i32 field}');
+  const request = { textDocument: { uri }, options: { insertSpaces: true, tabSize: 2 } };
+  const methods = [
+    ['textDocument/formatting', request],
+    ['textDocument/rangeFormatting', { ...request, range: { start: { line: 0, character: 0 }, end: { line: 1, character: 0 } } }],
+  ];
+  for (const [index, [method, params]] of methods.entries()) {
+    const version = index + 1;
+    await diagnostics((item) => item.uri === uri && item.version === version);
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    gate = { started, release };
+    const pending = connection.sendRequest(method, params);
+    await started.promise;
+    await connection.sendNotification('textDocument/didChange', {
+      textDocument: { uri, version: version + 1 }, contentChanges: [{ text: `struct Edited${version}{1:i64 changed}` }],
+    });
+    release.resolve();
+    assert.deepEqual(await pending, []);
+  }
 });

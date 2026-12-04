@@ -47,9 +47,12 @@ fn Parser::field(
   self : Parser,
   kind : NodeKind,
   depth : Int32,
-) -> (SyntaxNode, IntegerLiteral?) {
+) -> (SyntaxNode, Bool, IntegerLiteral?) {
   let (start, documentation) = self.documented_start()
-  let id = if self.current().kind == Number || self.at("-") || self.at("+") {
+  let explicit_id = self.current().kind == Number ||
+    self.at("-") ||
+    self.at("+")
+  let id = if explicit_id {
     let id = self.integer()
     if self.expect(":") {
       id
@@ -120,6 +123,7 @@ fn Parser::field(
       value_span~,
       deprecated~,
     ),
+    explicit_id,
     id,
   )
 }
@@ -138,25 +142,37 @@ fn Parser::fields(
   }
   let names = self.duplicate_scope()
   let ids = self.duplicate_scope()
-  let mut next_id = Some(1N)
+  let mut next_id = Some(if self.apache_field_ids { -1N } else { 1N })
   while !self.eof() &&
         !self.at(close) &&
         !self.at("}") &&
         !is_definition(self.current().text) {
     let before = self.cursor
-    let explicit_id = self.current().kind == Number ||
-      self.at("-") ||
-      self.at("+")
-    let (field, id) = self.field(kind, depth)
+    let (field, explicit_id, id) = self.field(kind, depth)
     if field.name != "<missing>" {
       let mut field_id = None
       if !(field.type_ is Some(Invalid)) {
-        let value = if explicit_id {
-          id.bind(fn(id) { id.value() })
+        let specified = id.bind(fn(id) { id.value() })
+        let mut value = if explicit_id { specified } else { next_id }
+        if self.apache_field_ids {
+          let nonpositive = specified is Some(number) && number <= 0N
+          if nonpositive && id is Some(id) {
+            if self.check_semantics {
+              self.diagnostics.push({
+                code: "apache-nonpositive-field-id",
+                message: "Apache Thrift ignores nonpositive explicit field IDs by default.",
+                span: id.span,
+                severity: Some("warning"),
+              })
+            }
+            value = next_id
+          }
+          if !explicit_id || nonpositive {
+            next_id = value.map(fn(value) { value - 1N })
+          }
         } else {
-          next_id
+          next_id = value.map(fn(value) { value + 1N })
         }
-        next_id = value.map(fn(value) { value + 1N })
         if value is Some(value) && value >= -2147483648N && value <= 2147483647N {
           field_id = Some(value.to_int())
         }

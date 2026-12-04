@@ -6,7 +6,7 @@ import { documentKey, documentRange, type DocumentAnalysis } from './documents';
 import { isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
 import { declarationCycles } from './declaration-cycles';
 import { ValueDiagnostics } from './value-diagnostics';
-import { annotationTarget } from './metadata';
+import { annotationsOn, annotationScopeInfo, annotationTarget, annotationTargetScopes } from './metadata';
 import { canIdentifyUnusedIncludes } from './includes';
 
 export interface SemanticDiagnostic extends CoreDiagnostic {
@@ -25,20 +25,6 @@ interface MethodDeclaration {
   method: CoreSymbol;
 }
 
-type AnnotationScope = 'Program' | 'Struct' | 'Union' | 'Exception' | 'ThrownException' | 'Field' |
-  'Typedef' | 'Service' | 'Interaction' | 'Function' | 'FunctionParameter' | 'EnumValue' | 'Const' | 'Enum';
-
-const annotationTargetScopes: Partial<Record<CoreSymbol['kind'], AnnotationScope>> = {
-  package: 'Program',
-  struct: 'Struct', union: 'Union', exception: 'Exception', field: 'Field', typedef: 'Typedef',
-  service: 'Service', interaction: 'Interaction', method: 'Function', parameter: 'FunctionParameter', throw: 'ThrownException',
-  enum: 'Enum', 'enum-member': 'EnumValue', const: 'Const',
-};
-
-function annotationsOn(scope: ReferenceScope, symbol: CoreSymbol): CoreReference[] {
-  return scope.analysis.references.filter((reference) => reference.annotation && annotationTarget(scope.analysis, reference) === symbol);
-}
-
 async function hasCanonicalAnnotation(
   scope: ReferenceScope,
   symbol: CoreSymbol,
@@ -55,45 +41,6 @@ async function hasCanonicalAnnotation(
     if (packageName === 'facebook.com/thrift/annotation') return true;
   }
   return false;
-}
-
-async function annotationScopeInfo(
-  target: ResolvedReference,
-  resolver: ReferenceResolver,
-  cancellation: CancellationToken,
-  dialect: ThriftDialect,
-  active = new Set<CoreSymbol>(),
-): Promise<{ scopes: Set<AnnotationScope>; transitive: boolean }> {
-  const scopes = new Set<AnnotationScope>();
-  let transitive = false;
-  if (active.has(target.symbol) || active.size >= 64) return { scopes, transitive };
-  active.add(target.symbol);
-  try {
-    for (const reference of annotationsOn(target.scope, target.symbol)) {
-      if (cancellation.isCancellationRequested) break;
-      const resolved = await resolver.resolve(target.scope, reference);
-      if (typeof resolved === 'string') continue;
-      const declaration = await resolver.underlyingDeclaration(resolved);
-      if (typeof declaration === 'string' || !isRecord(declaration.symbol)) continue;
-      const name = declaration.symbol.name as AnnotationScope | 'Transitive';
-      const packageSymbol = declaration.scope.analysis.symbols.find((symbol) => symbol.kind === 'package');
-      const packageName = packageSymbol?.name.replace(/^(?:"|')|(?:"|')$/g, '');
-      const scopeMarker = dialect !== 'fbthrift' || packageName === 'facebook.com/thrift/annotation';
-      if (scopeMarker && name === 'Transitive') {
-        transitive = true;
-        continue;
-      }
-      if (scopeMarker && (Object.values(annotationTargetScopes).includes(name as AnnotationScope) || name === 'Program')) {
-        scopes.add(name as AnnotationScope);
-        continue;
-      }
-      const inherited = await annotationScopeInfo(declaration, resolver, cancellation, dialect, active);
-      if (inherited.transitive) for (const scope of inherited.scopes) scopes.add(scope);
-    }
-  } finally {
-    active.delete(target.symbol);
-  }
-  return { scopes, transitive };
 }
 
 function returnTypes(method: CoreSymbol): ValueType[] {
@@ -399,7 +346,9 @@ export async function validateReferences(
         diagnostics.push({ code: 'unresolved-include', message: `Cannot find include '${entry.path}'.`, span: entry.span });
       } else if (target) {
         resolvedIncludes.add(entry.path);
-        const key = `${entry.prefix}:${documentKey(target.document.uri)}`;
+        const aliases = (root.includesByPrefix.get(entry.prefix)?.size ?? 0) > 1;
+        const identity = aliases ? await resolver.includeIdentity(target) : documentKey(target.document.uri);
+        const key = `${entry.prefix}:${identity}`;
         const first = included.get(key);
         if (first && (await resolver.includeTargets(root, entry.prefix)).targets.size === 1) {
           redundantIncludes.add(entry.span.start);
@@ -459,7 +408,7 @@ export async function validateReferences(
         });
         continue;
       }
-      const target = annotationTarget(root.analysis, reference);
+      const target = annotationTarget(root.analysis, reference.span);
       const targetScope = target && annotationTargetScopes[target.kind];
       if (target && targetScope) {
         const identity = `${documentKey(declaration.scope.document.uri)}:${declaration.symbol.selection.start}`;

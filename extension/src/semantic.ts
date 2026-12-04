@@ -55,9 +55,23 @@ export async function semanticTokens(
   const { document, analysis } = source;
   const scope = resolver.scope(source);
   const tokens = new Map<string, Token>();
+  const { comments } = analysis;
+  const inComment = (span: Span): boolean => {
+    let low = 0;
+    let high = comments.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (comments[mid].span.end <= span.start) low = mid + 1;
+      else high = mid;
+    }
+    return low < comments.length && comments[low].span.start < span.end;
+  };
   const add = (span: Span | undefined, type: TokenType, modifiers: TokenModifier[] = []) => {
     if (!span) return;
-    for (const identifier of identifiers(document, span)) tokens.set(`${identifier.start}:${identifier.end}`, { span: identifier, type, modifiers });
+    for (const identifier of identifiers(document, span)) {
+      if (inComment(identifier)) continue;
+      tokens.set(`${identifier.start}:${identifier.end}`, { span: identifier, type, modifiers });
+    }
   };
   const declarations = async (symbols: CoreSymbol[]): Promise<void> => {
     for (const symbol of symbols) {

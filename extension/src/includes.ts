@@ -45,8 +45,12 @@ export async function organizeIncludes(
     const line = plainIncludeLine(source, entry.span);
     if (!line) continue;
     const target = await resolver.include(scope, entry.path);
-    const identity = target ? `${entry.prefix}:${documentKey(target.document.uri)}` : `${entry.prefix}:path:${entry.path}`;
-    const ambiguous = (scope.includesByPrefix.get(entry.prefix)?.size ?? 0) > 1;
+    const aliases = (scope.includesByPrefix.get(entry.prefix)?.size ?? 0) > 1;
+    const group = aliases ? await resolver.includeTargets(scope, entry.prefix) : undefined;
+    const ambiguous = !!group && (group.missing || group.targets.size > 1);
+    const identity = target && !ambiguous
+      ? `${entry.prefix}:${aliases ? await resolver.includeIdentity(target) : documentKey(target.document.uri)}`
+      : `${entry.prefix}:path:${entry.path}`;
     lines.push({ line: line.line, path: entry.path, text: line.text, identity, used: !target || ambiguous || usedPaths.has(entry.path) });
   }
 

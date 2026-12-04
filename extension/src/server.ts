@@ -34,6 +34,7 @@ import { DocumentStore, documentKey, documentRange, includeDirectories } from '.
 import { planFileRename } from './file-rename';
 import { formatDocument, formatSelection, type FormatPreferences } from './formatting';
 import { Navigation, ReferenceResolver } from './navigation';
+import { annotationCompletionFilter } from './metadata';
 import { isFixableDiagnostic, quickFixes } from './quick-fixes';
 import { organizeIncludes } from './includes';
 import { ReferenceSearch } from './references';
@@ -93,6 +94,12 @@ function configuredPaths(settings: { includePaths?: unknown } | undefined): stri
 function configuredDialect(settings: { dialect?: unknown } | undefined): ThriftDialect {
   return settings?.dialect === 'apache' || settings?.dialect === 'thriftgo' || settings?.dialect === 'fbthrift'
     ? settings.dialect : 'compatible';
+}
+
+async function dialectFor(uri: string): Promise<ThriftDialect> {
+  return supportsConfiguration
+    ? configuredDialect(await connection.workspace.getConfiguration({ scopeUri: uri, section: 'moonbitThrift' }))
+    : initialDialect;
 }
 
 function formatPreferences(settings: { formatting?: { maxLineLength?: unknown; wrapParameters?: unknown; wrapCollections?: unknown; wrapAnnotations?: unknown } } | undefined): FormatPreferences {
@@ -282,13 +289,10 @@ async function publishDiagnostics(document: TextDocument, cancellation: Cancella
     const compilerCheck = compilerOpenChecks.get(document);
     if (compilerCheck) await compilerCheck;
     if (!current()) return 0;
-    const analysis = store.analyze(document);
-    const settings = supportsConfiguration
-      ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift' })
-      : undefined;
+    const dialect = await dialectFor(document.uri);
     if (!current()) return 0;
-    const semantic = await validateReferences({ document, analysis }, resolver, cancellation,
-      supportsConfiguration ? configuredDialect(settings) : initialDialect);
+    const analysis = store.analyze(document, dialect === 'apache');
+    const semantic = await validateReferences({ document, analysis }, resolver, cancellation, dialect);
     if (!current()) return 0;
     dependencies.keep(document.uri, candidates);
     const diagnostics = [...analysis.diagnostics, ...semantic].map((diagnostic: SemanticDiagnostic): Diagnostic => ({
@@ -770,12 +774,14 @@ connection.onFoldingRanges(({ textDocument }, cancellation) => {
 connection.onDocumentFormatting(async ({ textDocument, options }, cancellation) => {
   const document = documents.get(textDocument.uri);
   if (!document || cancellation.isCancellationRequested) return [];
-  const source = document.getText();
+  const version = document.version;
   const settings = supportsConfiguration
     ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift' })
     : undefined;
+  if (!store.isCurrent(document, version, cancellation)) return [];
+  const source = document.getText();
   const formatted = formatDocument(source, options, formatPreferences(settings));
-  return formatted === null || cancellation.isCancellationRequested ? [] : [{
+  return formatted === null ? [] : [{
     range: documentRange(document, { start: 0, end: source.length }),
     newText: formatted,
   }];
@@ -784,10 +790,12 @@ connection.onDocumentFormatting(async ({ textDocument, options }, cancellation) 
 connection.onDocumentRangeFormatting(async ({ textDocument, range, options }, cancellation) => {
   const document = documents.get(textDocument.uri);
   if (!document || cancellation.isCancellationRequested) return [];
-  const selection = { start: document.offsetAt(range.start), end: document.offsetAt(range.end) };
+  const version = document.version;
   const settings = supportsConfiguration
     ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift' })
     : undefined;
+  if (!store.isCurrent(document, version, cancellation)) return [];
+  const selection = { start: document.offsetAt(range.start), end: document.offsetAt(range.end) };
   return formatSelection(document.getText(), selection, options, formatPreferences(settings))
     .map(({ span, newText }) => ({ range: documentRange(document, span), newText }));
 });
@@ -858,9 +866,13 @@ connection.onCompletion(async ({ textDocument, position }, cancellation) => {
   if (!directories) return [];
   const resolver = new ReferenceResolver(store, configuredDirectories, cancellation);
   const source = { document, analysis: store.analyze(document) };
-  const items = await complete(source, offset, query, resolver, directories, cancellation);
+  const allowAnnotation = query.kind === 'annotation'
+    ? annotationCompletionFilter(source, query.span, resolver, cancellation, await dialectFor(document.uri))
+    : undefined;
   if (!store.isCurrent(document, version, cancellation)) return [];
-  const imported = await completeImports(source, query, workspaceSymbols, workspaceFolders, documents.keys(), store, resolver, cancellation);
+  const items = await complete(source, offset, query, resolver, directories, cancellation, allowAnnotation);
+  if (!store.isCurrent(document, version, cancellation)) return [];
+  const imported = await completeImports(source, query, workspaceSymbols, workspaceFolders, documents.keys(), store, resolver, cancellation, allowAnnotation);
   return store.isCurrent(document, version, cancellation) ? [...items, ...imported] : [];
 });
 
@@ -885,10 +897,13 @@ connection.languages.semanticTokens.on(async ({ textDocument }, cancellation) =>
   return store.isCurrent(document, version, cancellation) ? result : { data: [] };
 });
 
-connection.languages.inlayHint.on(({ textDocument, range }, cancellation) => {
+connection.languages.inlayHint.on(async ({ textDocument, range }, cancellation) => {
   const document = documents.get(textDocument.uri);
   if (!document || cancellation.isCancellationRequested) return [];
-  return inlayHints({ document, analysis: store.analyze(document) }, range);
+  const version = document.version;
+  const dialect = await dialectFor(document.uri);
+  if (!store.isCurrent(document, version, cancellation)) return [];
+  return inlayHints({ document, analysis: store.analyze(document, dialect === 'apache') }, range);
 });
 
 function serviceHierarchy(cancellation: CancellationToken): ServiceHierarchy {
@@ -932,7 +947,7 @@ connection.onCodeLensResolve(async (lens, cancellation) => {
     ...lens,
     command: {
       title: locations.length === 1 ? '1 implementation' : `${locations.length} implementations`,
-      command: 'editor.action.showReferences', arguments: [document.uri, data.position, locations],
+      command: 'moonbitThrift.showServiceImplementations', arguments: [document.uri, data.position, locations],
     },
   };
 });

@@ -5,6 +5,12 @@ pub fn analyze(source : String) -> String {
 }
 
 ///|
+#export_name("analyzeApache")
+pub fn analyze_apache(source : String) -> String {
+  @core.analyze_json(source, apache_field_ids=true)
+}
+
+///|
 #export_name("definitionQuery")
 pub fn definition_query(analysis_json : String, offset : Int32) -> String {
   @core.definition_query_json(analysis_json, offset)

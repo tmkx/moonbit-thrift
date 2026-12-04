@@ -8,7 +8,7 @@ import { documentKey, documentRange, escapeIncludePath, includeEdit, includeFile
 import { compatibleTypes, isRecord, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import { isThriftFile } from './workspace';
 import type { WorkspaceSymbols } from './workspace-symbols';
-import { isDeprecatedResolved } from './metadata';
+import { isDeprecatedResolved, type AnnotationFilter } from './metadata';
 
 const symbolKinds: Partial<Record<CoreSymbol['kind'], CompletionItemKind>> = {
   typedef: CompletionItemKind.TypeParameter,
@@ -70,6 +70,7 @@ export async function complete(
   resolver: ReferenceResolver,
   directories: readonly string[],
   cancellation: CancellationToken,
+  allowAnnotation?: AnnotationFilter,
 ): Promise<CompletionItem[]> {
   const { document } = source;
   if (query.kind === 'include' || query.kind === 'cpp-include') {
@@ -132,14 +133,15 @@ export async function complete(
   }
   if (queryKind === 'keyword' || queryKind === 'namespace') return [...items.values()];
   if (queryKind === 'value' && !expected && query.value_context?.path.includes('key')) return [];
-  const symbol = expected?.declaration?.symbol;
+  const expectedDeclaration = expected?.declaration;
+  const symbol = expectedDeclaration?.symbol;
   const expectedEnum = symbol?.kind === 'enum' && symbol.detail !== 'senum' ? symbol : undefined;
-  const expectedStringEnum = symbol?.kind === 'enum' && symbol.detail === 'senum' ? symbol : undefined;
-  if (expectedEnum && !prefix.includes('.')) {
-    for (const member of expectedEnum.children) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined);
-  }
-  if (expectedStringEnum && !prefix.includes('.')) {
-    for (const member of expectedStringEnum.children) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined);
+  if (expectedDeclaration && symbol?.kind === 'enum' && !prefix.includes('.')) {
+    for (const member of symbol.children) {
+      if (cancellation.isCancellationRequested) return [];
+      if (accepts(member.name)) add(member.name, CompletionItemKind.EnumMember, member.documentation || undefined,
+        await isDeprecatedResolved(expectedDeclaration.scope, member, resolver));
+    }
   }
 
   async function addSymbols(target: ReferenceScope, qualifier = ''): Promise<void> {
@@ -152,6 +154,7 @@ export async function complete(
       if (query.kind === 'annotation') {
         const declaration = await resolver.underlyingDeclaration({ scope: target, symbol: entry.symbol, span: entry.symbol.selection });
         if (typeof declaration === 'string' || !isRecord(declaration.symbol)) continue;
+        if (allowAnnotation && !await allowAnnotation(declaration)) continue;
       }
       if (query.kind === 'interaction' && entry.symbol.kind !== 'interaction') continue;
       if (entry.enumOwner && expectedEnum && entry.enumOwner !== expectedEnum) continue;
@@ -193,6 +196,7 @@ export async function completeImports(
   store: DocumentStore,
   resolver: ReferenceResolver,
   cancellation: CancellationToken,
+  allowAnnotation?: AnnotationFilter,
 ): Promise<CompletionItem[]> {
   const { document, analysis } = source;
   const referenceKind = query.kind === 'exception' || query.kind === 'annotation' || query.kind === 'interaction' ? 'type'
@@ -256,6 +260,7 @@ export async function completeImports(
       const resolved = target && declaration
         ? await resolver.underlyingDeclaration({ scope: target, symbol: declaration, span: declaration.selection }) : undefined;
       if (!resolved || typeof resolved === 'string' || !isRecord(resolved.symbol)) continue;
+      if (allowAnnotation && !await allowAnnotation(resolved)) continue;
     }
     if (query.kind === 'interaction' && declaration?.kind !== 'interaction') continue;
     seen.add(key);

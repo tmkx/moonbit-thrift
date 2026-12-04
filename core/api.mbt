@@ -147,13 +147,16 @@ pub(all) struct Analysis {
 }
 
 ///|
-pub fn analyze_json(source : String) -> String {
-  @json.to_json(analyze(source)).stringify()
+pub fn analyze_json(
+  source : String,
+  apache_field_ids~ : Bool = false,
+) -> String {
+  @json.to_json(analyze(source, apache_field_ids~)).stringify()
 }
 
 ///|
-pub fn analyze(source : String) -> Analysis {
-  let parsed = parse_document(source, check_semantics=true)
+pub fn analyze(source : String, apache_field_ids~ : Bool = false) -> Analysis {
+  let parsed = parse_document(source, check_semantics=true, apache_field_ids~)
   {
     diagnostics: parsed.diagnostics,
     symbols: parsed.nodes.map(fn(node) { node.to_symbol() }),

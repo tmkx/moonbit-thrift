@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { CodeActionKind, type CancellationToken, type CodeAction, type Diagnostic, type TextEdit } from 'vscode-languageserver/node';
 import { isDeclarationName, type Span } from './core';
 import { documentEol, documentKey, documentRange, escapeIncludePath, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, type DocumentAnalysis } from './documents';
-import { fieldKeyNameSpan, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
+import { fieldKeyReplacement, referenceEntries, type ReferenceResolver, type ReferenceScope } from './navigation';
 import { canIdentifyUnusedIncludes, redundantIncludeEdit } from './includes';
 import { workspaceThriftFiles } from './workspace';
 
@@ -123,9 +123,10 @@ export async function quickFixes(
       const record = literal && await resolver.recordFor(scope, literal.context);
       const replacement = field && record && closestName(field.name, record.symbol.children.map(({ name }) => name));
       if (field && replacement) {
+        const { span, text } = fieldKeyReplacement(document, field, replacement);
         actions.push({
           title: `Change to '${replacement}'`, kind: CodeActionKind.QuickFix, diagnostics: [diagnostic], isPreferred: true,
-          edit: { changes: { [document.uri]: [edit(source, fieldKeyNameSpan(document, field.span), replacement)] } },
+          edit: { changes: { [document.uri]: [edit(source, span, text)] } },
         });
       }
       continue;

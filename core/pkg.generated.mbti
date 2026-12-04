@@ -7,9 +7,9 @@ import {
 }
 
 // Values
-pub fn analyze(String) -> Analysis
+pub fn analyze(String, apache_field_ids? : Bool) -> Analysis
 
-pub fn analyze_json(String) -> String
+pub fn analyze_json(String, apache_field_ids? : Bool) -> String
 
 pub fn completion_query_json(String, Int32) -> String
 

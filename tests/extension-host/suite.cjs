@@ -136,6 +136,14 @@ exports.run = async () => {
     const relocated = await vscode.workspace.openTextDocument(vscode.Uri.file(join(directory, 'outer', 'deeper', 'definitions.thrift')));
     assert.equal(relocated.getText(), types.replace('"base.thrift"', '"../../base.thrift"'));
     await vscode.window.showTextDocument(service);
+    let implementationLens;
+    await waitUntil(async () => {
+      const lenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', service.uri, 20);
+      implementationLens = lenses?.find((item) => item.command?.title === '1 implementation');
+      return !!implementationLens;
+    }, 'The service implementation CodeLens did not resolve.');
+    await vscode.commands.executeCommand(implementationLens.command.command, ...implementationLens.command.arguments);
+    await vscode.commands.executeCommand('closeReferenceSearch');
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     console.log('Extension host smoke test passed: activation, outline, definition, hover, completion, and dependent diagnostics.');
   } finally {

@@ -101,17 +101,16 @@ export function includePrefixesOverlap(a: string, b: string): boolean {
 }
 
 export class DocumentStore {
-  private readonly open = new WeakMap<TextDocument, { version: number; analysis: Analysis }>();
+  private readonly open = new WeakMap<TextDocument, { version: number; standard?: Analysis; apache?: Analysis }>();
   private readonly disk = new Map<string, DocumentAnalysis>();
 
   constructor(private readonly openDocument: (uri: string) => TextDocument | undefined) {}
 
-  analyze(document: TextDocument): Analysis {
-    const previous = this.open.get(document);
-    if (previous?.version === document.version) return previous.analysis;
-    const analysis = analyzeDocument(document.getText());
-    this.open.set(document, { version: document.version, analysis });
-    return analysis;
+  analyze(document: TextDocument, apacheFieldIds = false): Analysis {
+    let cache = this.open.get(document);
+    if (cache?.version !== document.version) this.open.set(document, cache = { version: document.version });
+    const key = apacheFieldIds ? 'apache' : 'standard';
+    return cache[key] ??= analyzeDocument(document.getText(), apacheFieldIds);
   }
 
   isCurrent(document: TextDocument, version: number, cancellation: CancellationToken): boolean {
