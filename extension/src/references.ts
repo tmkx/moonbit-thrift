@@ -1,16 +1,12 @@
 import { DocumentHighlightKind, ErrorCodes, ResponseError, type CancellationToken, type DocumentHighlight, type Location, type Position, type Range } from 'vscode-languageserver/node';
-import { isDeclarationName, isFieldName, type CoreReference, type CoreSymbol, type ReferenceKind, type Span } from './core';
-import { documentKey, documentRange, isCommentAt, type DocumentAnalysis } from './documents';
+import { contains, isDeclarationName, isFieldName, type CoreReference, type CoreSymbol, type ReferenceKind } from './core';
+import { documentRange, isCommentAt, type DocumentAnalysis } from './documents';
 import { referencedInclude } from './includes';
 import { enumMemberSpan, enumOwner, enumQualifier, fieldKeyAt, fieldKeyNameSpan, fieldKeyReplacement, isRecord, type ReferenceResolver, type ReferenceScope, type ResolvedReference } from './navigation';
-import { workspaceThriftFiles } from './workspace';
+import { referenceFiles } from './workspace';
 
 type Target = Omit<ResolvedReference, 'span'> & { kind: ReferenceKind | 'field'; range: Range; owner?: CoreSymbol };
 type Occurrence = Location & { replacement?: string };
-
-function contains(span: Span, offset: number): boolean {
-  return span.start < span.end && span.start <= offset && offset <= span.end;
-}
 
 function conflict(name: string): never {
   throw new ResponseError(ErrorCodes.InvalidParams, `Renaming would shadow a reference to '${name}'.`);
@@ -85,10 +81,7 @@ export class ReferenceSearch {
     if (!target || this.cancellation.isCancellationRequested) return [];
     const result: Location[] = [];
     const candidates = await indexed?.();
-    const local = [...opened, target.document.uri];
-    const uris = candidates
-      ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
-      : await workspaceThriftFiles(folders, local, this.cancellation, true);
+    const uris = await referenceFiles(folders, [...opened, target.document.uri], this.cancellation, candidates);
     for (const uri of await this.resolver.reachableUris(uris)) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);
@@ -146,10 +139,7 @@ export class ReferenceSearch {
 
     const result: (Location & { distance: number })[] = [];
     const candidates = await indexed?.(target.symbol.name);
-    const local = [...opened, target.scope.document.uri];
-    const uris = candidates
-      ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
-      : await workspaceThriftFiles(folders, local, this.cancellation, true);
+    const uris = await referenceFiles(folders, [...opened, target.scope.document.uri], this.cancellation, candidates);
     for (const uri of await this.resolver.reachableUris(uris)) {
       if (this.cancellation.isCancellationRequested) return [];
       const scope = await this.resolver.load(uri);
@@ -238,11 +228,9 @@ export class ReferenceSearch {
     target: Target, folders: readonly string[], opened: Iterable<string>, includeDeclaration: boolean,
     { newName, candidates }: { newName?: string; candidates?: readonly string[] } = {},
   ): Promise<Occurrence[]> {
-    const local = [...opened, target.scope.document.uri];
     // Rename must not omit a file just because its watcher event has not arrived.
-    const uris = newName === undefined && candidates
-      ? [...new Map([...local, ...candidates].map((uri) => [documentKey(uri), uri])).values()]
-      : await workspaceThriftFiles(folders, local, this.cancellation, true);
+    const uris = await referenceFiles(folders, [...opened, target.scope.document.uri], this.cancellation,
+      newName === undefined ? candidates : undefined);
     return this.occurrencesIn(target, await this.resolver.reachableUris(uris), includeDeclaration, newName);
   }
 

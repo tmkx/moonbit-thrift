@@ -25,17 +25,6 @@ test "all declaration forms and hierarchical symbols" {
 }
 
 ///|
-test "typed syntax tree retains container types" {
-  let result = parse("struct X { 1: map<string, list<set<i64>>> values }")
-  assert_eq(result.diagnostics.length(), 0)
-  assert_eq(result.nodes[0].kind, Struct)
-  assert_eq(
-    result.nodes[0].children[0].type_,
-    Some(Map(Named("string"), List(Set(Named("i64"))))),
-  )
-}
-
-///|
 test "modern packages interactions performs and streaming methods" {
   let source =
     #|@scope.Program

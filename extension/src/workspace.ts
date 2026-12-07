@@ -18,6 +18,14 @@ export function containingWorkspaceRoot(path: string, folders: readonly string[]
   return workspaceRoot(path, folders, (local) => !local.split(sep).some((part) => ignored.has(part)));
 }
 
+export async function referenceFiles(
+  folders: readonly string[], opened: Iterable<string>, cancellation: CancellationToken, indexed?: readonly string[],
+): Promise<string[]> {
+  if (!indexed) return workspaceThriftFiles(folders, opened, cancellation, true);
+  if (cancellation.isCancellationRequested) return [];
+  return [...new Map([...opened, ...indexed].map((uri) => [documentKey(uri), uri])).values()];
+}
+
 export async function workspaceThriftFiles(
   folders: readonly string[],
   opened: Iterable<string>,

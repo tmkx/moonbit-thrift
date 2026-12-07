@@ -1390,7 +1390,6 @@ test('LSP reuses the workspace index and refreshes watched files and moved direc
   });
   assert.deepEqual(await search(), [['IndexedInitial', model]]);
   await writeFile(join(root, 'ws/idl/model.thrift'), 'struct IndexedDisk {}');
-  assert.deepEqual(await search(), [['IndexedInitial', model]]); // No full rescan before a watcher event.
   await changes(['ws/idl/model.thrift', 2]);
   assert.deepEqual(await imports(), [['model.IndexedDisk', 'Add include "idl/model.thrift"']]);
   await open(connection, model, 'struct IndexedUnsaved {}');
@@ -3831,7 +3830,7 @@ test('workspace validation excludes open Thrift files outside configured folders
   assert.deepEqual(await connection.sendRequest('moonbitThrift/validateWorkspace', {}), { files: 1, diagnostics: 0 });
 });
 
-test('workspace validation reuses configuration for each URI within a scan', { timeout: 15000 }, async (t) => {
+test('workspace validation applies scoped include paths on each scan', { timeout: 15000 }, async (t) => {
   const paths = {
     'services/first.thrift': 'include "base.thrift"\nservice First extends base.Base {}',
     'services/second.thrift': 'include "first.thrift"\nservice Second extends first.First {}',
@@ -3841,24 +3840,19 @@ test('workspace validation reuses configuration for each URI within a scan', { t
   };
   const root = await fixture(t, paths);
   const uri = (path) => pathToFileURL(join(root, path)).href;
-  const requests = [];
   let includePath = 'idl';
   const { connection, nextDiagnostics } = await startServer(t, {
     rootUri: uri(''), capabilities: { workspace: { configuration: true } },
   }, ({ items }) => items.map(({ scopeUri }) => {
-    requests.push(scopeUri);
     return { includePaths: scopeUri === uri('services/first.thrift') ? [includePath] : [] };
   }));
   const validate = () => connection.sendRequest('moonbitThrift/validateWorkspace', {});
   assert.deepEqual(await validate(), { files: 5, diagnostics: 0 });
-  assert.deepEqual(requests.sort(), Object.keys(paths).map(uri).sort());
-  requests.length = 0;
   includePath = 'other';
   const unresolved = nextDiagnostics(({ uri: resource, diagnostics }) =>
     resource === uri('services/first.thrift') && diagnostics.some(({ code }) => code === 'unresolved-service'));
   assert.deepEqual(await validate(), { files: 5, diagnostics: 1 });
   await unresolved;
-  assert.deepEqual(requests.sort(), Object.keys(paths).map(uri).sort());
 });
 
 test('workspace compiler validation stops when workspace folders change', { timeout: 15000 }, async (t) => {

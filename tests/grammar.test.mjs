@@ -38,7 +38,8 @@ function scopesAt(source, needle) {
 }
 
 function assertMethod(source, needle) {
-  assert.ok(scopesAt(source, needle).includes('entity.name.function.thrift'), `Missing method scope for ${needle}: ${scopesAt(source, needle).join(', ')}`);
+  const scopes = scopesAt(source, needle);
+  assert.ok(scopes.includes('entity.name.function.thrift'), `Missing method scope for ${needle}: ${scopes.join(', ')}`);
 }
 
 function assertNotMethod(source, needle) {

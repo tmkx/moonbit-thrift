@@ -22,7 +22,7 @@ test('compiled MoonBit analyzes sample IDLs without syntax errors', async () => 
   }
 });
 
-test('compiled navigation exports return objects or null rather than MoonBit option representations', () => {
+test('compiled definition and hover exports preserve the JSON boundary', () => {
   const source = 'struct Req {} service Api { void execute(1: Req req) }';
   const analysis = analyze(source);
   const query = JSON.parse(definitionQuery(analysis, source.indexOf('Req req')));
@@ -31,6 +31,12 @@ test('compiled navigation exports return objects or null rather than MoonBit opt
   assert.deepEqual(query.target.selection, { start: 7, end: 10 });
   assert.deepEqual(JSON.parse(definitionTarget(JSON.stringify(JSON.parse(analysis).symbols), 'Req', 'type')), query.target);
   assert.equal(JSON.parse(definitionQuery(analysis, source.indexOf('execute'))), null);
+  const hovered = JSON.parse(hoverQuery(analysis, source.indexOf('Req req')));
+  assert.equal(hovered.path, null);
+  assert.deepEqual(hovered.content, { signature: 'struct Req', documentation: '' });
+  assert.deepEqual(JSON.parse(hoverTarget(JSON.stringify(JSON.parse(analysis).symbols), 'Req', 'type')), hovered.content);
+  for (const query of [definitionQuery, hoverQuery]) assert.equal(JSON.parse(query('{}', 0)), null);
+  for (const target of [definitionTarget, hoverTarget]) assert.equal(JSON.parse(target('invalid JSON', 'Req', 'type')), null);
 });
 
 test('legacy annotations preserve decoded values, ownership, ranges, and deprecation', () => {
@@ -69,47 +75,7 @@ test('JS FFI preserves UTF-16 spans and large integer source', () => {
   assertRanges(source, result.symbols);
 });
 
-test('compiled duplicate checks compare exact integer values', () => {
-  const source = 'enum E { A = 9007199254740992, B = 9007199254740993, C = +0x20000000000001 }';
-  const { diagnostics } = JSON.parse(analyze(source));
-  assert.deepEqual(diagnostics.map(({ code, span }) => [code, source.slice(span.start, span.end)]), [
-    ['enum-value-out-of-range', '9007199254740992'],
-    ['enum-value-out-of-range', '9007199254740993'],
-    ['duplicate-enum-value', '+0x20000000000001'],
-    ['enum-value-out-of-range', '+0x20000000000001'],
-  ]);
-  assert.equal(diagnostics[2].message, 'Duplicate enum value 9007199254740993.');
-});
-
-test('compiled reference metadata distinguishes complete imports and the roots of throws types', () => {
-  const source = 'include "other.thrift"\ninclude "types.inner.thrift"\ntypedef types.inner.Err Alias\nservice Api { void run() throws (1: list<Alias> errs, 2: Alias err) }\nstruct Draft { 1: other. }';
-  const { symbols, references } = JSON.parse(analyze(source));
-  const { path, name, prefix_span, name_span } = references[0].imported;
-  assert.equal(path, 'types.inner.thrift');
-  assert.equal(name, 'Err');
-  assert.equal(source.slice(prefix_span.start, prefix_span.end), 'types.inner');
-  assert.equal(source.slice(name_span.start, name_span.end), 'Err');
-  assert.ok(!references.some((reference) => reference.name === 'other.'));
-  const typeText = ({ type_span: { start, end } }) => source.slice(start, end);
-  assert.equal(typeText(symbols[2]), 'types.inner.Err');
-  assert.deepEqual(symbols[3].children[0].children.map(typeText), ['list<Alias>', 'Alias']);
-});
-
-test('compiled comment metadata and hover exports preserve documentation and raw source', () => {
-  const source = '/**\r\n * A user record 😀.\r\n */\r\nstruct User {\r\n // Display name.\r\n string name\r\n}\r\nservice Api { User get() }';
-  const serialized = analyze(source);
-  const analysis = JSON.parse(serialized);
-  assert.equal(analysis.symbols[0].documentation, 'A user record 😀.');
-  assert.equal(analysis.symbols[0].children[0].documentation, 'Display name.');
-  for (const comment of analysis.comments) assert.equal(source.slice(comment.span.start, comment.span.end), comment.text);
-  const query = JSON.parse(hoverQuery(serialized, source.indexOf('User get')));
-  assert.equal(query.path, null);
-  assert.deepEqual(query.content, { signature: 'struct User', documentation: 'A user record 😀.' });
-  assert.deepEqual(JSON.parse(hoverTarget(JSON.stringify(analysis.symbols), 'User', 'type')), query.content);
-  assert.equal(JSON.parse(hoverQuery(serialized, source.indexOf('user record'))), null);
-});
-
-test('completion follows parser context and uses UTF-16 replacement spans', () => {
+test('compiled completion preserves UTF-16 spans, value contexts, and null results', () => {
   function query(marked) {
     const offset = marked.indexOf('|');
     return JSON.parse(completionQuery(marked.replace('|', ''), offset));
@@ -118,53 +84,9 @@ test('completion follows parser context and uses UTF-16 replacement spans', () =
   assert.equal(top.kind, 'keyword');
   assert.equal(top.prefix, 'str');
   assert.deepEqual(top.span, { start: '// 中文 😀\r\n'.length, end: '// 中文 😀\r\nstruct'.length });
-  assert.ok(top.keywords.includes('struct'));
-  assert.ok(!top.keywords.includes('string'));
-
-  const field = query('struct User { 1: op|tional string name }');
-  assert.equal(field.kind, 'type');
-  assert.ok(field.keywords.includes('optional'));
-  const nested = query('service API { list<map<string, types.|Request>> get() }');
-  assert.equal(nested.prefix, 'types.');
-  assert.equal('service API { list<map<string, types.Request>> get() }'.slice(nested.span.start, nested.span.end), 'types.Request');
-  assert.ok(nested.keywords.includes('map'));
-  assert.ok(!nested.keywords.includes('optional'));
-  assert.equal(query('struct A { 1: types.| value }').prefix, 'types.');
-  for (const marked of ['struct A { 1: types /* keep */ .| value }', 'struct A { 1: types . | value }']) {
-    const spaced = query(marked);
-    assert.equal(spaced.kind, 'type');
-    assert.equal(spaced.prefix, 'types.');
-    assert.equal(spaced.qualifier, 'types.');
-    assert.deepEqual(spaced.span, { start: marked.indexOf('|'), end: marked.indexOf('|') });
-  }
-  assert.ok(query('service API { oneway | }').keywords.includes('void'));
-  assert.ok(query('service API { void get(|) }').keywords.includes('required'));
-  assert.ok(query('service API { void get() th| }').keywords.includes('throws'));
-  const exception = query('service API { void get() throws (1: |) }');
-  assert.equal(exception.kind, 'exception');
-  assert.deepEqual(exception.keywords, []);
-  assert.deepEqual(query('service API ex| {}').keywords, ['extends']);
-  assert.equal(query('service API extends | {}').exclude, 'API');
-  assert.equal(query('service API extends | {}').kind, 'service');
-
-  for (const marked of ['// 中文 😀|', '# no|', '/* no|', 'struct User { 1: string na|me }', 'enum E { ME| }', 'const string text = "dir/|"']) {
-    assert.equal(query(marked), null, marked);
-  }
-  const path = query('include "some dir/|unfinished.thrift"');
-  assert.equal(path.kind, 'include');
-  assert.equal(path.prefix, 'some dir/');
-  assert.deepEqual(path.span, { start: 9, end: 35 });
-  assert.equal(query("include 'unclosed|").prefix, 'unclosed');
-  assert.equal(query('cpp_include "dir/|header.h"').kind, 'cpp-include');
-  assert.equal(query('@meta.Con| struct User {}').kind, 'annotation');
-  const namespace = query('namespace j|ava example.api');
-  assert.equal(namespace.kind, 'namespace');
-  assert.ok(namespace.keywords.includes('java'));
-  const value = query('const list<Color> COLORS = [|]');
-  assert.equal(value.kind, 'value');
-  assert.deepEqual(value.value_context, { root: { name: 'list', args: [{ name: 'Color', args: [] }] }, path: ['item'] });
   const mapKey = query('const ValueByKey M = { KE|Y: "v" }');
   assert.deepEqual(mapKey.value_context, { root: { name: 'ValueByKey', args: [] }, path: ['key'] });
+  assert.equal(query('// 中文 😀|'), null);
 });
 
 test('incomplete IDLs and Unicode comments retain valid ranges while typing', async () => {

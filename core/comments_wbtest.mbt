@@ -234,34 +234,4 @@ test "hover queries resolve imported docs through the existing include rules" {
   assert_eq(query.path, Some("types.thrift"))
   assert_eq(query.name, "User")
   assert_eq(query.content, None)
-  let imported = analyze("/** A user record. */ struct User {}")
-  let json = hover_target_json(
-    @json.to_json(imported.symbols).stringify(),
-    "User",
-    "type",
-  )
-  assert_true(
-    @json.parse(json[:])
-    is { "signature": "struct User", "documentation": "A user record.", .. },
-  )
-}
-
-///|
-test "hover JSON contract uses explicit null and ignores non-symbol positions" {
-  let source = "/** Doc. */ struct User {} service Api { missing.User get() }"
-  let json = hover_query_json(
-    analyze_json(source),
-    source.find("User {}").unwrap(),
-  )
-  assert_true(
-    @json.parse(json[:])
-    is { "path": Null, "content": { "documentation": "Doc.", .. }, .. },
-  )
-  assert_eq(hover_query_json(analyze_json(source), 1), "null")
-  assert_eq(
-    hover_query_json(analyze_json(source), source.find("missing.User").unwrap()),
-    "null",
-  )
-  assert_eq(hover_query_json("{}", 0), "null")
-  assert_eq(hover_target_json("invalid JSON", "User", "type"), "null")
 }

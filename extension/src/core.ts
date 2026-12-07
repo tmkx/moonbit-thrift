@@ -15,6 +15,21 @@ export interface Span {
   end: number;
 }
 
+export function contains(span: Span, offset: number): boolean {
+  // Include the token's end so a keyboard cursor can navigate it.
+  return span.start < span.end && span.start <= offset && offset <= span.end;
+}
+
+export function symbolAt(symbols: readonly CoreSymbol[], offset: number): CoreSymbol | undefined {
+  for (const symbol of symbols) {
+    if (contains(symbol.selection, offset)) return symbol;
+    if (contains(symbol.span, offset)) {
+      const child = symbolAt(symbol.children, offset);
+      if (child) return child;
+    }
+  }
+}
+
 export type SymbolKind =
   | 'include' | 'package' | 'namespace' | 'typedef' | 'const' | 'enum' | 'enum-member'
   | 'struct' | 'union' | 'exception' | 'service' | 'interaction' | 'performs' | 'method' | 'field'

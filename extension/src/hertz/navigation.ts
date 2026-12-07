@@ -3,7 +3,7 @@ import { dirname, join, posix } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { CancellationToken, LocationLink, Position } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CoreSymbol } from '../core';
+import { symbolAt, type CoreSymbol } from '../core';
 import { documentRange, type DocumentAnalysis } from '../documents';
 import { containingWorkspaceRoot } from '../workspace';
 import { GoFile, type GoFunction } from './go';
@@ -154,9 +154,8 @@ class HertzProject {
 
 export function hertzMethodAt(source: DocumentAnalysis, position: Position): CoreSymbol | undefined {
   const offset = source.document.offsetAt(position);
-  const method = source.analysis.symbols.filter(({ kind }) => kind === 'service').flatMap(({ children }) => children)
-    .find(({ kind, selection }) => kind === 'method' && selection.start <= offset && offset <= selection.end);
-  return method?.annotations?.some(({ name, value }) => value != null &&
+  const method = symbolAt(source.analysis.symbols.filter(({ kind }) => kind === 'service'), offset);
+  return method?.kind === 'method' && method.annotations?.some(({ name, value }) => value != null &&
     (name === 'api.handler_path' || (name.startsWith('api.') && httpMethods.has(name.slice(4))))) ? method : undefined;
 }
 

@@ -1,9 +1,9 @@
 import { SymbolKind, type CancellationToken, type Position, type TypeHierarchyItem } from 'vscode-languageserver/node';
 import type { CoreSymbol } from './core';
-import { documentKey, documentRange, type DocumentAnalysis, type DocumentStore } from './documents';
+import { documentRange, type DocumentAnalysis, type DocumentStore } from './documents';
 import { ReferenceResolver, type ReferenceScope } from './navigation';
 import { ReferenceSearch } from './references';
-import { workspaceThriftFiles } from './workspace';
+import { referenceFiles } from './workspace';
 import type { WorkspaceSymbols } from './workspace-symbols';
 
 export class ServiceHierarchy {
@@ -48,10 +48,7 @@ export class ServiceHierarchy {
     const target = await this.target(item);
     if (!target || this.cancellation.isCancellationRequested) return [];
     const indexed = await this.workspace.referenceFiles('service', target.symbol.name, this.store, this.cancellation);
-    const local = [...this.opened, target.scope.document.uri];
-    const uris = indexed
-      ? [...new Map([...local, ...indexed].map((uri) => [documentKey(uri), uri])).values()]
-      : await workspaceThriftFiles(this.folders, local, this.cancellation, true);
+    const uris = await referenceFiles(this.folders, [...this.opened, target.scope.document.uri], this.cancellation, indexed);
     const result: TypeHierarchyItem[] = [];
     for (const uri of await this.resolver.reachableUris(uris)) {
       if (this.cancellation.isCancellationRequested) return [];

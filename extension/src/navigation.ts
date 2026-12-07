@@ -3,22 +3,8 @@ import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CancellationToken, LocationLink, Position, Range, TextEdit } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import { findDefinition, findHover, isDeclarationName, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span, type ValueContext, type ValueLiteral, type ValueType } from './core';
+import { contains, symbolAt, findDefinition, findHover, isDeclarationName, queryDefinition, queryHover, type CoreReference, type CoreSymbol, type HoverContent, type ReferenceKind, type Span, type ValueContext, type ValueLiteral, type ValueType } from './core';
 import { documentKey, documentRange, includeCandidateUris, includeEdit, includeFilePrefix, includePrefix, includePrefixesOverlap, isCommentAt, physicalDocumentKey, type DocumentAnalysis, type DocumentStore } from './documents';
-
-function contains(span: Span, offset: number): boolean {
-  return span.start < span.end && span.start <= offset && offset <= span.end;
-}
-
-function symbolAt(symbols: CoreSymbol[], offset: number): CoreSymbol | undefined {
-  for (const symbol of symbols) {
-    if (contains(symbol.selection, offset)) return symbol;
-    if (contains(symbol.span, offset)) {
-      const child = symbolAt(symbol.children, offset);
-      if (child) return child;
-    }
-  }
-}
 
 export function fieldKeyAt(literals: ValueLiteral[], offset: number) {
   for (const literal of literals) {

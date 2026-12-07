@@ -204,18 +204,3 @@ test "escaped include paths and unterminated strings" {
   assert_eq(include_.prefix, "types")
   assert_eq(analyze("include \"unfinished").includes.length(), 0)
 }
-
-///|
-test "navigation JSON wrappers accept analyzed data and reject invalid input" {
-  let source = "struct Req {} service Api { void execute(1: Req req) }"
-  let json = definition_query_json(
-    analyze_json(source),
-    reference_offset(source, "Req req"),
-  )
-  assert_true(
-    @json.parse(json[:])
-    is { "name": "Req", "target": { "selection": _, .. }, .. },
-  )
-  assert_eq(definition_query_json("{}", 0), "null")
-  assert_eq(definition_target_json("not JSON", "Req", "type"), "null")
-}

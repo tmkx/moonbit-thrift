@@ -1,8 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { CancellationTokenSource, FileChangeType, SymbolKind, SymbolTag, type CancellationToken, type DocumentSymbol, type FileEvent, type SymbolInformation, type Position, type SelectionRange } from 'vscode-languageserver/node';
-import type { TextDocument } from 'vscode-languageserver-textdocument';
-import { selectionFor, type Analysis, type CoreSymbol, type ReferenceKind, type Span } from './core';
+import { selectionFor, symbolAt, type Analysis, type CoreSymbol, type ReferenceKind, type Span } from './core';
 import { documentKey, documentRange, physicalDocumentKey, type DocumentStore, type DocumentAnalysis } from './documents';
 import { isThriftFile, isWorkspacePath, workspaceThriftFiles } from './workspace';
 import { isDeprecatedResolved } from './metadata';
@@ -419,14 +418,7 @@ export class WorkspaceSymbols {
       const target = await resolver.load(information.location.uri);
       if (!target) return;
       const offset = target.document.offsetAt(information.location.range.start);
-      const find = (symbols: readonly CoreSymbol[]): CoreSymbol | undefined => {
-        for (const symbol of symbols) {
-          if (symbol.selection.start === offset) return symbol;
-          const child = find(symbol.children);
-          if (child) return child;
-        }
-      };
-      const symbol = find(target.analysis.symbols);
+      const symbol = symbolAt(target.analysis.symbols, offset);
       if (symbol && await isDeprecatedResolved(target, symbol, resolver)) information.tags = [SymbolTag.Deprecated];
     }));
     return result;
