@@ -3,7 +3,7 @@
   "displayName": "MoonBit Thrift",
   "description": "Thrift language support powered by a MoonBit parser.",
   "icon": "assets/logo.png",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "tmk",
   "license": "MIT",
   "repository": {
@@ -116,7 +116,7 @@
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "Navigate from Thrift RPC method names to Go Hertz handlers using api.handler_path or static HTTP route registrations."
+          "description": "Navigate from Thrift RPC method names to conventional Go Hertz handlers using api.handler_path or default Hertz directories."
         },
         "moonbitThrift.organizeIncludes.onSave": {
           "type": "boolean",

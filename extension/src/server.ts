@@ -1279,14 +1279,15 @@ connection.onDefinition(async ({ textDocument, position }, cancellation) => {
 });
 
 async function hertzLinks(document: TextDocument, position: Position, cancellation: CancellationToken) {
-  const method = hertzMethodAt({ document, analysis: store.analyze(document) }, position);
+  const source = { document, analysis: store.analyze(document) };
+  const method = hertzMethodAt(source, position);
   if (!method || cancellation.isCancellationRequested) return [];
   const version = document.version;
   const enabled = supportsConfiguration
     ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift.hertz.navigation' }) !== false
     : initialHertzNavigation;
   if (!enabled || !store.isCurrent(document, version, cancellation)) return [];
-  const links = await hertzDefinition(document, method, workspaceFolders, cancellation, (uri) => documents.get(uri));
+  const links = await hertzDefinition(source, method, workspaceFolders, cancellation, (uri) => documents.get(uri));
   return store.isCurrent(document, version, cancellation) ? links : [];
 }
 

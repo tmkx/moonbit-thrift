@@ -4782,7 +4782,8 @@ test('formatting discards edits when the document changes during configuration l
 
 test('LSP Hertz navigation finds generated handlers independently of filenames and preserves Thrift navigation', { timeout: 15000 }, async (t) => {
   const source = 'struct Req {}\nservice Api { Req Fetch(1: Req req) (api.get = "/items", api.handler_path = "v1/items") }';
-  const handler = '// func Fetch() {}\npackage items\n// 中文 😀\nfunc Fetch(ctx context.Context, c *app.RequestContext) {}\n';
+  const signature = 'Fetch(\nctx stdctx.Context,\nc *hertzapp.RequestContext,\n)';
+  const handler = '// func Fetch() {}\npackage items\nimport (stdctx "context"; hertzapp "github.com/cloudwego/hertz/pkg/app") // 中文 😀\nfunc ' + signature + ' {}\n';
   const root = await fixture(t, {
     'project/go.mod': 'module example.com/app\nrequire github.com/cloudwego/hertz v0.10.0\n',
     'project/.hertztool': 'handlerDir: "handlers"\n',
@@ -4810,56 +4811,56 @@ test('LSP Hertz navigation finds generated handlers independently of filenames a
   const moved = '\n\n' + handler;
   await writeFile(join(root, 'project/handlers/v1/items/custom_name.go'), moved);
   assert.deepEqual((await definition(connection, uri, source, 'Fetch'))[0].targetSelectionRange.start, { line: 5, character: 5 });
+  await writeFile(join(root, 'project/handlers/v1/items/custom_name.go'), moved.replace(signature, 'Fetch()'));
+  assert.deepEqual(await definition(connection, uri, source, 'Fetch'), []);
   await rm(join(root, 'project/handlers/v1/items/custom_name.go'));
   assert.deepEqual(await definition(connection, uri, source, 'Fetch'), []);
 });
 
-test('LSP Hertz navigation resolves renamed handlers through static groups and imported registration functions', { timeout: 15000 }, async (t) => {
-  const source = 'service Api { void GetOwnerAssets() (api.get = "/asset/api/v1/users/:username/assets") void PostOwnerAssets() (api.post = "/asset/api/v1/users/:username/assets") void Unknown() (api.get = "/missing") }';
-  const router = [
-    'package main',
-    'import ( web "github.com/cloudwego/hertz/pkg/app/server"; routes "example.com/app/routes" )',
-    'func register(r *web.Hertz) { routes.Register(r) }',
-  ].join('\n');
-  const routes = [
-    'package routes',
-    'import ( "github.com/cloudwego/hertz/pkg/app/server"; handlers "example.com/app/service" )',
-    'func Register(r *server.Hertz) { asset := r.Group("/asset/api/v1"); addUsers(asset) }',
-    'func addUsers(group *route.RouterGroup) {',
-    '  users := group.Group(`/users`)',
-    '  users.GET("/:username/assets", append(middleware(), handlers.GetAssetsByOwner)...)',
-    '  users.POST("/:username/assets", handlers.SaveAssetsByOwner)',
-    '  unknown := group.Group(dynamicPath())',
-    '  unknown.GET("/missing", handlers.GetAssetsByOwner)',
-    '  addUsers(group)',
-    '}',
-  ].join('\n');
-  const get = 'package service\nconst misleading = `func GetAssetsByOwner() {}`\nfunc GetAssetsByOwner(ctx context.Context, c *app.RequestContext) {}';
-  const post = 'package service\nfunc SaveAssetsByOwner(ctx context.Context, c *app.RequestContext) {}';
+test('LSP Hertz navigation does not infer manually registered handler directories', { timeout: 15000 }, async (t) => {
+  const source = 'service Api { void Fetch() (api.get = "/items") }';
   const root = await fixture(t, {
     'go.mod': 'module example.com/app\nrequire github.com/cloudwego/hertz v0.10.0\n',
-    'idl/api.thrift': source, 'router.go': router, 'routes/routes.go': routes,
-    'service/get.go': get, 'service/post.go': post,
+    'idl/api.thrift': source,
+    'router.go': 'package main\nimport ("github.com/cloudwego/hertz/pkg/app/server"; handlers "example.com/app/biz/handler/items")\nfunc register(r *server.Hertz) { r.GET("/items", handlers.Fetch) }',
+    'biz/handler/items/fetch.go': 'package items\nimport ("context"; "github.com/cloudwego/hertz/pkg/app")\nfunc Fetch(ctx context.Context, c *app.RequestContext) {}',
+  });
+  const uri = pathToFileURL(join(root, 'idl/api.thrift')).href;
+  const { connection } = await startServer(t, { rootUri: pathToFileURL(root).href });
+  await open(connection, uri, source);
+  assert.deepEqual(await definition(connection, uri, source, 'Fetch'), []);
+  assert.deepEqual(await connection.sendRequest('textDocument/implementation', { textDocument: { uri }, position: position(source, 'Fetch') }), []);
+});
+
+test('LSP Hertz navigation supports default service and method directories without handler paths', { timeout: 15000 }, async (t) => {
+  const source = 'namespace go api.v1\nservice Api { void get_items() (api.get = "/items") void rootCall() (api.post = "/root") }';
+  const noNamespace = 'service Api { void file_call() (api.get = "/files") }';
+  const handler = (name) => `package handlers\nimport ("context"; "github.com/cloudwego/hertz/pkg/app")\nfunc ${name}(ctx context.Context, c *app.RequestContext) {}`;
+  const root = await fixture(t, {
+    'go.mod': 'module example.com/app\nrequire github.com/cloudwego/hertz v0.10.0\n',
+    '.hz': 'hz version: v0.9.8\nhandlerDir: handlers\n',
+    'idl/api.thrift': source, 'idl/no_namespace.thrift': noNamespace,
+    'handlers/api/v1/service.go': handler('GetItems'),
+    'handlers/method.go': handler('RootCall'),
+    'handlers/no_namespace/service.go': handler('FileCall'),
+    'handlers/other/service.go': handler('GetItems'),
   });
   const toUri = (path) => pathToFileURL(join(root, path)).href;
   const uri = toUri('idl/api.thrift');
   const { connection } = await startServer(t, { rootUri: toUri('') });
   await open(connection, uri, source);
-  const links = await definition(connection, uri, source, 'GetOwnerAssets');
-  assert.equal(links.length, 1);
-  assert.equal(links[0].targetUri, toUri('service/get.go'));
-  assert.deepEqual(links[0].targetSelectionRange.start, { line: 2, character: 5 });
-  assertTarget(await definition(connection, uri, source, 'PostOwnerAssets'), toUri('service/post.go'), post, 'SaveAssetsByOwner');
-  assert.deepEqual(await definition(connection, uri, source, 'Unknown'), []);
-  await writeFile(join(root, 'routes/routes.go'), routes.replace('handlers.GetAssetsByOwner)...', 'handlers.SaveAssetsByOwner)...'));
-  assertTarget(await definition(connection, uri, source, 'GetOwnerAssets'), toUri('service/post.go'), post, 'SaveAssetsByOwner');
+  assertTarget(await definition(connection, uri, source, 'get_items'), toUri('handlers/api/v1/service.go'), handler('GetItems'), 'GetItems');
+  assertTarget(await definition(connection, uri, source, 'rootCall'), toUri('handlers/method.go'), handler('RootCall'), 'RootCall');
+  await open(connection, toUri('idl/no_namespace.thrift'), noNamespace);
+  assertTarget(await definition(connection, toUri('idl/no_namespace.thrift'), noNamespace, 'file_call'),
+    toUri('handlers/no_namespace/service.go'), handler('FileCall'), 'FileCall');
 });
 
 test('LSP Hertz navigation can be disabled at initialization and by resource configuration', { timeout: 15000 }, async (t) => {
   const source = 'struct Req {} service Api { Req Fetch() (api.handler_path = "items") }';
   const root = await fixture(t, {
     'go.mod': 'module example.com/app\nrequire github.com/cloudwego/hertz v0.10.0\n',
-    'idl/api.thrift': source, 'biz/handler/items/fetch.go': 'package items\nfunc Fetch() {}',
+    'idl/api.thrift': source, 'biz/handler/items/fetch.go': 'package items\nimport ("context"; "github.com/cloudwego/hertz/pkg/app")\nfunc Fetch(ctx context.Context, c *app.RequestContext) {}',
   });
   const uri = pathToFileURL(join(root, 'idl/api.thrift')).href;
   const { connection: disabled } = await startServer(t, { rootUri: pathToFileURL(root).href, initializationOptions: { hertzNavigation: false } });
