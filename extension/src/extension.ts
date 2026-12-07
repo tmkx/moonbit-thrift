@@ -32,6 +32,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     initializationOptions: () => ({
       includePaths: vscode.workspace.getConfiguration('moonbitThrift').get<string[]>('includePaths', []),
       serviceCodeLens: vscode.workspace.getConfiguration('moonbitThrift').get<boolean>('codeLens.serviceImplementations', true),
+      hertzNavigation: vscode.workspace.getConfiguration('moonbitThrift').get<boolean>('hertz.navigation', true),
       dialect: vscode.workspace.getConfiguration('moonbitThrift').get<string>('dialect', 'compatible'),
       compiler: vscode.workspace.getConfiguration('moonbitThrift').get('compiler'),
       workspaceFileEvents: true,

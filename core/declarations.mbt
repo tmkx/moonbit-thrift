@@ -13,7 +13,7 @@ fn Parser::node(
   qualifier_span~ : Span? = None,
   namespace_scope~ : String? = None,
   value_span~ : Span? = None,
-  deprecated~ : Bool = false,
+  annotations~ : Array[Annotation] = [],
 ) -> SyntaxNode {
   {
     kind,
@@ -25,10 +25,10 @@ fn Parser::node(
     qualifier_span,
     namespace_scope,
     value_span,
-    deprecated: if deprecated {
-      Some(true)
-    } else {
+    annotations: if annotations.is_empty() {
       None
+    } else {
+      Some(annotations)
     },
     field_id: None,
     enum_value: None,
@@ -102,7 +102,7 @@ fn Parser::field(
     ignore(self.expect("{"))
     ignore(self.fields("}", Field, depth=depth + 1))
   }
-  let deprecated = self.annotations()
+  let annotations = self.annotations()
   let documentation = self.documented_separator(documentation)
   (
     self.node(
@@ -121,7 +121,7 @@ fn Parser::field(
       qualifier~,
       qualifier_span~,
       value_span~,
-      deprecated~,
+      annotations~,
     ),
     explicit_id,
     id,
@@ -354,7 +354,7 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
       children.push(exception_)
     }
   }
-  let deprecated = self.annotations()
+  let annotations = self.annotations()
   let documentation = self.documented_separator(documentation)
   let node = self.node(
     Method,
@@ -363,7 +363,7 @@ fn Parser::parse_method(self : Parser) -> SyntaxNode {
     Some(type_),
     children,
     documentation~,
-    deprecated~,
+    annotations~,
     type_span=Some(return_span),
     qualifier=if is_oneway ||
       qualifier == "readonly" ||
@@ -487,7 +487,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       self.complete(NamespaceScope)
       let scope = if self.at("*") { self.bump() } else { self.qualified() }
       let name = self.qualified()
-      let deprecated = self.annotations()
+      let annotations = self.annotations()
       if self.check_semantics && self.diagnostics.length() == before {
         match self.namespaces.get(scope.text) {
           Some(first) if first != name.text =>
@@ -510,7 +510,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           None,
           [],
           documentation~,
-          deprecated~,
+          annotations~,
           namespace_scope=Some(scope.text),
         ),
       )
@@ -528,7 +528,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
     "typedef" => {
       let (type_, type_span) = self.root_type()
       let name = self.identifier()
-      let deprecated = self.annotations()
+      let annotations = self.annotations()
       let documentation = self.documented_separator(documentation)
       Some(
         self.node(
@@ -539,7 +539,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           [],
           documentation~,
           type_span~,
-          deprecated~,
+          annotations~,
         ),
       )
     }
@@ -549,7 +549,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       let has_initializer = self.expect("=")
       let initializer = self.value_initializer(type_)
       let value_span = if has_initializer { initializer } else { None }
-      let deprecated = self.annotations()
+      let annotations = self.annotations()
       let documentation = self.documented_separator(documentation)
       Some(
         self.node(
@@ -560,7 +560,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           [],
           documentation~,
           value_span~,
-          deprecated~,
+          annotations~,
         ),
       )
     }
@@ -636,7 +636,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           } else {
             next_value = None
           }
-          let deprecated = self.annotations()
+          let annotations = self.annotations()
           let entry_documentation = self.documented_separator(
             entry_documentation,
           )
@@ -649,7 +649,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
               [],
               documentation=entry_documentation,
               value_span=literal.map(fn(literal) { literal.span }),
-              deprecated~,
+              annotations~,
             )
             children.push({
               ..child,
@@ -667,7 +667,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
         }
         ignore(self.expect("}"))
       }
-      let deprecated = self.annotations()
+      let annotations = self.annotations()
       let documentation = self.documented_separator(documentation)
       let kind = if string_enum { StringEnum } else { Enum }
       Some(
@@ -678,7 +678,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           None,
           children,
           documentation~,
-          deprecated~,
+          annotations~,
         ),
       )
     }
@@ -686,7 +686,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
       let name = self.identifier()
       ignore(self.take("xsd_all"))
       let children = if self.expect("{") { self.fields("}", Field) } else { [] }
-      let deprecated = self.annotations()
+      let annotations = self.annotations()
       let documentation = self.documented_separator(documentation)
       let kind = match keyword.text {
         "union" => NodeKind::Union
@@ -701,7 +701,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           None,
           children,
           documentation~,
-          deprecated~,
+          annotations~,
         ),
       )
     }
@@ -763,7 +763,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
         self.complete(MethodStart)
         ignore(self.expect("}"))
       }
-      let deprecated = self.annotations()
+      let annotations = self.annotations()
       let documentation = self.documented_separator(documentation)
       Some(
         self.node(
@@ -778,7 +778,7 @@ fn Parser::definition(self : Parser) -> SyntaxNode? {
           children,
           documentation~,
           type_span~,
-          deprecated~,
+          annotations~,
         ),
       )
     }

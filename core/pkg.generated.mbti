@@ -51,6 +51,13 @@ pub(all) struct Analysis {
 }
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct Annotation {
+  name : String
+  value : String?
+  span : Span
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct Comment {
   kind : String
   text : String
@@ -205,6 +212,7 @@ pub(all) struct Symbol {
   namespace_scope : String?
   value_span : Span?
   deprecated : Bool?
+  annotations : Array[Annotation]?
   declared_type : ValueType?
   field_id : Int32?
   enum_value : Int32?
@@ -226,7 +234,7 @@ pub(all) struct SyntaxNode {
   qualifier_span : Span?
   namespace_scope : String?
   value_span : Span?
-  deprecated : Bool?
+  annotations : Array[Annotation]?
   field_id : Int32?
   enum_value : Int32?
   implicit_value : Bool?

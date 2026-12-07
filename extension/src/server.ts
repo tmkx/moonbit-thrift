@@ -38,6 +38,7 @@ import { DocumentStore, documentKey, documentRange, includeDirectories, physical
 import { planFileRename } from './file-rename';
 import { formatDocument, formatSelection, type FormatPreferences } from './formatting';
 import { Navigation, ReferenceResolver } from './navigation';
+import { hertzDefinition, hertzMethodAt } from './hertz/navigation';
 import { annotationScopeFilter } from './metadata';
 import { isFixableDiagnostic, quickFixes } from './quick-fixes';
 import { organizeIncludes } from './includes';
@@ -100,6 +101,7 @@ const navigation = new Navigation(store, configuredDirectories);
 let workspaceFolders: string[] = [];
 let initialIncludePaths: string[] = [];
 let initialServiceCodeLens = true;
+let initialHertzNavigation = true;
 let initialDialect: ThriftDialect = 'compatible';
 let initialCompiler: CompilerConfiguration | undefined;
 let supportsConfiguration = false;
@@ -188,6 +190,7 @@ connection.onInitialize((params) => {
   workspaceFolders = params.workspaceFolders?.map((folder) => folder.uri) ?? (params.rootUri ? [params.rootUri] : []);
   initialIncludePaths = configuredPaths(params.initializationOptions);
   initialServiceCodeLens = params.initializationOptions?.serviceCodeLens !== false;
+  initialHertzNavigation = params.initializationOptions?.hertzNavigation !== false;
   initialDialect = configuredDialect(params.initializationOptions);
   initialCompiler = compilerConfiguration(params.initializationOptions);
   workspaceFileEvents = params.initializationOptions?.workspaceFileEvents === true;
@@ -364,6 +367,7 @@ connection.onDidChangeConfiguration(({ settings }) => {
   if (!supportsConfiguration && settings?.moonbitThrift) {
     initialIncludePaths = configuredPaths(settings.moonbitThrift);
     initialServiceCodeLens = settings.moonbitThrift.codeLens?.serviceImplementations !== false;
+    initialHertzNavigation = settings.moonbitThrift.hertz?.navigation !== false;
     initialDialect = configuredDialect(settings.moonbitThrift);
     initialCompiler = compilerConfiguration(settings.moonbitThrift);
   }
@@ -1269,9 +1273,22 @@ connection.onDefinition(async ({ textDocument, position }, cancellation) => {
   if (!document) return [];
   const directories = await directoriesFor(document, cancellation);
   if (!directories) return [];
-  const links = await navigation.definition(document, position, directories, cancellation);
+  let links = await navigation.definition(document, position, directories, cancellation);
+  if (!links.length) links = await hertzLinks(document, position, cancellation);
   return supportsDefinitionLinks ? links : links.map((link) => ({ uri: link.targetUri, range: link.targetSelectionRange }));
 });
+
+async function hertzLinks(document: TextDocument, position: Position, cancellation: CancellationToken) {
+  const method = hertzMethodAt({ document, analysis: store.analyze(document) }, position);
+  if (!method || cancellation.isCancellationRequested) return [];
+  const version = document.version;
+  const enabled = supportsConfiguration
+    ? await connection.workspace.getConfiguration({ scopeUri: document.uri, section: 'moonbitThrift.hertz.navigation' }) !== false
+    : initialHertzNavigation;
+  if (!enabled || !store.isCurrent(document, version, cancellation)) return [];
+  const links = await hertzDefinition(document, method, workspaceFolders, cancellation, (uri) => documents.get(uri));
+  return store.isCurrent(document, version, cancellation) ? links : [];
+}
 
 connection.onTypeDefinition(async ({ textDocument, position }, cancellation) => {
   const document = documents.get(textDocument.uri);
@@ -1440,7 +1457,9 @@ connection.onImplementation(async ({ textDocument, position }, cancellation) => 
     { document, analysis: store.analyze(document) }, position, workspaceFolders, documents.keys(),
     (name) => workspaceSymbols.referenceFiles('service', name, store, cancellation),
   );
-  return store.isCurrent(document, version, cancellation) ? locations : [];
+  if (!store.isCurrent(document, version, cancellation)) return [];
+  if (locations.length) return locations;
+  return (await hertzLinks(document, position, cancellation)).map((link) => ({ uri: link.targetUri, range: link.targetSelectionRange }));
 });
 
 connection.onReferences(async ({ textDocument, position, context }, cancellation) => {

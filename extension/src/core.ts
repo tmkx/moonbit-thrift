@@ -44,6 +44,7 @@ export interface CoreSymbol {
   namespace_scope?: string | null;
   value_span?: Span | null;
   deprecated?: boolean | null;
+  annotations?: { name: string; value?: string | null; span: Span }[] | null;
   declared_type?: ValueType | null;
   field_id?: number | null;
   enum_value?: number | null;

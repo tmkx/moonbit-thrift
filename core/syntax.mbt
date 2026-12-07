@@ -84,7 +84,7 @@ pub(all) struct SyntaxNode {
   qualifier_span : Span?
   namespace_scope : String?
   value_span : Span?
-  deprecated : Bool?
+  annotations : Array[Annotation]?
   field_id : Int32?
   enum_value : Int32?
   implicit_value : Bool?
@@ -134,7 +134,15 @@ fn SyntaxNode::to_symbol(
     qualifier_span: self.qualifier_span,
     namespace_scope: self.namespace_scope,
     value_span: self.value_span,
-    deprecated: self.deprecated,
+    deprecated: if self.annotations is Some(annotations) &&
+      annotations.any(fn(annotation) {
+        annotation.name.to_lower() == "deprecated"
+      }) {
+      Some(true)
+    } else {
+      None
+    },
+    annotations: self.annotations,
     field_id: self.field_id,
     enum_value: self.enum_value,
     string_value: if (string_enum_member || self.kind == Package) &&

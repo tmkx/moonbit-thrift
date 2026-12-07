@@ -112,6 +112,12 @@
           "scope": "resource",
           "description": "Show implementation counts above service declarations. Services with no implementations are hidden."
         },
+        "moonbitThrift.hertz.navigation": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Navigate from Thrift RPC method names to Go Hertz handlers using api.handler_path or static HTTP route registrations."
+        },
         "moonbitThrift.organizeIncludes.onSave": {
           "type": "boolean",
           "default": false,

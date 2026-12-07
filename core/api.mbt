@@ -30,6 +30,14 @@ pub(all) struct OnewayMethod {
 
 ///|
 #derive(@json.ToJson, @json.FromJson, Debug, Eq)
+pub(all) struct Annotation {
+  name : String
+  value : String?
+  span : Span
+}
+
+///|
+#derive(@json.ToJson, @json.FromJson, Debug, Eq)
 pub(all) struct Symbol {
   name : String
   kind : String
@@ -45,6 +53,7 @@ pub(all) struct Symbol {
   namespace_scope : String?
   value_span : Span?
   deprecated : Bool?
+  annotations : Array[Annotation]?
   declared_type : ValueType?
   field_id : Int32?
   enum_value : Int32?

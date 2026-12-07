@@ -33,6 +33,33 @@ test('compiled navigation exports return objects or null rather than MoonBit opt
   assert.equal(JSON.parse(definitionQuery(analysis, source.indexOf('execute'))), null);
 });
 
+test('legacy annotations preserve decoded values, ownership, ranges, and deprecation', () => {
+  const source = [
+    'struct Req { 1: string name (api.query = "name") } (description = "record", marker)',
+    'service Api {',
+    '  Req fetch(1: Req req (parameter = "only")) (',
+    '    api.get = "/v1/items", api.handler_path = \'v1/it\\x65ms\', deprecated = "false"',
+    '  )',
+    '} (service_note = "api")',
+  ].join('\n');
+  const { symbols, diagnostics } = JSON.parse(analyze(source));
+  assert.deepEqual(diagnostics, []);
+  const entries = (symbol) => symbol.annotations.map(({ name, value }) => [name, value ?? null]);
+  assert.deepEqual(entries(symbols[0]), [['description', 'record'], ['marker', null]]);
+  assert.deepEqual(entries(symbols[0].children[0]), [['api.query', 'name']]);
+  const method = symbols[1].children[0];
+  assert.deepEqual(entries(method), [['api.get', '/v1/items'], ['api.handler_path', 'v1/items'], ['deprecated', 'false']]);
+  assert.deepEqual(entries(method.children[0]), [['parameter', 'only']]);
+  assert.deepEqual(entries(symbols[1]), [['service_note', 'api']]);
+  assert.equal(method.deprecated, true);
+  for (const symbol of [symbols[0], ...symbols[0].children, symbols[1], method, ...method.children]) {
+    for (const annotation of symbol.annotations) {
+      assert.ok(annotation.span.start >= symbol.span.start && annotation.span.end <= symbol.span.end);
+      assert.ok(source.slice(annotation.span.start, annotation.span.end).startsWith(annotation.name));
+    }
+  }
+});
+
 test('JS FFI preserves UTF-16 spans and large integer source', () => {
   const source = '// 中文 😀\r\nconst i64 MAX = 9223372036854775807\r\nstruct User { 1: string name }';
   const result = JSON.parse(analyze(source));

@@ -476,27 +476,49 @@ fn Parser::string_literal(self : Parser) -> Unit {
 }
 
 ///|
-fn Parser::annotations(self : Parser) -> Bool {
+fn Parser::annotations(self : Parser) -> Array[Annotation] {
   if !self.take("(") {
-    return false
+    return []
   }
-  let mut deprecated = false
+  let annotations : Array[Annotation] = []
   while !self.eof() &&
         !self.at(")") &&
         !is_definition(self.current().text) &&
         !self.at("}") {
     let before = self.cursor
     let key = self.qualified()
-    if self.take("=") {
+    let value = if self.take("=") {
+      let token = self.current()
       self.string_literal()
+      if token.kind == Quoted && token.text.length() >= 2 {
+        Some(
+          decode_string_content(
+            token.text[1:token.text.length() - 1].to_owned(),
+          ),
+        )
+      } else {
+        None
+      }
+    } else {
+      None
     }
-    deprecated = deprecated || key.text.to_lower() == "deprecated"
+    if key.text != "<missing>" {
+      annotations.push({
+        name: key.text,
+        value,
+        span: { start: key.span.start, end: self.last_end, },
+      })
+    }
     self.separator()
     if self.cursor == before {
       ignore(self.bump())
     }
   }
-  self.expect(")") && deprecated
+  if self.expect(")") {
+    annotations
+  } else {
+    []
+  }
 }
 
 ///|
